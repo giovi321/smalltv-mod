@@ -348,7 +348,88 @@ static void testWideGlyphIsRefused() {
   for(int i=0;i<120;++i) assert(exact[i]==(i%2?0:255));
   for(size_t i=MaxGlyphWidth;i<sizeof exact;++i) assert(exact[i]==0x5a);
 }
+// The index keeps one record per run of frames and one per font; a font
+// keeps its first code point and glyph count in the record (no read when a
+// glyph is asked for). Fonts between and after frames of one folder, every
+// file still reads its own bytes.
+static std::string image(unsigned colour) {
+  std::string s="STI1";u16(s,1);u16(s,1);s+='\0';s.append(3,'\0');u16(s,colour);
+  return s;
+}
+static void testFontsAmongFrames() {
+  std::string s="STH1";u16(s,9);u16(s,0);
+  entry(s,"theme.json",manifest(2,textLayer+","+R"({"id":"u","type":"text","x":0,"y":40,"value":"AQ","font":"aq","color":"#ffffff"})"));
+  entry(s,"big/258.png.sti",image(3000));   // frame number 258: low byte 2, high byte 1
+  entry(s,"anim/000.png.sti",image(1000));
+  entry(s,"anim/001.png.sti",image(1001));
+  entry(s,"fonts/test.stf",font());
+  entry(s,"anim/002.png.sti",image(1002));
+  entry(s,"fonts/aq.stf",fontAQ());
+  entry(s,"anim/003.png.sti",image(1003));
+  entry(s,"other.png.sti",image(2000));
+  Memory source;source.data=s;
+  Package p(source);Theme t;std::string error;
+  assert(p.load(t,error)&&t.fonts.size()==2);
+  assert(t.fonts[0].first=='A'&&t.fonts[0].advances.size()==3&&t.fonts[1].first=='A'&&t.fonts[1].advances.size()==17);
+  uint16_t colour[1];uint8_t alpha[1],coverage[240];int left,width;
+  const unsigned ids[]={1000,1001,1002,1003};
+  for(unsigned n=0;n<4;++n) {
+    const AssetHandle h=p.resolve("anim/00"+std::to_string(n)+".png.sti");
+    assert(h!=InvalidAsset&&p.row(h,0,0,1,colour,alpha)&&colour[0]==ids[n]);
+    assert(!p.glyphRow(h,'A',2,coverage,left,width));   // an image is no font
+  }
+  // A run's number fields must not read as a font's range: frame 258 and
+  // the 1x1 image after the fonts (width 1, height 1) answer no glyph.
+  const AssetHandle big=p.resolve("big/258.png.sti"),other=p.resolve("other.png.sti");
+  assert(big!=InvalidAsset&&other!=InvalidAsset);
+  assert(!p.glyphRow(big,2,0,coverage,left,width)&&!p.glyphRow(other,1,0,coverage,left,width));
+  assert(p.row(big,0,0,1,colour,alpha)&&colour[0]==3000&&p.row(other,0,0,1,colour,alpha)&&colour[0]==2000);
+  assert(p.resolve("anim/004.png.sti")==InvalidAsset&&p.resolve("anim/00.png.sti")==InvalidAsset);
+  const AssetHandle test=p.resolve("fonts/test.stf"),aq=p.resolve("fonts/aq.stf");
+  assert(test!=InvalidAsset&&aq!=InvalidAsset&&test!=aq&&p.resolve("fonts/none.stf")==InvalidAsset);
+  assert(p.glyphRow(test,'A',2,coverage,left,width)&&left==1&&width==3&&coverage[0]==255);
+  assert(p.glyphRow(aq,'Q',5,coverage,left,width)&&left==2&&width==1&&coverage[0]==170);
+  assert(!p.glyphRow(test,'Q',5,coverage,left,width)&&!p.glyphRow(aq,'@',5,coverage,left,width));
+  assert(!p.row(test,0,0,1,colour,alpha)&&!p.row(aq,0,0,1,colour,alpha));
+  // The same files under a spec 1 manifest without layers: the first font
+  // (not an image, not the last file) is named.
+  std::string old="STH1";u16(old,8);u16(old,0);
+  entry(old,"theme.json",manifest(1,""));
+  entry(old,"anim/000.png.sti",image(1000));
+  entry(old,"anim/001.png.sti",image(1001));
+  entry(old,"fonts/test.stf",font());
+  entry(old,"anim/002.png.sti",image(1002));
+  entry(old,"fonts/aq.stf",fontAQ());
+  entry(old,"anim/003.png.sti",image(1003));
+  entry(old,"other.png.sti",image(2000));
+  source.data=old;
+  Package one(source);Theme t1;
+  assert(!one.load(t1,error)&&error=="fonts/test.stf: font needs \"spec\": 2");
+}
+// The record holds the first code point and the glyph count in one byte
+// each. What checkFont() lets through is code points 32 to 126, so both fit
+// (at most 95 glyphs); anything else is refused, with the font's name.
+static void testFontRange() {
+  std::string error;
+  Memory source;source.data=package(manifest(2,textLayer),"fonts/test.stf",largestFont());
+  Package p(source);Theme t;
+  assert(p.load(t,error));
+  const AssetHandle h=p.resolve("fonts/test.stf");
+  uint8_t coverage[240];int left,width;
+  assert(h!=InvalidAsset&&t.fonts[0].first==' '&&t.fonts[0].advances.size()==95);
+  assert(p.glyphRow(h,' ',0,coverage,left,width)&&width==15);
+  assert(p.glyphRow(h,'~',85,coverage,left,width)&&width==15);
+  assert(!p.glyphRow(h,31,0,coverage,left,width)&&!p.glyphRow(h,127,0,coverage,left,width));
+  // 96 glyphs from 32, or a first code point of 127 or more, or none.
+  for(const auto& c:{std::make_pair(32,96),std::make_pair(127,1),std::make_pair(200,1),std::make_pair(255,1),std::make_pair(126,2),std::make_pair(32,0),std::make_pair(31,1)}) {
+    std::string f="STF1";f+=char(8);f+=char(6);f+=char(c.first);f+=char(c.second);f+=char(c.first);f.append(3,'\0');
+    for(int i=0;i<c.second;++i) record(f,0,2,0,0,0,0);
+    assert(!loads(f,error));
+  }
+}
 int main() {
+  testFontsAmongFrames();
+  testFontRange();
   testWideGlyphIsRefused();
   testLoad();
   testRejected();
