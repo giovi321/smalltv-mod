@@ -106,6 +106,13 @@ class BlockList {
     reserve(count);
     for (size_t i = 0; i < count; ++i) push_back(value);
   }
+  // Gives back what the last block and the block index hold beyond their
+  // elements. For a list that is complete: a push_back after it grows the
+  // last block like a vector would, and may move its elements.
+  void shrink_to_fit() {
+    if (!blocks_.empty()) blocks_.back().shrink_to_fit();
+    blocks_.shrink_to_fit();
+  }
   void clear() {
     blocks_.clear();
     size_ = reserved_ = 0;

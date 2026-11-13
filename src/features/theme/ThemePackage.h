@@ -35,25 +35,50 @@ class Package : public Assets {
   // What row() and blendRow() both do: reads the pixels of a row and hands
   // them back in `colors`/`alpha`, or, when `pixels` is set, blends them over it.
   inline bool readRow(AssetHandle handle, int y, int x, int count, uint16_t* colors, uint8_t* alpha, uint16_t* pixels);
-  // Every animation frame is an entry, so an entry is kept small: its path
-  // is not held in RAM (that took ~45 bytes more per frame), only its FNV-1a
-  // hash and length. The path itself stays in the package, just before the
-  // payload at `offset`, and indexOf() reads it to confirm a match.
+  // What the index keeps in RAM for a file is its payload offset (4 bytes),
+  // in package order, and nothing else. An animation's frames are a folder of
+  // "NNN.png.sti" files (what assetPath() builds), so the files that follow
+  // each other in the package with the same folder and the next number share
+  // one Run: the folder's hash, the first number, the count and the position
+  // of the first offset. Any other file is a Run of its own with the hash of
+  // its whole path. A package whose frames are out of order, or have gaps,
+  // just has more Runs (at most 12 bytes for a file, plus its offset).
+  // Paths are not held in RAM, and neither is the rest of an image's
+  // description: the path stays in the package, just before the payload at
+  // `offset`, and slotOf() reads it to confirm a match; the image header and
+  // length are read from the package when row() first needs them.
+  struct Run {
+    enum Kind : uint8_t { Frames, Image, Manifest, Font };
+    uint32_t hash = 0;       // FNV-1a of the folder with its '/', or of the path
+    uint16_t slot = 0;       // where the first file's offset is in offsets_
+    // Frames: the first frame's number. Font: its first code point in the low
+    // byte and its number of glyph records in the high byte, so that
+    // glyphRow() knows the range without a read.
+    uint16_t first = 0;
+    uint16_t count = 1;      // Frames: how many; otherwise 1 (a Font's file is one)
+    uint8_t pathLength = 0;  // of every path in the run
+    Kind kind = Image;
+  };
+  // An image as described by its package record.
   struct Entry {
-    uint32_t hash = 0, offset = 0, length = 0;
+    uint32_t offset = 0, length = 0;
     uint16_t width = 0, height = 0;
-    uint8_t pathLength = 0, stride = 0;
+    uint8_t pathLength = 0, stride = 0;   // stride 0: the manifest
     bool compressed = false;   // STI2: rows as runs (see row())
     uint8_t palette = 0;       // STI2 palette size, 0 for direct colours
-    // A font has stride 0 (it is no image) and, unlike the manifest,
-    // `compressed` set; its width is its first code point and its height
-    // its number of glyph records.
-    bool font() const { return !stride && compressed; }
+    // While the index is built, a font is an Entry with `compressed` set,
+    // for checkFont() and the Run; describe() never gives one back.
   };
+  static constexpr size_t NoSlot = static_cast<size_t>(-1);
   Source& source_;
   // In blocks: in one vector, a package with many frames needed a block of
   // several KiB.
-  BlockList<Entry> entries_;
+  BlockList<uint32_t> offsets_;
+  BlockList<Run> runs_;
+  size_t firstCompressed_ = NoSlot;   // for checkSpec(): an STI2 image or a font
+  // row() asks for the same image over and over, row by row.
+  Entry cached_;
+  size_t cachedSlot_ = NoSlot;
   // The glyph records glyphRow() read last, in GlyphSlots slots by code
   // point: every row of a text needs the same records again, and reading
   // them was half of a redraw's reads (#31 review). Allocated by loadFonts()
@@ -66,12 +91,14 @@ class Package : public Assets {
     uint16_t bitmap = 0;
   };
   std::vector<Glyph> glyphs_;
-  bool samePath(const Entry& entry, const std::string& path) const;
+  bool samePath(uint32_t offset, uint8_t pathLength, const std::string& path) const;
   bool checkRows(const Entry& entry) const;
   bool checkFont(const Entry& entry) const;
   bool loadFonts(Theme& theme, std::string& error);
-  size_t indexOf(const std::string& path) const;
-  const Entry* find(const std::string& path) const;
+  size_t slotOf(const std::string& path) const;
+  const Run* runOf(size_t slot) const;
+  bool describe(size_t slot, Entry& entry) const;
+  bool findManifest(uint32_t& offset, uint32_t& length) const;
   bool readIndex(std::string& error);
   bool checkSpec(const Theme& theme, std::string& error) const;
   bool checkAssets(Theme& theme, std::string& error) const;

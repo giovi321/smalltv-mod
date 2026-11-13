@@ -26,7 +26,10 @@ static_assert(sizeof(DoubleLayoutProbe) == 16, "build this test with -m32 -malig
 #include <iostream>
 #include <iterator>
 #include <malloc.h>
+#include <map>
 #include <new>
+#include <string>
+#include <vector>
 // The Wi-Fi reserve is for the ESP8266 only (the header is empty elsewhere);
 // this test models that board.
 #define SMALLTV_FAMILY_ESP8266 1
@@ -295,6 +298,349 @@ static void testManyEntries() {
   assert(perEntry <= 24);
 }
 
+// ---- Packages with runs of numbered frames ----------------------------------
+//
+// An animation is a folder of "NNN.png.sti" frames. The index keeps one small
+// record per run of consecutive frames and a few bytes per frame, not a
+// 20-byte record per file: the weather room's 216 files held 4.4 KB of index
+// and an install of it ran out of heap. These tests build packages in
+// memory, with made-up folder names.
+struct File {
+  std::string path;
+  unsigned id;       // every pixel of the image is id + its position
+  unsigned w, h;
+  bool alpha;
+  File(const std::string& p, unsigned i, unsigned width = 1, unsigned height = 1, bool a = false)
+      : path(p), id(i), w(width), h(height), alpha(a) {}
+};
+static std::string frameName(const std::string& folder, unsigned n, const char* ext = ".png.sti") {
+  char tail[24];
+  snprintf(tail, sizeof(tail), "/%03u%s", n, ext);
+  return folder + tail;
+}
+static void put16(std::string& s, unsigned v) { s += char(v & 255); s += char(v >> 8 & 255); }
+static void put32(std::string& s, uint32_t v) { put16(s, v & 0xffff); put16(s, v >> 16); }
+static const char* const MemoryManifest = R"({"spec":1,"theme":{"id":"runs","name":"Runs","author":"Me","version":"1"},)"
+  R"("display":{"width":240,"height":240,"background":"#000000"},"layers":[]})";
+// The container, in the order of `files`; the manifest comes first.
+static std::string buildPackage(const std::vector<File>& files) {
+  std::string out = "STH1";
+  put16(out, files.size() + 1);
+  put16(out, 0);
+  const std::string manifest = MemoryManifest;
+  put16(out, 10); put32(out, manifest.size()); out += "theme.json" + manifest;
+  for (const File& f : files) {
+    std::string image = "STI1";
+    put16(image, f.w); put16(image, f.h);
+    image += char(f.alpha ? 1 : 0);
+    image.append(3, '\0');
+    for (unsigned i = 0; i < f.w * f.h; ++i) {
+      put16(image, f.id + i);
+      if (f.alpha) image += char((f.id + i) & 255);
+    }
+    put16(out, f.path.size()); put32(out, image.size()); out += f.path + image;
+  }
+  return out;
+}
+// Every file resolves to its own handle and reads its own pixels (first and
+// last), and nothing outside the package resolves.
+static void checkFiles(Package& package, const std::vector<File>& files, const char* what) {
+  std::vector<AssetHandle> seen;
+  seen.reserve(files.size());
+  for (const File& f : files) {
+    AssetHandle handle = package.resolve(f.path);
+    if (handle == InvalidAsset) fprintf(stderr, "%s: %s does not resolve\n", what, f.path.c_str());
+    assert(handle != InvalidAsset);
+    for (AssetHandle other : seen) assert(other != handle);
+    seen.push_back(handle);
+    uint16_t color[2] = {0, 0};
+    uint8_t alpha[2] = {7, 7};
+    const unsigned last = f.w * f.h - 1;
+    bool ok = package.row(handle, 0, 0, 1, color, alpha) && color[0] == f.id && alpha[0] == (f.alpha ? (f.id & 255) : 255) &&
+              package.row(handle, f.h - 1, f.w - 1, 1, color + 1, alpha + 1) && color[1] == uint16_t(f.id + last) &&
+              alpha[1] == (f.alpha ? ((f.id + last) & 255) : 255);
+    if (!ok) fprintf(stderr, "%s: %s reads the wrong bytes\n", what, f.path.c_str());
+    assert(ok);
+    assert(!package.row(handle, f.h, 0, 1, color, alpha) && !package.row(handle, 0, 0, f.w + 1, color, alpha));
+  }
+}
+static bool loads(const std::vector<File>& files, std::string* error = nullptr) {
+  FileSource source("");
+  source.bytes = buildPackage(files);
+  Package package(source);
+  Theme theme;
+  std::string message;
+  bool ok = package.load(theme, message);
+  if (error) *error = message;
+  return ok;
+}
+static void loadAndCheck(const std::vector<File>& files, const char* what) {
+  FileSource source("");
+  source.bytes = buildPackage(files);
+  Package package(source);
+  Theme theme;
+  std::string error;
+  bool ok = package.load(theme, error);
+  if (!ok) fprintf(stderr, "%s: %s\n", what, error.c_str());
+  assert(ok);
+  checkFiles(package, files, what);
+}
+static void addFolder(std::vector<File>& files, const std::string& folder, unsigned frames, unsigned* id) {
+  for (unsigned n = 0; n < frames; ++n) files.push_back(File(frameName(folder, n), (*id)++));
+}
+// The weather room's shape: 22 folders of 3 to 24 frames, five single
+// images and the manifest, 216 files.
+static std::vector<File> roomShape() {
+  const struct { const char* folder; unsigned frames; } folders[] = {
+    {"animations/moon", 8}, {"animations/fog", 8}, {"animations/showers", 8}, {"animations/snow-showers", 8},
+    {"animations/snow", 10}, {"animations/snow-heavy", 10}, {"animations/cloud-big", 16},
+    {"animations/cloud-second", 16}, {"animations/cloud-small", 16}, {"animations/fire", 16},
+    {"animations/cat-desk", 24}, {"animations/cat-asleep", 8}, {"animations/cat-front", 8},
+    {"animations/cat-window", 8}, {"animations/cat-floor", 8}, {"animations/cat-under", 8},
+    {"animations/thunder", 6}, {"animations/leaves", 6}, {"animations/rain-light", 5},
+    {"animations/rain", 5}, {"animations/rain-heavy", 5}, {"animations/moonlight", 3}};
+  std::vector<File> files;
+  unsigned id = 100;
+  files.push_back(File("images/room.png.sti", id++));
+  files.push_back(File("images/sun.png.sti", id++));
+  for (const auto& f : folders) addFolder(files, f.folder, f.frames, &id);
+  for (const char* name : {"images/dark.png.sti", "images/lamp.png.sti", "images/window.png.sti"}) files.push_back(File(name, id++));
+  return files;
+}
+
+// 216 files in the weather room's shape: the index must stay small and in
+// small blocks, and every handle must read its own file.
+static void testRunsMemory() {
+  const std::vector<File> files = roomShape();
+  assert(files.size() == 215);   // plus the manifest: 216
+  FileSource source("");
+  source.bytes = buildPackage(files);
+  Theme theme;
+  std::string error;
+  live = peak = largest = 0;
+  counting = true;
+  size_t withIndex = 0, largestLoad = 0, loadPeak = 0;
+  {
+    Package package(source);
+    bool ok = package.load(theme, error);
+    if (!ok) fprintf(stderr, "room shape: %s\n", error.c_str());
+    assert(ok);
+    withIndex = live;
+    largestLoad = largest;
+    loadPeak = peak;
+    checkFiles(package, files, "room shape");
+  }
+  const size_t index = withIndex - live;
+  counting = false;
+  printf("216 files: load peak %zu B, index %zu B, largest block %zu B\n", loadPeak, index, largestLoad);
+  fflush(stdout);   // the line must survive a failing assertion below
+  if (index > 1600 || largestLoad > LargestBlockBudget)
+    fprintf(stderr, "216 files: index %zu B (budget 1600), largest block %zu B\n", index, largestLoad);
+  assert(index <= 1600);
+  assert(largestLoad <= LargestBlockBudget);
+}
+
+// Odd packages: every one of them loads, and every file reads its own bytes.
+static void testRunsOddCases() {
+  unsigned id = 500;
+  std::vector<File> files;
+  // Gaps in the numbering, and a folder with one frame.
+  for (unsigned n : {0u, 1u, 2u, 5u, 6u, 9u}) files.push_back(File(frameName("animations/gaps", n), id++));
+  files.push_back(File(frameName("animations/solo", 0), id++));
+  loadAndCheck(files, "gaps and one frame");
+  {
+    FileSource source("");
+    source.bytes = buildPackage(files);
+    Package package(source);
+    Theme theme;
+    std::string error;
+    assert(package.load(theme, error));
+    for (unsigned n : {3u, 4u, 7u, 8u, 10u}) assert(package.resolve(frameName("animations/gaps", n)) == InvalidAsset);
+    assert(package.resolve(frameName("animations/solo", 1)) == InvalidAsset);
+    assert(package.resolve(frameName("animations/other", 0)) == InvalidAsset);
+    assert(package.resolve("animations/gaps/000.png") == InvalidAsset && package.resolve("animations/gaps") == InvalidAsset);
+  }
+  // Out of order: backwards, shuffled, and two folders taking turns.
+  files.clear();
+  for (unsigned n = 6; n-- > 0;) files.push_back(File(frameName("animations/back", n), id++));
+  for (unsigned n : {3u, 0u, 4u, 1u, 2u}) files.push_back(File(frameName("animations/shuffled", n), id++));
+  for (unsigned n = 0; n < 5; ++n) {
+    files.push_back(File(frameName("animations/turn-a", n), id++));
+    files.push_back(File(frameName("animations/turn-b", n), id++));
+  }
+  loadAndCheck(files, "out of order");
+  // Names that look nearly like frames, and mixed extensions in one folder.
+  files.clear();
+  files.push_back(File(frameName("animations/mixed", 0), id++));
+  files.push_back(File(frameName("animations/mixed", 1, ".jpg.sti"), id++));
+  files.push_back(File(frameName("animations/mixed", 1), id++));
+  files.push_back(File(frameName("animations/mixed", 2, ".gif.sti"), id++));
+  files.push_back(File(frameName("animations/mixed", 2), id++));
+  files.push_back(File("animations/mixed/0003.png.sti", id++));    // four digits
+  files.push_back(File("animations/mixed/04.png.sti", id++));      // two digits
+  files.push_back(File("animations/mixed/005.sti", id++));         // no .png
+  files.push_back(File("animations/mixed/a06.png.sti", id++));     // a letter
+  files.push_back(File("animations/mixed/007.PNG.sti", id++));     // other case
+  files.push_back(File("007.png.sti", id++));                      // no folder
+  files.push_back(File("animations/mixed/sub/000.png.sti", id++));  // a folder inside
+  files.push_back(File(frameName("animations/mixed", 3), id++));
+  loadAndCheck(files, "mixed names");
+  // Folders whose names differ in length, with numbers that follow on.
+  files.clear();
+  files.push_back(File(frameName("animations/q", 0), id++));
+  files.push_back(File(frameName("animations/qq", 1), id++));
+  files.push_back(File(frameName("animations/qqq", 2), id++));
+  files.push_back(File(frameName("animations/qq", 2), id++));
+  files.push_back(File(frameName("animations/q", 1), id++));
+  loadAndCheck(files, "folders of different lengths");
+  // Images of different sizes, with and without alpha, in one run.
+  files.clear();
+  files.push_back(File(frameName("animations/sizes", 0), id++, 3, 2));
+  files.push_back(File(frameName("animations/sizes", 1), id++, 1, 5, true));
+  files.push_back(File(frameName("animations/sizes", 2), id++, 4, 4, true));
+  files.push_back(File(frameName("animations/sizes", 3), id++, 2, 7));
+  loadAndCheck(files, "sizes");
+  // 256 files (the limit), and 255 frames backwards: one run each, which
+  // must still cost no more than a record per file.
+  files.clear();
+  for (unsigned f = 0; f < 8; ++f) addFolder(files, "animations/full-" + std::to_string(f), 31, &id);
+  files.push_back(File("images/last.png.sti", id++));
+  assert(files.size() == 249);
+  while (files.size() < 255) files.push_back(File("images/pad-" + std::to_string(files.size()) + ".png.sti", id++));
+  loadAndCheck(files, "256 files");
+  {
+    std::vector<File> more = files;
+    more.push_back(File("images/one-too-many.png.sti", id++));
+    assert(!loads(more));
+  }
+  files.clear();
+  for (unsigned f = 0; f < 8; ++f)
+    for (unsigned n = 31; n-- > 0;) files.push_back(File(frameName("animations/rev-" + std::to_string(f), n), id++));
+  FileSource source("");
+  source.bytes = buildPackage(files);
+  Theme theme;
+  std::string error;
+  live = peak = largest = 0;
+  counting = true;
+  size_t withIndex = 0;
+  {
+    Package package(source);
+    assert(package.load(theme, error));
+    withIndex = live;
+    checkFiles(package, files, "backwards");
+  }
+  const size_t perFile = (withIndex - live) / (files.size() + 1);
+  counting = false;
+  if (perFile > 24) fprintf(stderr, "backwards frames: %zu B per file\n", perFile);
+  assert(perFile <= 24);
+  // Names at the 120-byte limit: a frame, a plain image, and one over.
+  files.clear();
+  const std::string folder = std::string(120 - 12, 'f');
+  assert(frameName(folder, 0).size() == 120);
+  files.push_back(File(frameName(folder, 0), id++));
+  files.push_back(File(frameName(folder, 1), id++));
+  files.push_back(File(std::string(120 - 4, 'p') + ".sti", id++));
+  loadAndCheck(files, "120-byte names");
+  files.push_back(File(frameName(std::string(109, 'g'), 0), id++));   // 121 bytes
+  assert(!loads(files));
+  // Folders whose names have the same FNV-1a hash, with the same length and
+  // with different lengths: found here by search, then mixed so that
+  // neither folder's frames follow its own.
+  for (bool sameLength : {true, false}) {
+    std::string twinA, twinB;
+    std::map<uint32_t, std::vector<std::string>> seen;
+    for (unsigned i = 0; twinA.empty(); ++i) {
+      char name[40];
+      snprintf(name, sizeof(name), sameLength ? "animations/t%08u" : "animations/t%u", i);
+      uint32_t hash = 2166136261u;
+      for (const char* c = name; *c; ++c) hash = (hash ^ static_cast<unsigned char>(*c)) * 16777619u;
+      for (const std::string& other : seen[hash])
+        if (twinA.empty() && (other.size() == strlen(name)) == sameLength) {
+          twinA = other;
+          twinB = name;
+        }
+      seen[hash].push_back(name);
+    }
+    files.clear();
+    files.push_back(File(frameName(twinA, 0), id++));
+    files.push_back(File(frameName(twinB, 1), id++));
+    files.push_back(File(frameName(twinA, 1), id++));
+    files.push_back(File(frameName(twinB, 0), id++));
+    files.push_back(File(frameName(twinB, 2), id++));
+    files.push_back(File(frameName(twinA, 2), id++));
+    loadAndCheck(files, sameLength ? "equal folder hashes" : "equal folder hashes, different lengths");
+  }
+}
+
+// A name twice is refused, wherever the two are.
+static void testRunsDuplicates() {
+  std::vector<File> files = {File(frameName("animations/d", 0), 1), File(frameName("animations/d", 1), 2)};
+  assert(loads(files));
+  std::vector<File> twice = files;
+  twice.push_back(File(frameName("animations/d", 1), 3));            // the last frame again
+  assert(!loads(twice));
+  twice = files;
+  twice.push_back(File(frameName("animations/d", 0), 3));            // an earlier frame
+  assert(!loads(twice));
+  twice = files;
+  twice.push_back(File(frameName("animations/e", 0), 3));
+  twice.push_back(File(frameName("animations/d", 1), 4));            // after another folder
+  assert(!loads(twice));
+  twice = files;
+  twice.push_back(File(frameName("animations/d", 5), 3));
+  twice.push_back(File(frameName("animations/d", 5), 4));           // a lone frame twice
+  assert(!loads(twice));
+  twice = {File("images/a.png.sti", 1), File("images/a.png.sti", 2)};
+  assert(!loads(twice));
+  std::string error;
+  twice = {File("theme.json", 1)};
+  assert(!loads(twice, &error));                                    // a second manifest
+}
+
+// Asking again for the rows of one image must not read its header again:
+// the engine asks row by row, and a flash read costs time.
+struct ReadCount : Source {
+  FileSource inner;
+  size_t reads = 0;
+  explicit ReadCount(const std::string& bytes) : inner("") { inner.bytes = bytes; }
+  uint32_t size() const override { return inner.size(); }
+  bool read(uint32_t offset, void* out, size_t count) override {
+    ++reads;
+    return inner.read(offset, out, count);
+  }
+};
+static void testRunsRowReads() {
+  std::vector<File> files;
+  for (unsigned n = 0; n < 4; ++n) files.push_back(File(frameName("animations/rows", n), 40 * n, 3, 6));
+  ReadCount source(buildPackage(files));
+  Package package(source);
+  Theme theme;
+  std::string error;
+  assert(package.load(theme, error));
+  AssetHandle handle = package.resolve(frameName("animations/rows", 2));
+  assert(handle != InvalidAsset);
+  uint16_t color[3];
+  uint8_t alpha[3];
+  for (unsigned y = 0; y < 6; ++y) {
+    source.reads = 0;
+    assert(package.row(handle, y, 0, 3, color, alpha) && color[0] == 80 + 3 * y);
+    if (y > 0 && source.reads != 1) fprintf(stderr, "row %u of the same image: %zu reads\n", y, source.reads);
+    if (y > 0) assert(source.reads == 1);
+  }
+  // Another image in between: it still reads its own rows.
+  AssetHandle other = package.resolve(frameName("animations/rows", 3));
+  assert(package.row(other, 5, 0, 3, color, alpha) && color[2] == 120 + 17);
+  assert(package.row(handle, 5, 0, 3, color, alpha) && color[2] == 80 + 17);
+  // Loading another package into the same Package starts with no memory of
+  // the first: the same handle now reads the new package's image.
+  // An extra file first moves everything by one position.
+  for (File& f : files) f.id += 1000;
+  files.insert(files.begin(), File("images/extra.png.sti", 7, 2, 2));
+  source.inner.bytes = buildPackage(files);
+  assert(package.load(theme, error));
+  assert(package.row(handle, 0, 0, 3, color, alpha) && color[0] == 1040);   // slot 3 is now frame 1
+}
+
 // BlockList: the vector subset the engine uses, without one large block.
 static void testBlockList() {
   BlockList<int> numbers;
@@ -326,6 +672,32 @@ static void testBlockList() {
   assert(listed.size() == 3 && listed[2] == 3);
   listed = {4, 5};
   assert(listed.size() == 2 && listed[0] == 4 && listed[1] == 5);
+
+  // A list built without a reserve ends in a full-size block; shrinking it
+  // when the list is complete gives the unused space back.
+  live = 0;
+  counting = true;
+  {
+    BlockList<uint32_t> offsets;
+    for (uint32_t i = 0; i < 10; ++i) offsets.push_back(i);
+    const size_t before = live;
+    offsets.shrink_to_fit();
+    if (live >= before || live > 10 * sizeof(uint32_t) + 32)
+      fprintf(stderr, "shrink_to_fit: %zu B before, %zu B after\n", before, live);
+    assert(live < before && live <= 10 * sizeof(uint32_t) + 32);
+    assert(offsets.size() == 10);
+    for (uint32_t i = 0; i < 10; ++i) assert(offsets[i] == i);
+    offsets.push_back(10);   // still a list: it just grows the last block
+    assert(offsets.size() == 11 && offsets[10] == 10 && offsets[9] == 9);
+    BlockList<uint32_t> empty;
+    empty.shrink_to_fit();
+    assert(empty.size() == 0);
+    BlockList<uint32_t> several;
+    for (uint32_t i = 0; i < 400; ++i) several.push_back(i);
+    several.shrink_to_fit();
+    for (uint32_t i = 0; i < 400; ++i) assert(several[i] == i);
+  }
+  counting = false;
 
   // A full theme's worth of layers: elements never move, and no single
   // request is larger than the budget, however many layers there are.
@@ -1441,6 +1813,10 @@ int main(int argc, char** argv) {
   testGroupBinding();
   testDecimalsRecord();
   testManyEntries();
+  testRunsOddCases();
+  testRunsDuplicates();
+  testRunsRowReads();
+  testRunsMemory();
   testThemeIndex();
   testListReply();
   testLocalizedTheme();
