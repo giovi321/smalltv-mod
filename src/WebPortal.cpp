@@ -4,6 +4,7 @@
 #include "DigestAuth.h"
 #include "UpdateBuffer.h"
 #if defined(SMALLTV_FAMILY_ESP8266)
+#include <MD5Builder.h>
 #include <Crypto.h>   // experimental::crypto::SHA256 (BearSSL, already linked for TLS)
 #endif
 #include <ArduinoJson.h>
