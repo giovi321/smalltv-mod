@@ -180,7 +180,7 @@ static void testHeadersAreBoundToTheRequest() {
   CHECK(run(join(fields(nonce, "GET", "/api/stat", kPass)), 1000, keyA, "GET", "/api/status") == Bad, "shorter path");
   CHECK(run(join(fields(nonce, "GET", "/api/status/", kPass)), 1000, keyA, "GET", "/api/status") == Bad, "trailing slash");
   CHECK(run(join(fields(nonce, "GET", "/", kPass)), 1000, keyA, "GET", "/") == Ok, "root");
-  // "nonce=" text inside another value must not be read as the nonce (the library's search would).
+  // "nonce=" text inside another value must not be read as the nonce.
   Pairs p = fields(nonce, "GET", "/api/status", kPass, kUser, "nonce=00000000");
   CHECK(runPairs(p, 1000) == Ok, "cnonce that looks like a parameter");
   Pairs q = fields(nonce, "GET", "/api/status?username=evil", kPass);

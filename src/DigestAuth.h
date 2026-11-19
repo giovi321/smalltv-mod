@@ -22,10 +22,9 @@
 // crypto functions, so tests/auth/test_digest.cpp builds this on the host and
 // can set any key and any time. WebPortal.cpp is the only caller.
 //
-// What this does not do (same as the library's check): it does not count
-// "nc", so a captured request can be replayed until its nonce runs out (5
-// minutes here; until the next 401 in the library). Digest over plain HTTP
-// keeps the password off the wire, not the session.
+// What this does not do: it does not count "nc", so a captured request can be
+// replayed until its nonce runs out (5 minutes). Digest over plain HTTP keeps
+// the password off the wire, not the session.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -223,8 +222,7 @@ static inline void response(const Crypto& crypto, const char* user, const char* 
 // expects. The password must not be empty (the caller tests that first).
 //
 // The "uri" in the header must be the request path, with or without a "?query":
-// the hash covers that uri, so without this a response captured for one page
-// would open any other page.
+// the hash covers that uri, so a response is only good for the page it was made for.
 static inline Result check(const Crypto& crypto, const uint8_t* key, uint32_t nowMs, const char* header, size_t headerLen,
                            const char* method, const char* path, const char* user, const char* pass,
                            const char* realm) {
