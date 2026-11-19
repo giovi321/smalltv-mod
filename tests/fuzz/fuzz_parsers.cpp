@@ -13,6 +13,8 @@
 #include <ESP8266WiFi.h>
 #include <LittleFS.h>
 #include "Settings.h"
+#include "DigestAuth.h"
+#include "../auth/ref_crypto.h"
 #include "features/theme/ThemeCatalog.h"
 #include "features/theme/ThemeData.h"
 #include "features/theme/ThemePackage.h"
@@ -24,6 +26,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <strings.h>
 #include <vector>
 #ifndef FUZZ_LIBFUZZER
 #include <sanitizer/common_interface_defs.h>
@@ -79,7 +82,7 @@ struct Rng {
   bool chance(uint32_t oneIn) { return below(oneIn) == 0; }
 };
 
-unsigned accepted[6];  // inputs each target parsed successfully: shows the mutants get past validation
+unsigned accepted[7];  // inputs each target parsed successfully: shows the mutants get past validation
 
 // Walks everything a loaded package offers to the renderer.
 void exercise(Package& package, const Theme& theme, Rng& rng) {
@@ -245,7 +248,48 @@ void fuzzImport(const Bytes& input, uint64_t) {
 // The font target loads and draws a package with package fonts (STF) the
 // same way the package target does; only its seeds and mutants differ.
 // The enum comes first: fuzzData counts its accepted replies by index.
-enum Target { PackageTarget, ManifestTarget, MetaTarget, ImportTarget, FontTarget, DataTarget, TargetCount };
+enum Target { PackageTarget, ManifestTarget, MetaTarget, ImportTarget, FontTarget, DataTarget, DigestTarget, TargetCount };
+
+// The Digest login (src/DigestAuth.h): any bytes as an Authorization value,
+// checked at one of five clock times, on one of three paths and methods. The
+// header text sits in a heap block of exactly its length, so a read past the end
+// is an ASan error. What must hold whatever the bytes are: a result that is not
+// Bad means the header parses; Ok means the nonce is valid and the response is
+// the one for this request; Stale means the nonce is not valid; and every view
+// the parser returns lies inside the input.
+void fuzzDigest(const Bytes& input, uint64_t seed) {
+  uint8_t key[digestauth::kKeyLen];
+  for (size_t i = 0; i < sizeof key; ++i) key[i] = uint8_t(i * 3 + 7);
+  static const char* const paths[] = {"/", "/api/status", "/api/config"};
+  static const char* const methods[] = {"GET", "POST", "HEAD"};
+  const char* path = paths[(seed / 3) % 3];
+  const char* method = methods[seed % 3];
+  uint32_t now = 1000 + uint32_t(seed % 5) * 150000;
+  char* text = static_cast<char*>(malloc(input.empty() ? 1 : input.size()));
+  if (!input.empty()) memcpy(text, input.data(), input.size());
+  using namespace digestauth;
+  Result result = check(refcrypto::kCrypto, key, now, text, input.size(), method, path, "admin", "test-pass-01", "SmallTV");
+  Fields f;
+  bool parsed = parseHeader(text, input.size(), &f);
+  if (result != Bad && !parsed) abort();
+  if (parsed) {
+    ++accepted[DigestTarget];
+    const Piece* views[] = {&f.username, &f.realm, &f.nonce, &f.uri, &f.response, &f.cnonce, &f.nc, &f.qop};
+    for (const Piece* v : views)
+      if (v->p < text || v->p + v->n > text + input.size()) abort();
+    bool fresh = nonceValid(refcrypto::kCrypto, key, now, f.nonce.p, f.nonce.n);
+    if (result == Ok && !fresh) abort();
+    if (result == Stale && fresh) abort();
+    if (result != Bad) {
+      char expect[33];
+      response(refcrypto::kCrypto, "admin", "SmallTV", "test-pass-01", method, f.uri, f.nonce, f.nc, f.cnonce, expect);
+      if (f.response.n != 32 || strncasecmp(expect, f.response.p, 32) != 0) abort();
+    }
+  } else if (result != Bad) {
+    abort();
+  }
+  free(text);
+}
 
 // A fetched theme-data reply: it goes through readDataValues() (the reader,
 // the filter and the parse budget the device uses) with paths that name keys,
@@ -298,8 +342,8 @@ void fuzzData(const Bytes& input, uint64_t seed) {
     if (values[i].key != "d.f" + std::to_string(i - 1) || values[i].value.size() > 39) abort();
 }
 
-const char* const targetNames[TargetCount] = {"package", "manifest", "meta", "import", "font", "data"};
-void (*const targetFns[TargetCount])(const Bytes&, uint64_t) = {fuzzPackage, fuzzManifest, fuzzMeta, fuzzImport, fuzzPackage, fuzzData};
+const char* const targetNames[TargetCount] = {"package", "manifest", "meta", "import", "font", "data", "digest"};
+void (*const targetFns[TargetCount])(const Bytes&, uint64_t) = {fuzzPackage, fuzzManifest, fuzzMeta, fuzzImport, fuzzPackage, fuzzData, fuzzDigest};
 
 }  // namespace
 
@@ -317,8 +361,10 @@ void (*const targetFns[TargetCount])(const Bytes&, uint64_t) = {fuzzPackage, fuz
 #define FUZZ_TARGET FontTarget
 #elif defined(FUZZ_TARGET_DATA)
 #define FUZZ_TARGET DataTarget
+#elif defined(FUZZ_TARGET_DIGEST)
+#define FUZZ_TARGET DigestTarget
 #else
-#error "define one of FUZZ_TARGET_PACKAGE, FUZZ_TARGET_MANIFEST, FUZZ_TARGET_META, FUZZ_TARGET_IMPORT, FUZZ_TARGET_FONT, FUZZ_TARGET_DATA"
+#error "define one of FUZZ_TARGET_PACKAGE, FUZZ_TARGET_MANIFEST, FUZZ_TARGET_META, FUZZ_TARGET_IMPORT, FUZZ_TARGET_FONT, FUZZ_TARGET_DATA, FUZZ_TARGET_DIGEST"
 #endif
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   uint64_t seed = 0;
@@ -625,9 +671,34 @@ Bytes mutateFontPackage(const Bytes& seed, Rng& rng) {
   return joinPackage(records);
 }
 
+// An Authorization header: byte mutations, plus the characters that end or
+// start things in it, and runs long enough to pass every length cap.
+Bytes mutateAuthHeader(const Bytes& seed, Rng& rng) {
+  static const char* const pieces[] = {"\"", ",", "=", "\\", " ", "\t", "\r", "\n", "Digest ", "nonce=\"", "uri=\"", "response=\"",
+                                       "qop=auth", "nc=", "cnonce=\"", "username=\"admin\"", "realm=\"SmallTV\"", "stale=true", "?", "\x7f"};
+  Bytes b = seed;
+  for (unsigned n = rng.chance(2) ? 1 : 1 + rng.below(4); n; --n) {
+    switch (rng.below(5)) {
+      case 0:   // a structural piece somewhere
+        b.insert(rng.below(b.size() + 1), pieces[rng.below(sizeof pieces / sizeof *pieces)]);
+        break;
+      case 1:   // a long run (over every cap, sometimes over the total)
+        b.insert(rng.below(b.size() + 1), Bytes(1 + rng.below(1200), char('a' + rng.below(26))));
+        break;
+      case 2:   // overwrite a stretch with a piece
+        if (!b.empty()) b.replace(rng.below(b.size()), 1 + rng.below(8), pieces[rng.below(sizeof pieces / sizeof *pieces)]);
+        break;
+      default:
+        mutateBytes(b, rng);
+    }
+  }
+  return b;
+}
+
 Bytes mutateOne(Target target, const Bytes& seed, Rng& rng) {
   if (target == PackageTarget) return mutatePackage(seed, rng);
   if (target == FontTarget) return mutateFontPackage(seed, rng);
+  if (target == DigestTarget) return mutateAuthHeader(seed, rng);
   Bytes b = seed;
   for (unsigned n = rng.chance(2) ? 1 : 1 + rng.below(3); n; --n) mutateJson(b, rng);
   return b;
@@ -711,7 +782,7 @@ int main(int argc, char** argv) {
     else if (a == "--repro") repro = value();
     else if (a == "--crash-dir") crashDir = value();
     else {
-      fprintf(stderr, "usage: %s [--iters N] [--seed S] [--root REPO] [--target package|manifest|meta|import|font|data] [--repro FILE] [--crash-dir DIR]\n", argv[0]);
+      fprintf(stderr, "usage: %s [--iters N] [--seed S] [--root REPO] [--target package|manifest|meta|import|font|data|digest] [--repro FILE] [--crash-dir DIR]\n", argv[0]);
       return 2;
     }
   }
@@ -763,6 +834,29 @@ int main(int argc, char** argv) {
     if (readFile(p, data)) corpus[ImportTarget].push_back(data);
   for (const auto& p : listDir(root + "/tests/fuzz/corpus/data"))
     if (p.size() > 5 && p.compare(p.size() - 5, 5, ".json") == 0 && readFile(p, data)) corpus[DataTarget].push_back(data);
+  // Authorization headers: made-up ones in corpus/digest (shapes of curl, Chrome and
+  // Firefox, whose nonces are not ours: they reach the Stale and Bad paths), and
+  // nine built here, each with a nonce and a response that fuzzDigest accepts for
+  // one of its method and path pairs and its first two clock times.
+  for (const auto& p : listDir(root + "/tests/fuzz/corpus/digest"))
+    if (p.size() > 4 && p.compare(p.size() - 4, 4, ".txt") == 0 && readFile(p, data)) corpus[DigestTarget].push_back(data);
+  {
+    uint8_t key[digestauth::kKeyLen];
+    for (size_t i = 0; i < sizeof key; ++i) key[i] = uint8_t(i * 3 + 7);
+    char nonce[digestauth::kNonceLen + 1];
+    digestauth::makeNonce(refcrypto::kCrypto, key, 1000, nonce);
+    const char* paths[] = {"/", "/api/status", "/api/config"};
+    const char* methods[] = {"GET", "POST", "HEAD"};
+    for (const char* method : methods) {   // one seed per method and path fuzzDigest may pick
+      for (const char* path : paths) {
+        char resp[33];
+        digestauth::response(refcrypto::kCrypto, "admin", "SmallTV", "test-pass-01", method, digestauth::piece(path),
+                             digestauth::piece(nonce), digestauth::piece("00000001"), digestauth::piece("0a4f113b"), resp);
+        corpus[DigestTarget].push_back(std::string("Digest username=\"admin\", realm=\"SmallTV\", nonce=\"") + nonce + "\", uri=\"" +
+                                       path + "\", algorithm=MD5, response=\"" + resp + "\", qop=auth, nc=00000001, cnonce=\"0a4f113b\"");
+      }
+    }
+  }
   {   // a manifest seed from the small package, and the device's own export
     std::vector<Record> records;
     splitPackage(smallPackage(), records);

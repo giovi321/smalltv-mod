@@ -1,0 +1,403 @@
+// Host tests for src/DigestAuth.h: the stateless Digest login of the ESP8266
+// build (smalltv-mod#128). The header is pure, so every case here sets its own
+// key and its own clock. All names, passwords and nonces are made up.
+//
+// What matters, in order:
+//   1. the crypto stand-ins agree with published test vectors, and the response
+//      matches RFC 2617's own example (so the other tests stand on something);
+//   2. right login, fresh nonce: Ok. Wrong password: Bad, always, even with a
+//      stale nonce (stale=true must not tell anyone that a guess was right);
+//   3. a nonce from another boot, an expired one, a future one, an edited one:
+//      Stale, and only with the right password;
+//   4. two clients, and a third that only gets a 401, never disturb each other;
+//   5. a malformed or hostile header is Bad, never a crash.
+#include "ref_crypto.h"
+#include <stdio.h>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace digestauth;
+using refcrypto::kCrypto;
+
+static int g_failed = 0, g_checks = 0;
+#define CHECK(cond, ...)                                                   \
+  do {                                                                     \
+    g_checks++;                                                            \
+    if (!(cond)) {                                                         \
+      g_failed++;                                                          \
+      printf("FAIL %s:%d: %s  ", __FILE__, __LINE__, #cond);               \
+      printf(__VA_ARGS__);                                                 \
+      printf("\n");                                                        \
+    }                                                                      \
+  } while (0)
+
+static const char* kUser = "admin";
+static const char* kPass = "test-pass-01";
+static const char* kRealm = "SmallTV";
+
+static uint8_t keyA[kKeyLen], keyB[kKeyLen];   // two "boots"
+
+static std::string hexOf(const uint8_t* p, size_t n) {
+  std::string s(2 * n, '0');
+  toHex(p, n, &s[0]);
+  return s;
+}
+
+static std::string nonceAt(const uint8_t* key, uint32_t t) {
+  char n[kNonceLen + 1];
+  makeNonce(kCrypto, key, t, n);
+  return n;
+}
+
+using Pairs = std::vector<std::pair<std::string, std::string>>;
+
+static std::string join(const Pairs& pairs) {
+  std::string s = "Digest ";
+  for (size_t i = 0; i < pairs.size(); i++) s += (i ? ", " : "") + pairs[i].first + "=" + pairs[i].second;
+  return s;
+}
+
+// The fields a browser or curl sends, built with the real response function.
+static Pairs fields(const std::string& nonce, const char* method, const std::string& uri, const char* pass,
+                    const char* user = kUser, const char* cnonce = "0a4f113b") {
+  char resp[33];
+  std::string n = nonce, u = uri, c = cnonce;
+  response(kCrypto, user, kRealm, pass, method, Piece{u.data(), u.size()}, Piece{n.data(), n.size()},
+           piece("00000001"), Piece{c.data(), c.size()}, resp);
+  return Pairs{{"username", std::string("\"") + user + "\""}, {"realm", std::string("\"") + kRealm + "\""},
+               {"nonce", "\"" + nonce + "\""},                 {"uri", "\"" + uri + "\""},
+               {"algorithm", "MD5"},                           {"response", std::string("\"") + resp + "\""},
+               {"qop", "auth"},                                {"nc", "00000001"},
+               {"cnonce", "\"" + std::string(cnonce) + "\""}};
+}
+
+static Result run(const std::string& header, uint32_t now, const uint8_t* key = keyA, const char* method = "GET",
+                  const char* path = "/api/status", const char* pass = kPass) {
+  return check(kCrypto, key, now, header.data(), header.size(), method, path, kUser, pass, kRealm);
+}
+
+static Result runPairs(const Pairs& p, uint32_t now) { return run(join(p), now); }
+
+static void setField(Pairs& p, const char* name, const std::string& value) {
+  for (auto& kv : p) if (kv.first == name) { kv.second = value; return; }
+  p.push_back({name, value});
+}
+static void dropField(Pairs& p, const char* name) {
+  for (size_t i = 0; i < p.size(); i++) if (p[i].first == name) { p.erase(p.begin() + i); return; }
+}
+
+static void testCryptoVectors() {
+  uint8_t sum[16];
+  refcrypto::md5("", sum);
+  CHECK(hexOf(sum, 16) == "d41d8cd98f00b204e9800998ecf8427e", "md5 empty");
+  refcrypto::md5("abc", sum);
+  CHECK(hexOf(sum, 16) == "900150983cd24fb0d6963f7d28e17f72", "md5 abc");
+  refcrypto::md5("12345678901234567890123456789012345678901234567890123456789012345678901234567890", sum);
+  CHECK(hexOf(sum, 16) == "57edf4a22be3c955ac49da2e2107b67a", "md5 80 digits (two blocks)");
+
+  uint8_t h[32];
+  refcrypto::sha256("abc", h);
+  CHECK(hexOf(h, 32) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc");
+  // RFC 4231 test case 2
+  refcrypto::hmacSha256((const uint8_t*)"Jefe", 4, "what do ya want for nothing?", h);
+  CHECK(hexOf(h, 32) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "hmac-sha256 rfc4231 #2");
+
+  // RFC 2617 section 3.5: the response the RFC prints for this request.
+  char resp[33];
+  std::string nonce = "dcd98b7102dd2f0e8b11d0f600bfb0c093", uri = "/dir/index.html";
+  response(kCrypto, "Mufasa", "testrealm@host.com", "Circle Of Life", "GET", Piece{uri.data(), uri.size()},
+           Piece{nonce.data(), nonce.size()}, piece("00000001"), piece("0a4f113b"), resp);
+  CHECK(std::string(resp) == "6629fae49393a05397450978507c4ef1", "rfc2617 example: %s", resp);
+}
+
+static void testNonce() {
+  std::string n = nonceAt(keyA, 0x01020304);
+  CHECK(n.size() == kNonceLen, "length %zu", n.size());
+  CHECK(n.substr(0, 8) == "01020304", "the first 8 characters are the time stamp: %s", n.c_str());
+  bool hex = true;
+  for (char c : n) hex = hex && isLowerHex(c);
+  CHECK(hex, "lower-case hex only");
+  CHECK(n == nonceAt(keyA, 0x01020304), "same key and time, same nonce");
+  CHECK(n != nonceAt(keyA, 0x01020305), "another time, another nonce");
+  CHECK(n.substr(8) != nonceAt(keyA, 0x01020305).substr(8), "the tag depends on the time");
+  CHECK(n.substr(8) != nonceAt(keyB, 0x01020304).substr(8), "the tag depends on the key");
+  // The tag is the first 16 bytes of HMAC-SHA256 over the 4 big-endian time bytes.
+  uint8_t stamp[4] = {1, 2, 3, 4}, full[32];
+  refcrypto::hmacSha256(keyA, kKeyLen, std::string((const char*)stamp, 4), full);
+  CHECK(n.substr(8) == hexOf(full, 16), "tag is HMAC-SHA256(key, stamp) cut to 16 bytes");
+  CHECK(nonceValid(kCrypto, keyA, 0x01020304, n.data(), n.size()), "valid at the moment it was made");
+}
+
+static void testLogin() {
+  std::string nonce = nonceAt(keyA, 1000);
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass), 1000) == Ok, "right password, fresh nonce");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass), 1000 + 60000) == Ok, "still fine a minute later");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", "test-pass-02"), 1000) == Bad, "wrong password");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", "test-pass-0"), 1000) == Bad, "password one short");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", "test-pass-011"), 1000) == Bad, "password one long");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, "root"), 1000) == Bad, "wrong user name");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", "test-pass-02", "root"), 1000) == Bad, "both wrong");
+  CHECK(run(join(fields(nonce, "GET", "/api/status", kPass)), 1000, keyA, "GET", "/api/status", "other-pass") == Bad,
+        "the device's password differs from the one the client used");
+  // The header form the three common clients use differs only in order and quoting.
+  Pairs p = fields(nonce, "GET", "/api/status", kPass);
+  Pairs chrome = {p[0], p[1], p[2], p[3], p[4], p[5], {"qop", "auth"}, {"nc", "00000001"}, p[8]};   // curl-like
+  CHECK(runPairs(chrome, 1000) == Ok, "curl-like order");
+  Pairs firefox = {p[8], p[7], p[6], p[5], p[4], p[3], p[2], p[1], p[0]};   // reversed
+  CHECK(runPairs(firefox, 1000) == Ok, "reversed order");
+  Pairs quoted = p;
+  setField(quoted, "qop", "\"auth\"");
+  setField(quoted, "nc", "00000001");
+  setField(quoted, "algorithm", "\"MD5\"");
+  CHECK(runPairs(quoted, 1000) == Ok, "quoted qop and algorithm");
+  Pairs upper = p;
+  for (auto& kv : upper) for (auto& c : kv.first) c = (char)((c >= 'a' && c <= 'z') ? c - 32 : c);
+  CHECK(runPairs(upper, 1000) == Ok, "parameter names are not case sensitive");
+  std::string lowerScheme = join(p).replace(0, 6, "digest");
+  CHECK(run(lowerScheme, 1000) == Ok, "scheme name is not case sensitive");
+  Pairs shout = p;
+  std::string r = std::string(p[5].second);
+  for (auto& c : r) c = (char)((c >= 'a' && c <= 'f') ? c - 32 : c);
+  setField(shout, "response", r);
+  CHECK(runPairs(shout, 1000) == Ok, "an upper-case response is the same number");
+}
+
+static void testHeadersAreBoundToTheRequest() {
+  std::string nonce = nonceAt(keyA, 1000);
+  CHECK(run(join(fields(nonce, "POST", "/api/config", kPass)), 1000, keyA, "POST", "/api/config") == Ok, "POST ok");
+  CHECK(run(join(fields(nonce, "GET", "/api/config", kPass)), 1000, keyA, "POST", "/api/config") == Bad,
+        "a GET response does not open a POST");
+  CHECK(run(join(fields(nonce, "HEAD", "/api/status", kPass)), 1000, keyA, "HEAD", "/api/status") == Ok, "HEAD ok");
+  CHECK(run(join(fields(nonce, "GET", "/api/status", kPass)), 1000, keyA, "GET", "/api/export") == Bad,
+        "a response for /api/status does not open /api/export");
+  CHECK(run(join(fields(nonce, "GET", "/api/export", kPass)), 1000, keyA, "GET", "/api/export") == Ok, "export with its own response");
+  CHECK(run(join(fields(nonce, "GET", "/api/status?x=1", kPass)), 1000, keyA, "GET", "/api/status") == Ok,
+        "a query after the path is fine");
+  CHECK(run(join(fields(nonce, "GET", "/api/status?a=1,2&b=username=x", kPass)), 1000, keyA, "GET", "/api/status") == Ok,
+        "commas and = inside a quoted uri are not parameters");
+  CHECK(run(join(fields(nonce, "GET", "/api/statusx", kPass)), 1000, keyA, "GET", "/api/status") == Bad, "longer path");
+  CHECK(run(join(fields(nonce, "GET", "/api/stat", kPass)), 1000, keyA, "GET", "/api/status") == Bad, "shorter path");
+  CHECK(run(join(fields(nonce, "GET", "/api/status/", kPass)), 1000, keyA, "GET", "/api/status") == Bad, "trailing slash");
+  CHECK(run(join(fields(nonce, "GET", "/", kPass)), 1000, keyA, "GET", "/") == Ok, "root");
+  // "nonce=" text inside another value must not be read as the nonce (the library's search would).
+  Pairs p = fields(nonce, "GET", "/api/status", kPass, kUser, "nonce=00000000");
+  CHECK(runPairs(p, 1000) == Ok, "cnonce that looks like a parameter");
+  Pairs q = fields(nonce, "GET", "/api/status?username=evil", kPass);
+  CHECK(runPairs(q, 1000) == Ok, "uri that looks like a parameter");
+}
+
+static void testStaleAndExpiry() {
+  std::string nonce = nonceAt(keyA, 1000);
+  const uint32_t life = kNonceLifeMs;
+  CHECK(life >= 120000 && life <= 600000, "a few minutes: %u ms", (unsigned)life);
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass), 1000 + life - 1) == Ok, "one ms before it runs out");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass), 1000 + life) == Stale, "at the limit");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass), 1000 + life + 1) == Stale, "after the limit");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass), 1000 + 3 * life) == Stale, "much later");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", "test-pass-02"), 1000 + life) == Bad,
+        "expired nonce and wrong password: no stale (a guess is not told it was right)");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, "root"), 1000 + life) == Bad, "expired, wrong user");
+
+  // From another boot: right password, our key differs.
+  std::string old = nonceAt(keyB, 1000);
+  CHECK(runPairs(fields(old, "GET", "/api/status", kPass), 1000) == Stale, "nonce from another boot");
+  CHECK(runPairs(fields(old, "GET", "/api/status", "test-pass-02"), 1000) == Bad, "other boot, wrong password");
+
+  // From the future (the clock restarted, or someone made it up).
+  std::string later = nonceAt(keyA, 5000);
+  CHECK(runPairs(fields(later, "GET", "/api/status", kPass), 4000) == Stale, "time stamp ahead of the clock");
+
+  // millis() wraps after 49 days: the age is a difference of unsigned numbers.
+  std::string w = nonceAt(keyA, 0xFFFFFF00u);
+  CHECK(runPairs(fields(w, "GET", "/api/status", kPass), 100) == Ok, "across the wrap, young");
+  CHECK(runPairs(fields(w, "GET", "/api/status", kPass), 0xFFFFFF00u + life) == Stale, "across the wrap, old");
+
+  // Edited nonces: the tag no longer fits, so the right password only earns stale=true.
+  std::string edited = nonce;
+  edited[kNonceLen - 1] = (edited[kNonceLen - 1] == '0') ? '1' : '0';
+  CHECK(runPairs(fields(edited, "GET", "/api/status", kPass), 1000) == Stale, "last tag digit changed");
+  edited = nonce;
+  edited[8] = (edited[8] == '0') ? '1' : '0';
+  CHECK(runPairs(fields(edited, "GET", "/api/status", kPass), 1000) == Stale, "first tag digit changed");
+  // An expired nonce with its time stamp moved forward to look fresh.
+  std::string expired = nonceAt(keyA, 0);
+  std::string forged = nonceAt(keyA, 400000);
+  std::string moved = forged.substr(0, 8) + expired.substr(8);
+  CHECK(runPairs(fields(moved, "GET", "/api/status", kPass), 400000) == Stale, "time stamp moved, old tag");
+  // A made-up nonce of the right shape.
+  CHECK(runPairs(fields("00000000" + std::string(32, 'a'), "GET", "/api/status", kPass), 1000) == Stale, "made-up tag");
+  CHECK(runPairs(fields("00000000" + std::string(32, 'A'), "GET", "/api/status", kPass), 1000) == Stale, "upper-case tag");
+  CHECK(runPairs(fields("zzzzzzzz" + std::string(32, 'a'), "GET", "/api/status", kPass), 1000) == Stale, "time stamp not hex");
+  CHECK(runPairs(fields("abc", "GET", "/api/status", kPass), 1000) == Stale, "short nonce, right password");
+  CHECK(runPairs(fields(std::string(41, 'a'), "GET", "/api/status", kPass), 1000) == Bad, "nonce over the length cap");
+}
+
+static void testTwoClients() {
+  // Client A gets a 401 at t=1000 and client B at t=1500; a third client only
+  // asks for a 401 at t=2000. Nothing is kept on the device, so all three
+  // nonces stay valid, in any order, for the same 5 minutes.
+  std::string a = nonceAt(keyA, 1000), b = nonceAt(keyA, 1500), c = nonceAt(keyA, 2000);
+  CHECK(a != b && b != c && a != c, "three different nonces");
+  int ok = 0;
+  for (int i = 0; i < 60; i++) {
+    uint32_t now = 3000 + (uint32_t)i * 4000;   // up to ~4 minutes
+    const char* path = (i % 3 == 0) ? "/api/status" : (i % 3 == 1) ? "/api/config" : "/api/themes";
+    ok += run(join(fields(a, "GET", path, kPass, kUser, "aaaaaaaa")), now, keyA, "GET", path) == Ok;
+    ok += run(join(fields(b, "GET", path, kPass, kUser, "bbbbbbbb")), now, keyA, "GET", path) == Ok;
+    ok += run(join(fields(c, "GET", path, kPass, kUser, "cccccccc")), now, keyA, "GET", path) == Ok;
+  }
+  CHECK(ok == 180, "180 requests from 3 clients, %d passed", ok);
+  // A runs out first, B after it, and the others do not follow A.
+  CHECK(runPairs(fields(a, "GET", "/api/status", kPass), 1000 + kNonceLifeMs) == Stale, "A expired");
+  CHECK(runPairs(fields(b, "GET", "/api/status", kPass), 1000 + kNonceLifeMs) == Ok, "B still fine");
+  CHECK(runPairs(fields(b, "GET", "/api/status", kPass), 1500 + kNonceLifeMs) == Stale, "B expired");
+  // The retry after stale=true: a fresh nonce works at once.
+  std::string fresh = nonceAt(keyA, 1000 + kNonceLifeMs + 5);
+  CHECK(runPairs(fields(fresh, "GET", "/api/status", kPass), 1000 + kNonceLifeMs + 5) == Ok, "retry with a new nonce");
+}
+
+static void testMalformed() {
+  std::string nonce = nonceAt(keyA, 1000);
+  Pairs good = fields(nonce, "GET", "/api/status", kPass);
+  CHECK(runPairs(good, 1000) == Ok, "the baseline passes");
+
+  static const char* const required[] = {"username", "realm", "nonce", "uri", "response", "qop", "nc", "cnonce"};
+  for (const char* name : required) {
+    Pairs p = good;
+    dropField(p, name);
+    CHECK(runPairs(p, 1000) == Bad, "missing %s", name);
+    Pairs d = good;
+    d.push_back({name, d[0].first == name ? d[0].second : "\"x\""});
+    CHECK(runPairs(d, 1000) == Bad, "%s twice", name);
+  }
+  Pairs p = good;
+  setField(p, "qop", "auth-int");
+  CHECK(runPairs(p, 1000) == Bad, "qop=auth-int");
+  p = good;
+  setField(p, "qop", "authx");
+  CHECK(runPairs(p, 1000) == Bad, "qop longer than auth");
+  p = good;
+  setField(p, "nc", "0000000g");
+  CHECK(runPairs(p, 1000) == Bad, "nc not hex");
+  p = good;
+  setField(p, "nc", "000000001");
+  CHECK(runPairs(p, 1000) == Bad, "nc nine digits");
+  p = good;
+  setField(p, "nc", "0000001");
+  CHECK(runPairs(p, 1000) == Bad, "nc seven digits");
+  std::string resp = good[5].second;   // "\"....\""
+  p = good;
+  setField(p, "response", resp.substr(0, resp.size() - 2) + "\"");
+  CHECK(runPairs(p, 1000) == Bad, "response one digit short");
+  p = good;
+  setField(p, "response", resp.substr(0, resp.size() - 1) + "0\"");
+  CHECK(runPairs(p, 1000) == Bad, "response one digit long");
+  p = good;
+  setField(p, "realm", "\"SmallTv\"");
+  CHECK(runPairs(p, 1000) == Bad, "realm differs in case");
+  p = good;
+  setField(p, "realm", "\"\"");
+  CHECK(runPairs(p, 1000) == Bad, "empty realm");
+  p = good;
+  setField(p, "username", "\"\"");
+  CHECK(runPairs(p, 1000) == Bad, "empty user");
+
+  // Length caps: one over each.
+  p = good; setField(p, "username", "\"" + std::string(65, 'u') + "\""); CHECK(runPairs(p, 1000) == Bad, "username 65");
+  p = good; setField(p, "realm", "\"" + std::string(33, 'r') + "\""); CHECK(runPairs(p, 1000) == Bad, "realm 33");
+  p = good; setField(p, "uri", "\"/" + std::string(256, 'p') + "\""); CHECK(runPairs(p, 1000) == Bad, "uri 257");
+  p = good; setField(p, "cnonce", "\"" + std::string(65, 'c') + "\""); CHECK(runPairs(p, 1000) == Bad, "cnonce 65");
+  p = good; setField(p, "algorithm", std::string(2000, 'a')); CHECK(runPairs(p, 1000) == Bad, "header over the total cap");
+
+  // Whole-header shapes.
+  CHECK(run("", 1000) == Bad, "empty");
+  CHECK(run("Digest", 1000) == Bad, "scheme only");
+  CHECK(run("Digest ", 1000) == Bad, "scheme and space");
+  CHECK(run("Digest ,,, ,", 1000) == Bad, "only separators");
+  CHECK(run("Basic YWRtaW46dGVzdC1wYXNzLTAx", 1000) == Bad, "Basic is not this module's");
+  CHECK(!isDigestScheme("Basic YWRtaW46dGVzdA==", 22), "Basic is not Digest");
+  CHECK(!isDigestScheme("Digestx a=b", 11), "Digestx is not Digest");
+  CHECK(isDigestScheme("Digest a=b", 10), "Digest is Digest");
+  CHECK(run("Bearer abc", 1000) == Bad, "another scheme");
+  CHECK(run(join(good).substr(7), 1000) == Bad, "no scheme");
+  CHECK(run(join(good) + ", username=\"admin", 1000) == Bad, "unterminated quote at the end");
+  CHECK(run(join(good).substr(0, join(good).size() - 1), 1000) == Bad, "cut inside the last quote");
+  for (size_t cut = 0; cut < join(good).size(); cut += 7) {
+    Result r = run(join(good).substr(0, cut), 1000);
+    CHECK(r != Ok || cut == join(good).size(), "a cut at %zu must not pass", cut);
+  }
+  p = good; setField(p, "uri", "\"/api/status\\\"\""); CHECK(runPairs(p, 1000) == Bad, "backslash in a quoted value");
+  p = good; setField(p, "cnonce", "\"a\tb\""); CHECK(runPairs(p, 1000) == Bad, "control character in a quoted value");
+  p = good; setField(p, "cnonce", "\"a\x7f" "b\""); CHECK(runPairs(p, 1000) == Bad, "DEL in a quoted value");
+  CHECK(run(join(good) + "x", 1000) == Bad, "junk after the last value");
+  CHECK(run("Digest username=\"admin\"realm=\"SmallTV\"", 1000) == Bad, "no separator between pairs");
+  CHECK(run("Digest username = \"admin\"", 1000) == Bad, "spaces around =");
+  CHECK(run("Digest =abc", 1000) == Bad, "empty key");
+  CHECK(run("Digest " + std::string(17, 'k') + "=1", 1000) == Bad, "key over 16 characters");
+  CHECK(run("Digest username", 1000) == Bad, "key without =");
+
+  // Huge headers: refused without being read, and without trouble.
+  std::string big = "Digest username=\"" + std::string(200000, 'a') + "\"";
+  CHECK(run(big, 1000) == Bad, "200 KB header");
+  std::string many = "Digest ";
+  for (int i = 0; i < 5000; i++) many += "k=v,";
+  CHECK(run(many, 1000) == Bad, "5000 unknown pairs");
+  std::string exactly = join(good);
+  while (exactly.size() < kMaxHeader) exactly += " ";
+  CHECK(run(exactly, 1000) == Ok, "a header of exactly %zu bytes is read", (size_t)kMaxHeader);
+  CHECK(run(exactly + " ", 1000) == Bad, "one byte over the total cap");
+  // Not NUL-terminated and with an embedded NUL: the length decides.
+  std::string withNul = join(good);
+  withNul[10] = '\0';
+  CHECK(run(withNul, 1000) == Bad, "NUL inside the header");
+  std::string buf = join(good) + "garbage-after-the-length";
+  CHECK(check(kCrypto, keyA, 1000, buf.data(), join(good).size(), "GET", "/api/status", kUser, kPass, kRealm) == Ok,
+        "only the given length is read");
+}
+
+static void testChallenge() {
+  std::string n = nonceAt(keyA, 42);
+  char out[200];
+  size_t len = challenge(out, sizeof out, kRealm, n.c_str(), false);
+  CHECK(std::string(out) == "Digest realm=\"SmallTV\", qop=\"auth\", nonce=\"" + n + "\"" && len == strlen(out), "fresh: %s", out);
+  len = challenge(out, sizeof out, kRealm, n.c_str(), true);
+  CHECK(std::string(out) == "Digest realm=\"SmallTV\", qop=\"auth\", nonce=\"" + n + "\", stale=true" && len == strlen(out), "stale: %s", out);
+  CHECK(strstr(out, "opaque") == nullptr, "no opaque");
+  char small[200];
+  size_t need = challenge(small, sizeof small, kRealm, n.c_str(), true);
+  CHECK(challenge(small, need + 1, kRealm, n.c_str(), true) == need, "exact fit");
+  CHECK(challenge(small, need, kRealm, n.c_str(), true) == 0, "one byte short");
+  CHECK(challenge(small, 0, kRealm, n.c_str(), true) == 0, "no room");
+  CHECK(need < 128, "the 401 header stays small: %zu", need);
+  // The nonce in the challenge is accepted when the client answers it.
+  std::string h = join(fields(n, "GET", "/api/status", kPass));
+  CHECK(run(h, 42 + 1000) == Ok, "round trip");
+}
+
+static void testCompare() {
+  CHECK(ctEqual("abcdef", "abcdef", 6), "equal");
+  CHECK(!ctEqual("abcdef", "abcdeg", 6), "last differs");
+  CHECK(!ctEqual("abcdef", "bbcdef", 6), "first differs");
+  CHECK(ctEqual("abc", "xyz", 0), "zero length");
+}
+
+int main() {
+  for (size_t i = 0; i < kKeyLen; i++) {
+    keyA[i] = (uint8_t)(i * 7 + 1);
+    keyB[i] = (uint8_t)(i * 5 + 3);
+  }
+  testCryptoVectors();
+  testNonce();
+  testLogin();
+  testHeadersAreBoundToTheRequest();
+  testStaleAndExpiry();
+  testTwoClients();
+  testMalformed();
+  testChallenge();
+  testCompare();
+  printf("digest tests: %d checks, %d failed\n", g_checks, g_failed);
+  if (g_failed) return 1;
+  printf("digest tests: all passed\n");
+  return 0;
+}

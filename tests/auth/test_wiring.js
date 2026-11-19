@@ -28,17 +28,51 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
 {
  const b=body(portal,'static bool requireAuth() {');
  assert.ok(/if \(!S->auth\.pass\.length\(\)\) return true;/.test(b),'requireAuth looks at the password alone');
- assert.ok(/server\.authenticate\(S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\)\)/.test(b),'requireAuth checks the login');
+ assert.ok(/loginValid\(&stale\)/.test(b),'requireAuth checks the login');
+ assert.ok(/sendChallenge\(stale\)/.test(b),'requireAuth answers a failed login with a challenge');
+}
+// 2b. The login itself: Digest goes to digestauth on the ESP8266 only; Basic
+// (and everything on the ESP32, whose core has the fix) stays with the core.
+{
+ const b=body(portal,'static bool loginValid(bool* stale) {');
+ assert.ok(/#if defined\(SMALLTV_FAMILY_ESP8266\)/.test(b),'digestauth is for the ESP8266 only');
+ assert.ok(/digestauth::isDigestScheme\(/.test(b),'only a Digest header goes to digestauth');
+ assert.ok(/digestauth::check\(/.test(b),'the ESP8266 checks Digest with digestauth');
+ assert.ok(/server\.authenticate\(S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\)\)/.test(b),'Basic and the ESP32 use the core check');
+}
+// 2c. server.authenticate() is called in that one place, and the nonce key
+// never leaves WebPortal.cpp (it is drawn at boot and never saved).
+{
+ let calls=0,keyFiles=[];
+ for(const f of files){
+  const text=fs.readFileSync(f,'utf8');
+  calls+=(text.match(/\.authenticate\(/g)||[]).length;
+  if(/g_digestKey/.test(text))keyFiles.push(path.basename(f));
+ }
+ assert.equal(calls,1,'server.authenticate( is called in exactly one place (loginValid), found '+calls);
+ assert.deepEqual(keyFiles,['WebPortal.cpp'],'the nonce key stays in WebPortal.cpp');
+ assert.ok(/g_digestKey[^;]*ESP\.random\(\)|ESP\.random\(\)[^;]*g_digestKey/.test(portal),'the nonce key comes from ESP.random()');
+}
+// 2d. In the pure header the secrets are compared without an early exit.
+{
+ const dh=fs.readFileSync(path.join(root,'DigestAuth.h'),'utf8');
+ const nv=body(dh,'static inline bool nonceValid(');
+ assert.ok(/ctEqual\(expect, nonce, kNonceLen\)/.test(nv)&&!/memcmp|strcmp|strncmp/.test(nv),'nonce tag compared in constant time');
+ const ck=body(dh,'static inline Result check(');
+ assert.ok(/ctEqual\(expect, got, 32\)/.test(ck),'response compared in constant time');
+ assert.ok(!/(strcmp|strncmp|bcmp)\(/.test(dh),'no strcmp-style compare in DigestAuth.h');
+ assert.equal((dh.match(/memcmp\(/g)||[]).length,1,'memcmp only for the request path in check()');
+ assert.ok(!/(Serial|printf)\s*\(/.test(dh.replace(/snprintf\(out, cap,/,'')),'DigestAuth.h prints nothing');
 }
 // 3. The firmware upload callback runs before the final handler: same rule.
 {
  const b=body(portal,'static void handleUpdateUpload() {');
- assert.ok(/if \(S->auth\.pass\.length\(\) &&\s*!server\.authenticate\(/.test(b),'upload callback: password alone, then the login');
+ assert.ok(/if \(S->auth\.pass\.length\(\) &&\s*!loginValid\(nullptr\)\)/.test(b),'upload callback: password alone, then the login');
 }
 // 4. The theme upload.
 {
  const theme=fs.readFileSync(path.join(root,'features/theme/ThemeWeb.cpp'),'utf8');
- assert.ok(/uploadAllowed = allowed\(\) && \(!settings->auth\.pass\.length\(\) \|\| server->authenticate\(/.test(theme),
+ assert.ok(/uploadAllowed = allowed\(\) && \(!settings->auth\.pass\.length\(\) \|\| loginOk\(\)\)/.test(theme),
   'theme upload: password alone, then the login');
 }
 // 5. Save and import (both can carry the password, and the remove key) start with the login check.
