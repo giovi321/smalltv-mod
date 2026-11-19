@@ -38,7 +38,19 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/#if defined\(SMALLTV_FAMILY_ESP8266\)/.test(b),'digestauth is for the ESP8266 only');
  assert.ok(/digestauth::isDigestScheme\(/.test(b),'only a Digest header goes to digestauth');
  assert.ok(/digestauth::check\(/.test(b),'the ESP8266 checks Digest with digestauth');
+ assert.ok(/return r == digestauth::Ok;/.test(b),'only Ok lets the request through (not Stale)');
+ assert.ok(/if \(stale\) \*stale = \(r == digestauth::Stale\);/.test(b),'a stale nonce is reported for stale=true');
+ assert.ok(/kDigestCrypto, reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\),/.test(b),'the check uses the boot key and millis()');
+ assert.ok(/methodName\(server\.method\(\)\), server\.uri\(\)\.c_str\(\), S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\), AUTH_REALM\)/.test(b),
+  'the check gets the real method, the request path and the stored login');
  assert.ok(/server\.authenticate\(S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\)\)/.test(b),'Basic and the ESP32 use the core check');
+}
+// 2a. The 401 asks with a nonce made from the same key and clock, and says stale only when told to.
+{
+ const b=body(portal,'static void sendChallenge(bool stale) {');
+ assert.ok(/digestauth::makeNonce\(kDigestCrypto, reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\), nonce\);/.test(b),'the nonce comes from the boot key and millis()');
+ assert.ok(/digestauth::challenge\(value, sizeof value, AUTH_REALM, nonce, stale\)/.test(b),'the stale flag goes into the challenge');
+ assert.ok(/server\.send\(401,/.test(b),'the challenge is sent as a 401');
 }
 // 2c. server.authenticate() is called in that one place, and the nonce key
 // never leaves WebPortal.cpp (it is drawn at boot and never saved).
@@ -60,6 +72,8 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/ctEqual\(expect, nonce, kNonceLen\)/.test(nv)&&!/memcmp|strcmp|strncmp/.test(nv),'nonce tag compared in constant time');
  const ck=body(dh,'static inline Result check(');
  assert.ok(/ctEqual\(expect, got, 32\)/.test(ck),'response compared in constant time');
+ const ct=body(dh,'static inline bool ctEqual(');
+ assert.ok(/diff \|= /.test(ct)&&!/return/.test(ct.replace(/return diff == 0;/,'')),'ctEqual has no early exit');
  assert.ok(!/(strcmp|strncmp|bcmp)\(/.test(dh),'no strcmp-style compare in DigestAuth.h');
  assert.equal((dh.match(/memcmp\(/g)||[]).length,1,'memcmp only for the request path in check()');
  assert.ok(!/(Serial|printf)\s*\(/.test(dh.replace(/snprintf\(out, cap,/,'')),'DigestAuth.h prints nothing');

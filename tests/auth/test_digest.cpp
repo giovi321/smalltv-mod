@@ -60,15 +60,15 @@ static std::string join(const Pairs& pairs) {
 
 // The fields a browser or curl sends, built with the real response function.
 static Pairs fields(const std::string& nonce, const char* method, const std::string& uri, const char* pass,
-                    const char* user = kUser, const char* cnonce = "0a4f113b") {
+                    const char* user = kUser, const char* cnonce = "0a4f113b", const char* nc = "00000001") {
   char resp[33];
   std::string n = nonce, u = uri, c = cnonce;
   response(kCrypto, user, kRealm, pass, method, Piece{u.data(), u.size()}, Piece{n.data(), n.size()},
-           piece("00000001"), Piece{c.data(), c.size()}, resp);
+           piece(nc), Piece{c.data(), c.size()}, resp);
   return Pairs{{"username", std::string("\"") + user + "\""}, {"realm", std::string("\"") + kRealm + "\""},
                {"nonce", "\"" + nonce + "\""},                 {"uri", "\"" + uri + "\""},
                {"algorithm", "MD5"},                           {"response", std::string("\"") + resp + "\""},
-               {"qop", "auth"},                                {"nc", "00000001"},
+               {"qop", "auth"},                                {"nc", nc},
                {"cnonce", "\"" + std::string(cnonce) + "\""}};
 }
 
@@ -277,15 +277,13 @@ static void testMalformed() {
   p = good;
   setField(p, "qop", "authx");
   CHECK(runPairs(p, 1000) == Bad, "qop longer than auth");
-  p = good;
-  setField(p, "nc", "0000000g");
-  CHECK(runPairs(p, 1000) == Bad, "nc not hex");
-  p = good;
-  setField(p, "nc", "000000001");
-  CHECK(runPairs(p, 1000) == Bad, "nc nine digits");
-  p = good;
-  setField(p, "nc", "0000001");
-  CHECK(runPairs(p, 1000) == Bad, "nc seven digits");
+  // nc goes into the hash, so these carry the right response for their nc:
+  // only the length and hex rules can refuse them.
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "0a4f113b", "0000000g"), 1000) == Bad, "nc not hex");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "0a4f113b", "000000001"), 1000) == Bad, "nc nine digits");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "0a4f113b", "0000001"), 1000) == Bad, "nc seven digits");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "0a4f113b", "0000000A"), 1000) == Ok, "nc in upper-case hex");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "0a4f113b", "000000ff"), 1000) == Ok, "nc counts up");
   std::string resp = good[5].second;   // "\"....\""
   p = good;
   setField(p, "response", resp.substr(0, resp.size() - 2) + "\"");
@@ -327,9 +325,14 @@ static void testMalformed() {
     Result r = run(join(good).substr(0, cut), 1000);
     CHECK(r != Ok || cut == join(good).size(), "a cut at %zu must not pass", cut);
   }
-  p = good; setField(p, "uri", "\"/api/status\\\"\""); CHECK(runPairs(p, 1000) == Bad, "backslash in a quoted value");
-  p = good; setField(p, "cnonce", "\"a\tb\""); CHECK(runPairs(p, 1000) == Bad, "control character in a quoted value");
-  p = good; setField(p, "cnonce", "\"a\x7f" "b\""); CHECK(runPairs(p, 1000) == Bad, "DEL in a quoted value");
+  // These carry the RIGHT response for the odd value, so only the parser's own
+  // rule can refuse them.
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "ab\\cd"), 1000) == Bad, "backslash in a quoted value");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "a\tb"), 1000) == Bad, "control character in a quoted value");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "a\x7f" "b"), 1000) == Bad, "DEL in a quoted value");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "ab cd,ef=gh"), 1000) == Ok, "space, comma and = in a quoted value are fine");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, std::string(64, 'c').c_str()), 1000) == Ok, "cnonce of 64 is fine");
+  CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, std::string(65, 'c').c_str()), 1000) == Bad, "cnonce of 65 with its right response");
   CHECK(run(join(good) + "x", 1000) == Bad, "junk after the last value");
   CHECK(run("Digest username=\"admin\"realm=\"SmallTV\"", 1000) == Bad, "no separator between pairs");
   CHECK(run("Digest username = \"admin\"", 1000) == Bad, "spaces around =");
