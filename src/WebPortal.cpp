@@ -1,7 +1,11 @@
 #include "WebPortal.h"
 #include "Platform.h"
 #include "WebGuard.h"
+#include "DigestAuth.h"
 #include "UpdateBuffer.h"
+#if defined(SMALLTV_FAMILY_ESP8266)
+#include <Crypto.h>   // experimental::crypto::SHA256 (BearSSL, already linked for TLS)
+#endif
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include "webui.h"
@@ -113,15 +117,91 @@ static bool guardRequest() {
 //     password and which only ever redirect,
 //   - /api/usage, the daemon's push endpoint, which has no way to carry
 //     credentials and only writes the numbers on the screen.
+//
+// On the ESP8266 the Digest check is ours (DigestAuth.h), not the library's: the
+// library keeps ONE nonce for the whole server and replaces it on every 401, so a
+// second client logs the first one out (esp8266/Arduino#9349). Ours signs the
+// nonce with a key drawn from the hardware RNG at boot and keeps nothing, so any
+// number of clients stay logged in. A Basic login still goes to the library's
+// check, and the ESP32 builds keep the library's Digest too (its core has the fix).
+#if defined(SMALLTV_FAMILY_ESP8266)
+static uint32_t g_digestKey[digestauth::kKeyLen / 4];   // random per boot, never saved
+
+static void digestMd5Hex(const digestauth::Piece* parts, size_t count, char out[33]) {
+  MD5Builder md5;
+  md5.begin();
+  for (size_t i = 0; i < count; i++) md5.add(reinterpret_cast<const uint8_t*>(parts[i].p), (uint16_t)parts[i].n);
+  md5.calculate();
+  md5.getChars(out);
+}
+
+static void digestHmac16(const uint8_t* key, const uint8_t* msg, size_t len, uint8_t out[16]) {
+  experimental::crypto::SHA256::hmacCT(msg, len, key, digestauth::kKeyLen, out, 16);
+}
+
+static const digestauth::Crypto kDigestCrypto = {digestMd5Hex, digestHmac16};
+
+static const char* methodName(HTTPMethod m) {
+  switch (m) {
+    case HTTP_POST:    return "POST";
+    case HTTP_PUT:     return "PUT";
+    case HTTP_DELETE:  return "DELETE";
+    case HTTP_HEAD:    return "HEAD";
+    case HTTP_PATCH:   return "PATCH";
+    case HTTP_OPTIONS: return "OPTIONS";
+    default:           return "GET";
+  }
+}
+#endif
+
+// Is this request logged in? Sends nothing, so the two upload callbacks can ask
+// it too. `stale` (may be null) is set when the password was right but the
+// nonce is expired or from another boot: the 401 then says stale=true and the
+// browser asks again without showing the password box.
+static bool loginValid(bool* stale) {
+  if (stale) *stale = false;
+#if defined(SMALLTV_FAMILY_ESP8266)
+  const String& auth = server.header(F("Authorization"));
+  if (digestauth::isDigestScheme(auth.c_str(), auth.length())) {
+    digestauth::Result r = digestauth::check(
+        kDigestCrypto, reinterpret_cast<const uint8_t*>(g_digestKey), millis(), auth.c_str(), auth.length(),
+        methodName(server.method()), server.uri().c_str(), S->auth.user.c_str(), S->auth.pass.c_str(), AUTH_REALM);
+    if (stale) *stale = (r == digestauth::Stale);
+    return r == digestauth::Ok;
+  }
+#endif
+  return server.authenticate(S->auth.user.c_str(), S->auth.pass.c_str());
+}
+
+// The 401 that asks for a login.
+static void sendChallenge(bool stale) {
+#if defined(SMALLTV_FAMILY_ESP8266)
+  char nonce[digestauth::kNonceLen + 1];
+  char value[128];
+  digestauth::makeNonce(kDigestCrypto, reinterpret_cast<const uint8_t*>(g_digestKey), millis(), nonce);
+  if (digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) {
+    server.sendHeader("WWW-Authenticate", value);
+    server.send(401, "text/html", "Authentication required");
+    return;
+  }
+#else
+  (void)stale;
+#endif
+  server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM, "Authentication required");
+}
+
 // Returns true when the request may proceed; on false it has already answered.
 static bool requireAuth() {
   if (!guardRequest()) return false;
   if (!S->auth.pass.length()) return true;   // a stored password is the lock
-  if (server.authenticate(S->auth.user.c_str(), S->auth.pass.c_str())) return true;
-  server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM,
-                               "Authentication required");
+  bool stale = false;
+  if (loginValid(&stale)) return true;
+  sendChallenge(stale);
   return false;
 }
+
+// The theme upload callback cannot answer, so it only asks.
+static bool loginOk() { return loginValid(nullptr); }
 
 // ---------------------------------------------------------------------------
 static void sendJson(JsonDocument& doc, int code = 200) {
@@ -726,8 +806,7 @@ static void handleUpdateUpload() {
     if (up.status != UPLOAD_FILE_START) Update.end();
     return;
   }
-  if (S->auth.pass.length() &&
-      !server.authenticate(S->auth.user.c_str(), S->auth.pass.c_str())) {
+  if (S->auth.pass.length() && !loginValid(nullptr)) {
     if (up.status != UPLOAD_FILE_START) Update.end();
     return;
   }
@@ -778,13 +857,18 @@ static void handleNotFound() {
 // ---------------------------------------------------------------------------
 void webPortalBegin(Settings& settings) {
   S = &settings;
+#if defined(SMALLTV_FAMILY_ESP8266)
+  // The Digest nonce key: fresh at every boot, kept in RAM only. The hardware RNG
+  // is a real one while the radio is on, which it is here.
+  for (size_t i = 0; i < sizeof g_digestKey / sizeof g_digestKey[0]; i++) g_digestKey[i] = ESP.random();
+#endif
 
   // If the last boot ran a queued GitHub update and failed, surface why
   // (success reboots into the new image before we ever get here).
   g_updateMsg = otaTakeBootResult();
 
 #if WITH_THEME
-  themeWebBegin(server, settings, requireAuth, guardAllowed);
+  themeWebBegin(server, settings, requireAuth, guardAllowed, loginOk);
 #endif
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/config", HTTP_GET, handleGetConfig);

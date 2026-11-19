@@ -1,0 +1,256 @@
+// DigestAuth.h — HTTP Digest login (RFC 2617, qop=auth, MD5) with a nonce that
+// needs no memory on the device.
+//
+// Why: the ESP8266 web server library keeps ONE nonce for the whole server and
+// replaces it on every 401, so a second client (another browser, a phone, curl)
+// logs the first one out (esp8266/Arduino#9349, smalltv-mod#128). Here the nonce
+// is signed instead of stored:
+//
+//   nonce = <8 hex: millis() when it was made> <32 hex: HMAC-SHA256 of those 4
+//           bytes, first 16 bytes>
+//
+// The HMAC key is 32 random bytes drawn once at boot (never saved). Any number
+// of clients can hold a nonce at the same time, and a new 401 changes nothing
+// for the others. A nonce is refused when its tag is wrong (made before the last
+// reboot, or edited) or when it is older than kNonceLifeMs. In that case, if the
+// password in the request is right, the answer is "stale": the caller sends a
+// new 401 with stale=true and the browser retries without asking again. A wrong
+// password never gets stale=true.
+//
+// Pure functions on C strings and plain numbers: no Arduino types, no heap, no
+// clock, no random source. The caller passes the key, the time and the two
+// crypto functions, so tests/auth/test_digest.cpp builds this on the host and
+// can set any key and any time. WebPortal.cpp is the only caller.
+//
+// What this does not do (same as the library's check): it does not count
+// "nc", so a captured request can be replayed until its nonce runs out (5
+// minutes here; until the next 401 in the library). Digest over plain HTTP
+// keeps the password off the wire, not the session.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace digestauth {
+
+constexpr size_t   kKeyLen      = 32;                 // HMAC key, random per boot
+constexpr size_t   kNonceLen    = 40;                 // 8 hex time stamp + 32 hex tag
+constexpr uint32_t kNonceLifeMs = 5UL * 60UL * 1000UL;
+constexpr size_t   kMaxHeader   = 768;                // longer Authorization values are refused unread
+constexpr size_t   kMaxUri      = 256;
+
+// A piece of text to hash, without copying it.
+struct Piece {
+  const char* p;
+  size_t      n;
+};
+static inline Piece piece(const char* s) { return Piece{s, strlen(s)}; }
+
+// The two primitives the device supplies (and the host tests too).
+struct Crypto {
+  // MD5 of the pieces joined together, as 32 lower-case hex characters + NUL.
+  void (*md5Hex)(const Piece* parts, size_t count, char out[33]);
+  // HMAC-SHA256 of msg with the key, cut to 16 bytes.
+  void (*hmac16)(const uint8_t key[kKeyLen], const uint8_t* msg, size_t len, uint8_t out[16]);
+};
+
+// The result of checking one request.
+enum Result {
+  Bad = 0,    // no login, a wrong one, or a header that does not parse: send a plain 401
+  Ok = 1,     // right login, valid nonce: let the request through
+  Stale = 2,  // right login, but the nonce is expired or not ours: send a 401 with stale=true
+};
+
+// ---- small helpers ----------------------------------------------------------
+
+// Equal over n bytes, with no early exit: the time does not depend on where the
+// first difference is.
+static inline bool ctEqual(const char* a, const char* b, size_t n) {
+  unsigned char diff = 0;
+  for (size_t i = 0; i < n; i++) diff |= (unsigned char)(a[i] ^ b[i]);
+  return diff == 0;
+}
+
+static inline char lowerChar(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+
+static inline bool equalsNoCase(const char* a, size_t alen, const char* b) {
+  if (strlen(b) != alen) return false;
+  for (size_t i = 0; i < alen; i++) if (lowerChar(a[i]) != lowerChar(b[i])) return false;
+  return true;
+}
+
+static inline bool isLowerHex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
+
+static inline void toHex(const uint8_t* in, size_t n, char* out) {
+  static const char digits[] = "0123456789abcdef";
+  for (size_t i = 0; i < n; i++) {
+    out[2 * i] = digits[in[i] >> 4];
+    out[2 * i + 1] = digits[in[i] & 15];
+  }
+}
+
+// Exactly 8 lower-case hex digits.
+static inline bool parseHex32(const char* s, size_t n, uint32_t* out) {
+  if (n != 8) return false;
+  uint32_t v = 0;
+  for (size_t i = 0; i < 8; i++) {
+    char c = s[i];
+    if (!isLowerHex(c)) return false;
+    v = (v << 4) | (uint32_t)(c <= '9' ? c - '0' : c - 'a' + 10);
+  }
+  *out = v;
+  return true;
+}
+
+// ---- the nonce ----------------------------------------------------------------
+
+// out holds kNonceLen characters + NUL.
+static inline void makeNonce(const Crypto& crypto, const uint8_t* key, uint32_t nowMs, char* out) {
+  uint8_t stamp[4] = {(uint8_t)(nowMs >> 24), (uint8_t)(nowMs >> 16), (uint8_t)(nowMs >> 8), (uint8_t)nowMs};
+  uint8_t tag[16];
+  crypto.hmac16(key, stamp, sizeof stamp, tag);
+  toHex(stamp, sizeof stamp, out);
+  toHex(tag, sizeof tag, out + 8);
+  out[kNonceLen] = 0;
+}
+
+// True when the nonce is ours (right tag for this boot's key) and younger than
+// kNonceLifeMs. The age is a difference of unsigned millis(), so it stays right
+// across the 49-day wrap, and a time stamp from the future counts as expired.
+static inline bool nonceValid(const Crypto& crypto, const uint8_t* key, uint32_t nowMs, const char* nonce, size_t n) {
+  if (n != kNonceLen) return false;
+  uint32_t stamp;
+  if (!parseHex32(nonce, 8, &stamp)) return false;
+  char expect[kNonceLen + 1];
+  makeNonce(crypto, key, stamp, expect);
+  bool tagOk = ctEqual(expect, nonce, kNonceLen);
+  uint32_t age = nowMs - stamp;
+  return tagOk && age < kNonceLifeMs;
+}
+
+// ---- the Authorization header -------------------------------------------------
+
+struct Fields {
+  Piece username, realm, nonce, uri, response, cnonce, nc, qop;   // p == nullptr: not present
+};
+
+static inline bool isValueChar(char c) { return c > ' ' && c < 0x7f && c != ',' && c != '"'; }
+
+// True when the value starts with the Digest scheme. The caller uses it to
+// decide whether this module or the library's Basic check looks at the request.
+static inline bool isDigestScheme(const char* h, size_t n) {
+  return n >= 7 && equalsNoCase(h, 6, "Digest") && (h[6] == ' ' || h[6] == '\t');
+}
+
+// Reads `Digest key=value, key="value", ...` into views of the header text.
+// Strict on purpose: a quoted value may not hold a backslash or a control
+// character, a known key may not repeat, and every known value has a length
+// cap, so a hostile header is refused instead of read around. Unknown keys
+// (algorithm, opaque, ...) are skipped.
+static inline bool parseHeader(const char* h, size_t n, Fields* f) {
+  memset(f, 0, sizeof *f);
+  if (n > kMaxHeader || !isDigestScheme(h, n)) return false;
+  size_t i = 7;
+  for (;;) {
+    while (i < n && (h[i] == ' ' || h[i] == '\t' || h[i] == ',')) i++;
+    if (i >= n) break;
+    size_t keyStart = i;
+    while (i < n && h[i] != '=' && h[i] != ' ' && h[i] != ',' && h[i] != '"') i++;
+    size_t keyLen = i - keyStart;
+    if (keyLen == 0 || keyLen > 16 || i >= n || h[i] != '=') return false;
+    const char* key = h + keyStart;
+    i++;   // '='
+    Piece value;
+    if (i < n && h[i] == '"') {
+      i++;
+      size_t start = i;
+      while (i < n && h[i] != '"') {
+        if (h[i] == '\\' || (unsigned char)h[i] < 0x20 || (unsigned char)h[i] == 0x7f) return false;
+        i++;
+      }
+      if (i >= n) return false;   // no closing quote
+      value = Piece{h + start, i - start};
+      i++;   // closing quote
+    } else {
+      size_t start = i;
+      while (i < n && isValueChar(h[i])) i++;
+      value = Piece{h + start, i - start};
+    }
+    if (i < n && h[i] != ',' && h[i] != ' ' && h[i] != '\t') return false;   // junk after a value
+    struct Slot { const char* name; Piece Fields::*field; size_t cap; };
+    static const Slot slots[] = {
+      {"username", &Fields::username, 64}, {"realm", &Fields::realm, 32},   {"nonce", &Fields::nonce, kNonceLen},
+      {"uri", &Fields::uri, kMaxUri},      {"response", &Fields::response, 32}, {"cnonce", &Fields::cnonce, 64},
+      {"nc", &Fields::nc, 8},              {"qop", &Fields::qop, 4},
+    };
+    for (size_t s = 0; s < sizeof slots / sizeof slots[0]; s++) {
+      if (!equalsNoCase(key, keyLen, slots[s].name)) continue;
+      Piece& dest = f->*(slots[s].field);
+      if (dest.p || value.n > slots[s].cap) return false;   // repeated, or too long
+      dest = value;
+      break;
+    }
+  }
+  return f->username.p && f->realm.p && f->nonce.p && f->uri.p && f->response.p && f->cnonce.p && f->nc.p && f->qop.p;
+}
+
+static inline bool pieceEquals(const Piece& a, const char* b) {
+  size_t n = strlen(b);
+  return a.n == n && ctEqual(a.p, b, n);
+}
+
+// The expected response for a request, as 32 lower-case hex + NUL (RFC 2617
+// 3.2.2.1 with qop=auth). Public so the tests can compare it with the RFC's
+// own example.
+static inline void response(const Crypto& crypto, const char* user, const char* realm, const char* pass,
+                            const char* method, const Piece& uri, const Piece& nonce, const Piece& nc,
+                            const Piece& cnonce, char out[33]) {
+  static const Piece colon = {":", 1};
+  static const Piece colonAuth = {":auth:", 6};
+  char h1[33], h2[33];
+  Piece a[5] = {piece(user), colon, piece(realm), colon, piece(pass)};
+  crypto.md5Hex(a, 5, h1);
+  Piece b[3] = {piece(method), colon, uri};
+  crypto.md5Hex(b, 3, h2);
+  Piece c[9] = {Piece{h1, 32}, colon, nonce, colon, nc, colon, cnonce, colonAuth, Piece{h2, 32}};
+  crypto.md5Hex(c, 9, out);
+}
+
+// Checks one request. `header` is the Authorization value (not NUL-terminated
+// necessarily: length given), `method` is "GET", "POST", ..., `path` is the
+// request path without the query, `user`/`pass`/`realm` are what the device
+// expects. The password must not be empty (the caller tests that first).
+//
+// The "uri" in the header must be the request path, with or without a "?query":
+// the hash covers that uri, so without this a response captured for one page
+// would open any other page.
+static inline Result check(const Crypto& crypto, const uint8_t* key, uint32_t nowMs, const char* header, size_t headerLen,
+                           const char* method, const char* path, const char* user, const char* pass,
+                           const char* realm) {
+  Fields f;
+  if (!parseHeader(header, headerLen, &f)) return Bad;
+  if (!equalsNoCase(f.qop.p, f.qop.n, "auth")) return Bad;
+  if (!pieceEquals(f.username, user) || !pieceEquals(f.realm, realm)) return Bad;
+  if (f.nc.n != 8 || f.response.n != 32) return Bad;
+  for (size_t i = 0; i < 8; i++) if (!isLowerHex(lowerChar(f.nc.p[i]))) return Bad;
+  size_t pathLen = strlen(path);
+  if (f.uri.n < pathLen || memcmp(f.uri.p, path, pathLen) != 0) return Bad;
+  if (f.uri.n > pathLen && f.uri.p[pathLen] != '?') return Bad;
+
+  char expect[33];
+  response(crypto, user, realm, pass, method, f.uri, f.nonce, f.nc, f.cnonce, expect);
+  char got[32];
+  for (size_t i = 0; i < 32; i++) got[i] = lowerChar(f.response.p[i]);
+  if (!ctEqual(expect, got, 32)) return Bad;
+  return nonceValid(crypto, key, nowMs, f.nonce.p, f.nonce.n) ? Ok : Stale;
+}
+
+// The WWW-Authenticate value for a 401. Returns its length, or 0 when it does
+// not fit in cap. No opaque: nothing here uses it.
+static inline size_t challenge(char* out, size_t cap, const char* realm, const char* nonce, bool stale) {
+  int n = snprintf(out, cap, "Digest realm=\"%s\", qop=\"auth\", nonce=\"%s\"%s", realm, nonce, stale ? ", stale=true" : "");
+  return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+}
+
+}  // namespace digestauth
