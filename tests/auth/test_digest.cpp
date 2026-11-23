@@ -111,6 +111,80 @@ static void testCryptoVectors() {
   CHECK(std::string(resp) == "6629fae49393a05397450978507c4ef1", "rfc2617 example: %s", resp);
 }
 
+// The HMAC the device runs (digestauth::hmac16Sha256) is built by hand from a
+// streaming SHA-256, so it is held to the RFC 4231 vectors and to the textbook
+// HMAC. The keys here are shorter than 32 bytes in the RFC cases: a key is
+// zero-filled up to the block, so a short key is the same key with zeros after it.
+static std::string hmacOf(const uint8_t* key32, const std::string& msg) {
+  uint8_t out[16];
+  refcrypto::RefSha sha;
+  hmac16Sha256(sha, key32, (const uint8_t*)msg.data(), msg.size(), out);
+  return hexOf(out, 16);
+}
+
+static void testHmacComposition() {
+  uint8_t key[kKeyLen];
+  memset(key, 0, sizeof key);
+  memset(key, 0x0b, 20);   // RFC 4231 case 1
+  CHECK(hmacOf(key, "Hi There") == "b0344c61d8db38535ca8afceaf0bf12b", "rfc4231 #1: %s", hmacOf(key, "Hi There").c_str());
+  memset(key, 0, sizeof key);
+  memcpy(key, "Jefe", 4);   // case 2
+  CHECK(hmacOf(key, "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c7", "rfc4231 #2");
+  memset(key, 0, sizeof key);
+  memset(key, 0xaa, 20);   // case 3
+  CHECK(hmacOf(key, std::string(50, (char)0xdd)) == "773ea91e36800e46854db8ebd09181a7", "rfc4231 #3");
+
+  // Against the textbook HMAC: many keys, message lengths 0..130 (0, 1 block, 2 blocks).
+  uint32_t seed = 12345;
+  auto rnd = [&seed]() { seed = seed * 1664525u + 1013904223u; return (uint8_t)(seed >> 24); };
+  int mismatches = 0;
+  for (int round = 0; round < 60; round++) {
+    uint8_t k[kKeyLen];
+    for (auto& b : k) b = rnd();
+    for (size_t len = 0; len <= 130; len += (len < 8 ? 1 : 13)) {
+      std::string m(len, 0);
+      for (auto& c : m) c = (char)rnd();
+      uint8_t full[32];
+      refcrypto::hmacSha256(k, kKeyLen, m, full);
+      if (hmacOf(k, m) != hexOf(full, 16)) mismatches++;
+    }
+  }
+  CHECK(mismatches == 0, "%d of the random cases differ from the textbook HMAC", mismatches);
+
+  // What each hash reads: 64 bytes of pad + the message, then 64 + 32. Nothing
+  // from beyond the message (the core's helper read 1,024 bytes of a 4-byte stamp).
+  refcrypto::RefSha::log().clear();
+  uint8_t out[16];
+  uint8_t stamp[4] = {1, 2, 3, 4};
+  refcrypto::RefSha sha;
+  hmac16Sha256(sha, keyA, stamp, sizeof stamp, out);
+  size_t begins = 0, inner = 0, outer = 0;
+  for (size_t n : refcrypto::RefSha::log()) {
+    if (n == 0) begins++;
+    else (begins == 1 ? inner : outer) += n;
+  }
+  CHECK(begins == 2, "two hashes (inner, outer): %zu", begins);
+  CHECK(inner == 64 + sizeof stamp, "inner hash read %zu bytes", inner);
+  CHECK(outer == 64 + 32, "outer hash read %zu bytes", outer);
+  // The output is cut to 16 bytes and nothing past them is written.
+  uint8_t guard[20];
+  memset(guard, 0xee, sizeof guard);
+  hmac16Sha256(sha, keyA, stamp, sizeof stamp, guard);
+  bool tail = true;
+  for (size_t i = 16; i < 20; i++) tail = tail && guard[i] == 0xee;
+  CHECK(tail, "writes exactly 16 bytes");
+  // And the nonce made with it is the nonce the textbook HMAC makes.
+  char a[kNonceLen + 1], b[kNonceLen + 1];
+  makeNonce(refcrypto::kCrypto, keyA, 0x0a0b0c0d, a);
+  makeNonce(refcrypto::kComposedCrypto, keyA, 0x0a0b0c0d, b);
+  CHECK(strcmp(a, b) == 0, "nonce with the hand-built HMAC: %s vs %s", a, b);
+  std::string hdr = join(fields(nonceAt(keyA, 5000), "GET", "/api/status", kPass));
+  CHECK(check(refcrypto::kComposedCrypto, keyA, 5000, hdr.data(), hdr.size(), "GET", "/api/status", kUser, kPass, kRealm) == Ok,
+        "a login whose nonce was checked with the hand-built HMAC");
+  CHECK(check(refcrypto::kComposedCrypto, keyB, 5000, hdr.data(), hdr.size(), "GET", "/api/status", kUser, kPass, kRealm) == Stale,
+        "...and a nonce of another boot is stale with it too");
+}
+
 static void testNonce() {
   std::string n = nonceAt(keyA, 0x01020304);
   CHECK(n.size() == kNonceLen, "length %zu", n.size());
@@ -391,6 +465,7 @@ int main() {
     keyB[i] = (uint8_t)(i * 5 + 3);
   }
   testCryptoVectors();
+  testHmacComposition();
   testNonce();
   testLogin();
   testHeadersAreBoundToTheRequest();

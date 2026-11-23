@@ -18,9 +18,19 @@
 // password never gets stale=true.
 //
 // Pure functions on C strings and plain numbers: no Arduino types, no heap, no
-// clock, no random source. The caller passes the key, the time and the two
-// crypto functions, so tests/auth/test_digest.cpp builds this on the host and
-// can set any key and any time. WebPortal.cpp is the only caller.
+// clock, no random source. The caller passes the key, the time and a crypto
+// policy (a class with md5Hex() and hmac16(), see below), so
+// tests/auth/test_digest.cpp builds this on the host and can set any key and
+// any time. WebPortal.cpp is the only caller.
+//
+// The policy is a template parameter, not a table of function pointers, on
+// purpose: the ESP8266's loop stack is small, and the stack tools
+// (scripts/dg45-stack.sh) follow direct calls only. A call through a pointer
+// would hide the deepest frames (TRAPS T81).
+//
+// The stack: the big work is split into sibling functions that are marked
+// noinline (checkResponse, checkNonce), and check() calls them one after the
+// other. So the MD5 side and the HMAC side never stack on each other.
 //
 // What this does not do: it does not count "nc", so a captured request can be
 // replayed until its nonce runs out (5 minutes). Digest over plain HTTP keeps
@@ -28,13 +38,13 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 namespace digestauth {
 
 constexpr size_t   kKeyLen      = 32;                 // HMAC key, random per boot
-constexpr size_t   kNonceLen    = 40;                 // 8 hex time stamp + 32 hex tag
+static_assert(kKeyLen <= 64, "hmac16Sha256 uses the key as it is: it must fit one SHA-256 block");
+constexpr size_t   kNonceLen    = 40;                // 8 hex time stamp + 32 hex tag
 constexpr uint32_t kNonceLifeMs = 5UL * 60UL * 1000UL;
 constexpr size_t   kMaxHeader   = 768;                // longer Authorization values are refused unread
 constexpr size_t   kMaxUri      = 256;
@@ -46,13 +56,20 @@ struct Piece {
 };
 static inline Piece piece(const char* s) { return Piece{s, strlen(s)}; }
 
-// The two primitives the device supplies (and the host tests too).
-struct Crypto {
-  // MD5 of the pieces joined together, as 32 lower-case hex characters + NUL.
-  void (*md5Hex)(const Piece* parts, size_t count, char out[33]);
-  // HMAC-SHA256 of msg with the key, cut to 16 bytes.
-  void (*hmac16)(const uint8_t key[kKeyLen], const uint8_t* msg, size_t len, uint8_t out[16]);
-};
+#if defined(__GNUC__)
+#define DIGESTAUTH_NOINLINE __attribute__((noinline))
+#else
+#define DIGESTAUTH_NOINLINE
+#endif
+
+// The crypto policy: any class with these two const member functions (the
+// device's is in WebPortal.cpp, the host tests' in tests/auth/ref_crypto.h).
+//   // MD5 of the pieces joined together, as 32 lower-case hex characters + NUL.
+//   void md5Hex(const Piece* parts, size_t count, char out[33]) const;
+//   // HMAC-SHA256 of msg with the key, cut to 16 bytes.
+//   void hmac16(const uint8_t key[kKeyLen], const uint8_t* msg, size_t len, uint8_t out[16]) const;
+//
+// hmac16Sha256() below builds the second one from a streaming SHA-256.
 
 // The result of checking one request.
 enum Result {
@@ -81,11 +98,13 @@ static inline bool equalsNoCase(const char* a, size_t alen, const char* b) {
 
 static inline bool isLowerHex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
 
+// One lower-case hex digit, by arithmetic: a table would sit in RAM on the ESP8266.
+static inline char hexDigit(unsigned v) { return (char)(v < 10 ? '0' + v : 'a' + v - 10); }
+
 static inline void toHex(const uint8_t* in, size_t n, char* out) {
-  static const char digits[] = "0123456789abcdef";
   for (size_t i = 0; i < n; i++) {
-    out[2 * i] = digits[in[i] >> 4];
-    out[2 * i + 1] = digits[in[i] & 15];
+    out[2 * i] = hexDigit(in[i] >> 4);
+    out[2 * i + 1] = hexDigit(in[i] & 15u);
   }
 }
 
@@ -104,8 +123,36 @@ static inline bool parseHex32(const char* s, size_t n, uint32_t* out) {
 
 // ---- the nonce ----------------------------------------------------------------
 
+// HMAC-SHA256 of msg with a kKeyLen-byte key (shorter than the 64-byte block,
+// so the key is used as it is, zero-filled), cut to 16 bytes. Built by hand on a
+// streaming SHA-256 policy `Sha`: begin(), add(const void*, size_t), finish(uint8_t[32]).
+// The caller owns the hash state (on the ESP8266 a br_sha256_context), so
+// nothing is allocated here and the whole thing needs only two 32-byte buffers.
+//   HMAC(K, m) = H((K ^ opad) || H((K ^ ipad) || m)),  ipad = 0x36.., opad = 0x5c..
+// Each pad block goes in as two halves: the key half, and 32 bytes of the pad byte.
+template <class Sha>
+static inline void hmac16Sha256(Sha& sha, const uint8_t key[kKeyLen], const uint8_t* msg, size_t len, uint8_t out[16]) {
+  uint8_t half[32], inner[32];
+  for (int round = 0; round < 2; round++) {
+    const uint8_t pad = round == 0 ? 0x36 : 0x5c;
+    sha.begin();
+    for (size_t i = 0; i < 32; i++) half[i] = (uint8_t)(key[i] ^ pad);
+    sha.add(half, 32);
+    memset(half, pad, 32);
+    sha.add(half, 32);
+    if (round == 0) {
+      sha.add(msg, len);
+    } else {
+      sha.add(inner, 32);
+    }
+    sha.finish(inner);
+  }
+  memcpy(out, inner, 16);
+}
+
 // out holds kNonceLen characters + NUL.
-static inline void makeNonce(const Crypto& crypto, const uint8_t* key, uint32_t nowMs, char* out) {
+template <class C>
+static inline void makeNonce(const C& crypto, const uint8_t* key, uint32_t nowMs, char* out) {
   uint8_t stamp[4] = {(uint8_t)(nowMs >> 24), (uint8_t)(nowMs >> 16), (uint8_t)(nowMs >> 8), (uint8_t)nowMs};
   uint8_t tag[16];
   crypto.hmac16(key, stamp, sizeof stamp, tag);
@@ -117,7 +164,8 @@ static inline void makeNonce(const Crypto& crypto, const uint8_t* key, uint32_t 
 // True when the nonce is ours (right tag for this boot's key) and younger than
 // kNonceLifeMs. The age is a difference of unsigned millis(), so it stays right
 // across the 49-day wrap, and a time stamp from the future counts as expired.
-static inline bool nonceValid(const Crypto& crypto, const uint8_t* key, uint32_t nowMs, const char* nonce, size_t n) {
+template <class C>
+DIGESTAUTH_NOINLINE static bool nonceValid(const C& crypto, const uint8_t* key, uint32_t nowMs, const char* nonce, size_t n) {
   if (n != kNonceLen) return false;
   uint32_t stamp;
   if (!parseHex32(nonce, 8, &stamp)) return false;
@@ -202,7 +250,8 @@ static inline bool pieceEquals(const Piece& a, const char* b) {
 // The expected response for a request, as 32 lower-case hex + NUL (RFC 2617
 // 3.2.2.1 with qop=auth). Public so the tests can compare it with the RFC's
 // own example.
-static inline void response(const Crypto& crypto, const char* user, const char* realm, const char* pass,
+template <class C>
+static inline void response(const C& crypto, const char* user, const char* realm, const char* pass,
                             const char* method, const Piece& uri, const Piece& nonce, const Piece& nc,
                             const Piece& cnonce, char out[33]) {
   static const Piece colon = {":", 1};
@@ -223,11 +272,16 @@ static inline void response(const Crypto& crypto, const char* user, const char* 
 //
 // The "uri" in the header must be the request path, with or without a "?query":
 // the hash covers that uri, so a response is only good for the page it was made for.
-static inline Result check(const Crypto& crypto, const uint8_t* key, uint32_t nowMs, const char* header, size_t headerLen,
-                           const char* method, const char* path, const char* user, const char* pass,
-                           const char* realm) {
-  Fields f;
-  if (!parseHeader(header, headerLen, &f)) return Bad;
+//
+// Two siblings do the work, one after the other (TRAPS T13): checkResponse()
+// (the header rules and the MD5 response, no HMAC below it) and nonceValid()
+// (the HMAC, no MD5 below it). check() itself holds only the parsed fields.
+//
+// Returns Ok from checkResponse() when the response is right; check() then asks
+// about the nonce.
+template <class C>
+DIGESTAUTH_NOINLINE static Result checkResponse(const C& crypto, const Fields& f, const char* method, const char* path,
+                                                const char* user, const char* pass, const char* realm) {
   if (!equalsNoCase(f.qop.p, f.qop.n, "auth")) return Bad;
   if (!pieceEquals(f.username, user) || !pieceEquals(f.realm, realm)) return Bad;
   if (f.nc.n != 8 || f.response.n != 32) return Bad;
@@ -241,14 +295,36 @@ static inline Result check(const Crypto& crypto, const uint8_t* key, uint32_t no
   char got[32];
   for (size_t i = 0; i < 32; i++) got[i] = lowerChar(f.response.p[i]);
   if (!ctEqual(expect, got, 32)) return Bad;
+  return Ok;
+}
+
+template <class C>
+static inline Result check(const C& crypto, const uint8_t* key, uint32_t nowMs, const char* header, size_t headerLen,
+                           const char* method, const char* path, const char* user, const char* pass,
+                           const char* realm) {
+  Fields f;
+  if (!parseHeader(header, headerLen, &f)) return Bad;
+  Result r = checkResponse(crypto, f, method, path, user, pass, realm);
+  if (r != Ok) return r;
   return nonceValid(crypto, key, nowMs, f.nonce.p, f.nonce.n) ? Ok : Stale;
 }
 
-// The WWW-Authenticate value for a 401. Returns its length, or 0 when it does
-// not fit in cap. No opaque: nothing here uses it.
+// The WWW-Authenticate value for a 401:
+//   Digest realm="<realm>", qop="auth", nonce="<nonce>"[, stale=true]
+// Returns its length, or 0 when it does not fit in cap. No opaque: nothing here
+// uses it. Built with memcpy, not snprintf: the printf family has a large stack
+// frame of its own, and the stack tools do not follow it.
 static inline size_t challenge(char* out, size_t cap, const char* realm, const char* nonce, bool stale) {
-  int n = snprintf(out, cap, "Digest realm=\"%s\", qop=\"auth\", nonce=\"%s\"%s", realm, nonce, stale ? ", stale=true" : "");
-  return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+  const char* parts[5] = {"Digest realm=\"", realm, "\", qop=\"auth\", nonce=\"", nonce, stale ? "\", stale=true" : "\""};
+  size_t n = 0;
+  for (size_t i = 0; i < 5; i++) {
+    size_t len = strlen(parts[i]);
+    if (n + len >= cap) return 0;
+    memcpy(out + n, parts[i], len);
+    n += len;
+  }
+  out[n] = 0;
+  return n;
 }
 
 }  // namespace digestauth

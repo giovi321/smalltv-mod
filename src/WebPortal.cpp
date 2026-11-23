@@ -5,7 +5,7 @@
 #include "UpdateBuffer.h"
 #if defined(SMALLTV_FAMILY_ESP8266)
 #include <MD5Builder.h>
-#include <Crypto.h>   // experimental::crypto::SHA256 (BearSSL, already linked for TLS)
+#include <bearssl/bearssl_hash.h>   // br_sha256_*: BearSSL's hash, already linked for TLS
 #endif
 #include <ArduinoJson.h>
 #include <LittleFS.h>
@@ -136,11 +136,23 @@ static void digestMd5Hex(const digestauth::Piece* parts, size_t count, char out[
   md5.getChars(out);
 }
 
-static void digestHmac16(const uint8_t* key, const uint8_t* msg, size_t len, uint8_t out[16]) {
-  experimental::crypto::SHA256::hmacCT(msg, len, key, digestauth::kKeyLen, out, 16);
-}
+// The streaming SHA-256 that digestauth::hmac16Sha256() runs on: BearSSL's own
+// hash (already linked for TLS), called directly. The context lives in the caller's frame.
+struct DigestSha256 {
+  br_sha256_context ctx;
+  void begin() { br_sha256_init(&ctx); }
+  void add(const void* p, size_t n) { br_sha256_update(&ctx, p, n); }
+  void finish(uint8_t out[32]) { br_sha256_out(&ctx, out); }
+};
 
-static const digestauth::Crypto kDigestCrypto = {digestMd5Hex, digestHmac16};
+// The crypto policy of DigestAuth.h. Direct calls only, so the stack tools can follow them.
+struct DigestCrypto {
+  void md5Hex(const digestauth::Piece* parts, size_t count, char out[33]) const { digestMd5Hex(parts, count, out); }
+  void hmac16(const uint8_t key[digestauth::kKeyLen], const uint8_t* msg, size_t len, uint8_t out[16]) const {
+    DigestSha256 sha;
+    digestauth::hmac16Sha256(sha, key, msg, len, out);
+  }
+};
 
 static const char* methodName(HTTPMethod m) {
   switch (m) {
@@ -153,7 +165,28 @@ static const char* methodName(HTTPMethod m) {
     default:           return "GET";
   }
 }
+
+// The stack is tight (TRAPS T12), so each step below is a sibling that returns
+// before the next one starts (T13), and none holds a String or a big buffer
+// while a deeper call runs. scripts/dg45-stack.sh holds requireAuth's deepest
+// chain to 1,000 B.
+
+// -1: the request has no Digest header (the library's check decides). Else the
+// digestauth::Result of checking it. The Authorization String is read here, in a
+// frame that is gone before the check's hashes start.
+static int __attribute__((noinline)) digestLogin() {
+  const String& auth = server.header(F("Authorization"));
+  if (!digestauth::isDigestScheme(auth.c_str(), auth.length())) return -1;
+  return digestauth::check(
+      DigestCrypto(), reinterpret_cast<const uint8_t*>(g_digestKey), millis(), auth.c_str(), auth.length(),
+      methodName(server.method()), server.uri().c_str(), S->auth.user.c_str(), S->auth.pass.c_str(), AUTH_REALM);
+}
 #endif
+
+// The library's own check (Basic always; Digest too on the ESP32 builds).
+static bool __attribute__((noinline)) basicLogin() {
+  return server.authenticate(S->auth.user.c_str(), S->auth.pass.c_str());
+}
 
 // Is this request logged in? Sends nothing, so the two upload callbacks can ask
 // it too. `stale` (may be null) is set when the password was right but the
@@ -162,33 +195,39 @@ static const char* methodName(HTTPMethod m) {
 static bool loginValid(bool* stale) {
   if (stale) *stale = false;
 #if defined(SMALLTV_FAMILY_ESP8266)
-  const String& auth = server.header(F("Authorization"));
-  if (digestauth::isDigestScheme(auth.c_str(), auth.length())) {
-    digestauth::Result r = digestauth::check(
-        kDigestCrypto, reinterpret_cast<const uint8_t*>(g_digestKey), millis(), auth.c_str(), auth.length(),
-        methodName(server.method()), server.uri().c_str(), S->auth.user.c_str(), S->auth.pass.c_str(), AUTH_REALM);
+  int r = digestLogin();
+  if (r >= 0) {
     if (stale) *stale = (r == digestauth::Stale);
     return r == digestauth::Ok;
   }
 #endif
-  return server.authenticate(S->auth.user.c_str(), S->auth.pass.c_str());
+  return basicLogin();
 }
 
-// The 401 that asks for a login.
-static void sendChallenge(bool stale) {
 #if defined(SMALLTV_FAMILY_ESP8266)
-  char nonce[digestauth::kNonceLen + 1];
-  char value[128];
-  digestauth::makeNonce(kDigestCrypto, reinterpret_cast<const uint8_t*>(g_digestKey), millis(), nonce);
+// Sends the 401 with the challenge text. Its own frame (the text buffer), called
+// after the nonce is made, so it never stacks on the HMAC.
+static void __attribute__((noinline)) sendDigestChallenge(const char* nonce, bool stale) {
+  char value[104];   // 95 bytes at most with the realm and stale=true
   if (digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) {
     server.sendHeader("WWW-Authenticate", value);
     server.send(401, "text/html", "Authentication required");
     return;
   }
+  server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM, "Authentication required");
+}
+#endif
+
+// The 401 that asks for a login.
+static void sendChallenge(bool stale) {
+#if defined(SMALLTV_FAMILY_ESP8266)
+  char nonce[digestauth::kNonceLen + 1];
+  digestauth::makeNonce(DigestCrypto(), reinterpret_cast<const uint8_t*>(g_digestKey), millis(), nonce);
+  sendDigestChallenge(nonce, stale);
 #else
   (void)stale;
-#endif
   server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM, "Authentication required");
+#endif
 }
 
 // Returns true when the request may proceed; on false it has already answered.

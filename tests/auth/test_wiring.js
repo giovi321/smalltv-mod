@@ -36,21 +36,27 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
 {
  const b=body(portal,'static bool loginValid(bool* stale) {');
  assert.ok(/#if defined\(SMALLTV_FAMILY_ESP8266\)/.test(b),'digestauth is for the ESP8266 only');
- assert.ok(/digestauth::isDigestScheme\(/.test(b),'only a Digest header goes to digestauth');
- assert.ok(/digestauth::check\(/.test(b),'the ESP8266 checks Digest with digestauth');
+ assert.ok(/int r = digestLogin\(\);/.test(b)&&/if \(r >= 0\) \{/.test(b),'a request with a Digest header goes to digestLogin');
  assert.ok(/return r == digestauth::Ok;/.test(b),'only Ok lets the request through (not Stale)');
  assert.ok(/if \(stale\) \*stale = \(r == digestauth::Stale\);/.test(b),'a stale nonce is reported for stale=true');
- assert.ok(/kDigestCrypto, reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\),/.test(b),'the check uses the boot key and millis()');
- assert.ok(/methodName\(server\.method\(\)\), server\.uri\(\)\.c_str\(\), S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\), AUTH_REALM\)/.test(b),
+ assert.ok(/return basicLogin\(\);/.test(b),'Basic and the ESP32 use the core check');
+ const d=body(portal,'static int __attribute__((noinline)) digestLogin() {');
+ assert.ok(/digestauth::isDigestScheme\(/.test(d)&&/return -1;/.test(d),'only a Digest header goes to digestauth');
+ assert.ok(/digestauth::check\(/.test(d),'the ESP8266 checks Digest with digestauth');
+ assert.ok(/DigestCrypto\(\), reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\),/.test(d),'the check uses the boot key and millis()');
+ assert.ok(/methodName\(server\.method\(\)\), server\.uri\(\)\.c_str\(\), S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\), AUTH_REALM\)/.test(d),
   'the check gets the real method, the request path and the stored login');
- assert.ok(/server\.authenticate\(S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\)\)/.test(b),'Basic and the ESP32 use the core check');
+ const bl=body(portal,'static bool __attribute__((noinline)) basicLogin() {');
+ assert.ok(/server\.authenticate\(S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\)\)/.test(bl),'Basic uses the core check');
 }
 // 2a. The 401 asks with a nonce made from the same key and clock, and says stale only when told to.
 {
  const b=body(portal,'static void sendChallenge(bool stale) {');
- assert.ok(/digestauth::makeNonce\(kDigestCrypto, reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\), nonce\);/.test(b),'the nonce comes from the boot key and millis()');
- assert.ok(/digestauth::challenge\(value, sizeof value, AUTH_REALM, nonce, stale\)/.test(b),'the stale flag goes into the challenge');
- assert.ok(/server\.send\(401,/.test(b),'the challenge is sent as a 401');
+ assert.ok(/digestauth::makeNonce\(DigestCrypto\(\), reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\), nonce\);/.test(b),'the nonce comes from the boot key and millis()');
+ assert.ok(/sendDigestChallenge\(nonce, stale\);/.test(b),'the stale flag goes to the sender');
+ const s=body(portal,'static void __attribute__((noinline)) sendDigestChallenge(const char* nonce, bool stale) {');
+ assert.ok(/digestauth::challenge\(value, sizeof value, AUTH_REALM, nonce, stale\)/.test(s),'the stale flag goes into the challenge');
+ assert.ok(/server\.send\(401,/.test(s),'the challenge is sent as a 401');
 }
 // 2c. server.authenticate() is called in that one place, and the nonce key
 // never leaves WebPortal.cpp (it is drawn at boot and never saved).
@@ -61,22 +67,48 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
   calls+=(text.match(/\.authenticate\(/g)||[]).length;
   if(/g_digestKey/.test(text))keyFiles.push(path.basename(f));
  }
- assert.equal(calls,1,'server.authenticate( is called in exactly one place (loginValid), found '+calls);
+ assert.equal(calls,1,'server.authenticate( is called in exactly one place (basicLogin), found '+calls);
  assert.deepEqual(keyFiles,['WebPortal.cpp'],'the nonce key stays in WebPortal.cpp');
  assert.ok(/g_digestKey[^;]*ESP\.random\(\)|ESP\.random\(\)[^;]*g_digestKey/.test(portal),'the nonce key comes from ESP.random()');
+}
+// 2e. The stack plan (TRAPS T12, T13, T81): the HMAC is built by hand on
+// BearSSL's hash, not through the core's helper (which keeps a 464-byte frame
+// and reads 1,024 bytes past the message); the crypto is a policy the stack
+// tools can follow, not a table of function pointers; the steps are noinline siblings.
+{
+ assert.ok(!/#include <Crypto\.h>|experimental::crypto|hmacCT/.test(portal),'WebPortal.cpp does not use the core HMAC helper');
+ assert.ok(/#include <bearssl\/bearssl_hash\.h>/.test(portal),'the hash is BearSSL\'s');
+ const sha=body(portal,'struct DigestSha256 {');
+ assert.ok(/br_sha256_init\(&ctx\)/.test(sha)&&/br_sha256_update\(&ctx, p, n\)/.test(sha)&&/br_sha256_out\(&ctx, out\)/.test(sha),'the policy calls the three br_sha256 functions directly');
+ const cr=body(portal,'struct DigestCrypto {');
+ assert.ok(/digestauth::hmac16Sha256\(sha, key, msg, len, out\)/.test(cr),'the HMAC is the one in DigestAuth.h');
+ assert.ok(/digestMd5Hex\(parts, count, out\)/.test(cr),'MD5 goes to the core MD5Builder');
+ for(const head of ['static int __attribute__((noinline)) digestLogin() {','static bool __attribute__((noinline)) basicLogin() {',
+                    'static void __attribute__((noinline)) sendDigestChallenge(const char* nonce, bool stale) {'])
+  assert.ok(portal.includes(head),'noinline sibling: '+head);
+ const dh=fs.readFileSync(path.join(root,'DigestAuth.h'),'utf8');
+ assert.ok(!/\(\*\s*\w+\s*\)\s*\(/.test(dh),'DigestAuth.h has no function pointer');
+ assert.ok(!/struct Crypto\b/.test(dh),'no table of function pointers: the crypto is a template parameter');
+ assert.ok(/DIGESTAUTH_NOINLINE static Result checkResponse\(/.test(dh)&&/DIGESTAUTH_NOINLINE static bool nonceValid\(/.test(dh),
+  'the MD5 side and the HMAC side are noinline siblings');
+ const ck=body(dh,'static inline Result check(');
+ assert.ok(/checkResponse\(crypto, f,/.test(ck)&&/nonceValid\(crypto, key, nowMs,/.test(ck),'check() calls the two siblings in turn');
+ assert.ok(/static_assert\(kKeyLen <= 64,/.test(dh),'the key must fit one SHA-256 block (it is not hashed)');
+ const hm=body(dh,'static inline void hmac16Sha256(');
+ assert.ok(/0x36/.test(hm)&&/0x5c/.test(hm),'the two HMAC pads');
 }
 // 2d. In the pure header the secrets are compared without an early exit.
 {
  const dh=fs.readFileSync(path.join(root,'DigestAuth.h'),'utf8');
- const nv=body(dh,'static inline bool nonceValid(');
+ const nv=body(dh,'DIGESTAUTH_NOINLINE static bool nonceValid(');
  assert.ok(/ctEqual\(expect, nonce, kNonceLen\)/.test(nv)&&!/memcmp|strcmp|strncmp/.test(nv),'nonce tag compared in constant time');
- const ck=body(dh,'static inline Result check(');
+ const ck=body(dh,'DIGESTAUTH_NOINLINE static Result checkResponse(');
  assert.ok(/ctEqual\(expect, got, 32\)/.test(ck),'response compared in constant time');
  const ct=body(dh,'static inline bool ctEqual(');
  assert.ok(/diff \|= /.test(ct)&&!/return/.test(ct.replace(/return diff == 0;/,'')),'ctEqual has no early exit');
  assert.ok(!/(strcmp|strncmp|bcmp)\(/.test(dh),'no strcmp-style compare in DigestAuth.h');
- assert.equal((dh.match(/memcmp\(/g)||[]).length,1,'memcmp only for the request path in check()');
- assert.ok(!/(Serial|printf)\s*\(/.test(dh.replace(/snprintf\(out, cap,/,'')),'DigestAuth.h prints nothing');
+ assert.equal((dh.match(/memcmp\(/g)||[]).length,1,'memcmp only for the request path in checkResponse()');
+ assert.ok(!/(Serial|printf)\s*\(/.test(dh),'DigestAuth.h prints nothing');
 }
 // 3. The firmware upload callback runs before the final handler: same rule.
 {

@@ -134,6 +134,36 @@ static inline void hmac16Of(const uint8_t key[digestauth::kKeyLen], const uint8_
   memcpy(out, full, 16);
 }
 
-static const digestauth::Crypto kCrypto = {md5HexOf, hmac16Of};
+// The crypto policy the header's functions are templated on (the device has its
+// own, WebPortal.cpp). This one uses the textbook HMAC above, so a nonce made
+// here does not depend on digestauth::hmac16Sha256 being right.
+struct Crypto {
+  void md5Hex(const digestauth::Piece* parts, size_t count, char out[33]) const { md5HexOf(parts, count, out); }
+  void hmac16(const uint8_t key[digestauth::kKeyLen], const uint8_t* msg, size_t len, uint8_t out[16]) const {
+    hmac16Of(key, msg, len, out);
+  }
+};
+static const Crypto kCrypto;
+
+// A streaming SHA-256 policy (begin / add / finish) over the textbook hash. It
+// remembers what was added, so a test can see how many bytes each hash read.
+struct RefSha {
+  static std::vector<size_t>& log() { static std::vector<size_t> v; return v; }   // length of every add(); 0 marks begin()
+  std::string data;
+  void begin() { data.clear(); log().push_back(0); }
+  void add(const void* p, size_t n) { data.append((const char*)p, n); log().push_back(n); }
+  void finish(uint8_t out[32]) { sha256(data, out); }
+};
+
+// The same policy again, but the HMAC comes from digestauth::hmac16Sha256 (the
+// code the device runs, on the textbook hash).
+struct ComposedCrypto {
+  void md5Hex(const digestauth::Piece* parts, size_t count, char out[33]) const { md5HexOf(parts, count, out); }
+  void hmac16(const uint8_t key[digestauth::kKeyLen], const uint8_t* msg, size_t len, uint8_t out[16]) const {
+    RefSha sha;
+    digestauth::hmac16Sha256(sha, key, msg, len, out);
+  }
+};
+static const ComposedCrypto kComposedCrypto;
 
 }  // namespace refcrypto
