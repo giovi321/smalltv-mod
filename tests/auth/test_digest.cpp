@@ -351,6 +351,26 @@ static void testMalformed() {
   p = good;
   setField(p, "qop", "authx");
   CHECK(runPairs(p, 1000) == Bad, "qop longer than auth");
+  // Four characters pass the field's length cap, so only the qop rule itself refuses this one
+  // (the hash does not contain qop: the response is the right one).
+  p = good;
+  setField(p, "qop", "abcd");
+  CHECK(runPairs(p, 1000) == Bad, "qop of the right length but not auth");
+  p = good;
+  setField(p, "qop", "AUTH");
+  CHECK(runPairs(p, 1000) == Ok, "qop in upper case");
+  // A 7-digit nc as the LAST field, with a hex digit right after the header's end: the length
+  // rule must refuse it before anything reads an eighth character.
+  {
+    Pairs q = fields(nonce, "GET", "/api/status", kPass, kUser, "0a4f113b", "0000001");
+    Pairs last;
+    for (auto& kv : q) if (kv.first != "nc") last.push_back(kv);
+    last.push_back({"nc", "0000001"});
+    std::string h = join(last);
+    std::string block = h + "a";   // the byte after the end is a hex digit
+    CHECK(check(kCrypto, keyA, 1000, block.data(), h.size(), "GET", "/api/status", kUser, kPass, kRealm) == Bad,
+          "nc of seven digits at the end of the header");
+  }
   // nc goes into the hash, so these carry the right response for their nc:
   // only the length and hex rules can refuse them.
   CHECK(runPairs(fields(nonce, "GET", "/api/status", kPass, kUser, "0a4f113b", "0000000g"), 1000) == Bad, "nc not hex");
