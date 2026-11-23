@@ -51,12 +51,14 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
 }
 // 2a. The 401 asks with a nonce made from the same key and clock, and says stale only when told to.
 {
- const b=body(portal,'static void sendChallenge(bool stale) {');
+ const b=body(portal,'static void __attribute__((noinline)) sendChallenge(bool stale) {');
  assert.ok(/digestauth::makeNonce\(DigestCrypto\(\), reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\), nonce\);/.test(b),'the nonce comes from the boot key and millis()');
- assert.ok(/sendDigestChallenge\(nonce, stale\);/.test(b),'the stale flag goes to the sender');
- const s=body(portal,'static void __attribute__((noinline)) sendDigestChallenge(const char* nonce, bool stale) {');
+ assert.ok(/addChallengeHeader\(nonce, stale\)/.test(b),'the stale flag goes to the header');
+ assert.ok(/server\.send\(401,/.test(b),'the challenge is sent as a 401, after the header buffer is gone');
+ const s=body(portal,'static bool __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {');
  assert.ok(/digestauth::challenge\(value, sizeof value, AUTH_REALM, nonce, stale\)/.test(s),'the stale flag goes into the challenge');
- assert.ok(/server\.send\(401,/.test(s),'the challenge is sent as a 401');
+ assert.ok(/server\.sendHeader\("WWW-Authenticate", value\)/.test(s),'the challenge text is the WWW-Authenticate header');
+ assert.ok(!/server\.send\(/.test(s),'the text buffer is gone before the 401 is sent (the send is in sendChallenge)');
 }
 // 2c. server.authenticate() is called in that one place, and the nonce key
 // never leaves WebPortal.cpp (it is drawn at boot and never saved).
@@ -84,7 +86,8 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/digestauth::hmac16Sha256\(sha, key, msg, len, out\)/.test(cr),'the HMAC is the one in DigestAuth.h');
  assert.ok(/digestMd5Hex\(parts, count, out\)/.test(cr),'MD5 goes to the core MD5Builder');
  for(const head of ['static int __attribute__((noinline)) digestLogin() {','static bool __attribute__((noinline)) basicLogin() {',
-                    'static void __attribute__((noinline)) sendDigestChallenge(const char* nonce, bool stale) {'])
+                    'static bool __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {',
+                    'static void __attribute__((noinline)) sendChallenge(bool stale) {'])
   assert.ok(portal.includes(head),'noinline sibling: '+head);
  const dh=fs.readFileSync(path.join(root,'DigestAuth.h'),'utf8');
  assert.ok(!/\(\*\s*\w+\s*\)\s*\(/.test(dh),'DigestAuth.h has no function pointer');
@@ -92,7 +95,8 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/DIGESTAUTH_NOINLINE static Result checkResponse\(/.test(dh)&&/DIGESTAUTH_NOINLINE static bool nonceValid\(/.test(dh),
   'the MD5 side and the HMAC side are noinline siblings');
  const ck=body(dh,'static inline Result check(');
- assert.ok(/checkResponse\(crypto, f,/.test(ck)&&/nonceValid\(crypto, key, nowMs,/.test(ck),'check() calls the two siblings in turn');
+ assert.ok(/checkResponse\(crypto, header, headerLen,/.test(ck)&&/nonceValid\(crypto, key, nowMs,/.test(ck),'check() calls the two siblings in turn');
+ assert.ok(!/\bFields\b|parseHeader/.test(ck),'check() holds no parsed fields while the HMAC runs');
  assert.ok(/static_assert\(kKeyLen <= 64,/.test(dh),'the key must fit one SHA-256 block (it is not hashed)');
  const hm=body(dh,'static inline void hmac16Sha256(');
  assert.ok(/0x36/.test(hm)&&/0x5c/.test(hm),'the two HMAC pads');

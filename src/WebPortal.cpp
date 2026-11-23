@@ -205,25 +205,28 @@ static bool loginValid(bool* stale) {
 }
 
 #if defined(SMALLTV_FAMILY_ESP8266)
-// Sends the 401 with the challenge text. Its own frame (the text buffer), called
-// after the nonce is made, so it never stacks on the HMAC.
-static void __attribute__((noinline)) sendDigestChallenge(const char* nonce, bool stale) {
+// Adds the WWW-Authenticate header. Its own frame (the text buffer), which is
+// gone before the 401 is sent, so the buffer never sits under the send. False
+// when the text does not fit (it always does with this realm).
+static bool __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {
   char value[104];   // 95 bytes at most with the realm and stale=true
-  if (digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) {
-    server.sendHeader("WWW-Authenticate", value);
+  if (!digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) return false;
+  server.sendHeader("WWW-Authenticate", value);
+  return true;
+}
+#endif
+
+// The 401 that asks for a login. Not inlined into requireAuth: its nonce buffer
+// would sit in requireAuth's frame while the login check runs.
+static void __attribute__((noinline)) sendChallenge(bool stale) {
+#if defined(SMALLTV_FAMILY_ESP8266)
+  char nonce[digestauth::kNonceLen + 1];
+  digestauth::makeNonce(DigestCrypto(), reinterpret_cast<const uint8_t*>(g_digestKey), millis(), nonce);
+  if (addChallengeHeader(nonce, stale)) {
     server.send(401, "text/html", "Authentication required");
     return;
   }
   server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM, "Authentication required");
-}
-#endif
-
-// The 401 that asks for a login.
-static void sendChallenge(bool stale) {
-#if defined(SMALLTV_FAMILY_ESP8266)
-  char nonce[digestauth::kNonceLen + 1];
-  digestauth::makeNonce(DigestCrypto(), reinterpret_cast<const uint8_t*>(g_digestKey), millis(), nonce);
-  sendDigestChallenge(nonce, stale);
 #else
   (void)stale;
   server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM, "Authentication required");

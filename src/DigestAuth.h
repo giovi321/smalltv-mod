@@ -274,14 +274,19 @@ static inline void response(const C& crypto, const char* user, const char* realm
 // the hash covers that uri, so a response is only good for the page it was made for.
 //
 // Two siblings do the work, one after the other (TRAPS T13): checkResponse()
-// (the header rules and the MD5 response, no HMAC below it) and nonceValid()
-// (the HMAC, no MD5 below it). check() itself holds only the parsed fields.
+// (reads the header, the header rules and the MD5 response, no HMAC below it)
+// and nonceValid() (the HMAC, no MD5 and no parsed fields above it). check()
+// itself holds only the nonce's position in the header (8 bytes).
 //
-// Returns Ok from checkResponse() when the response is right; check() then asks
-// about the nonce.
+// checkResponse() returns Ok when the response is right and gives the nonce's
+// place in the header; check() then asks about the nonce.
 template <class C>
-DIGESTAUTH_NOINLINE static Result checkResponse(const C& crypto, const Fields& f, const char* method, const char* path,
-                                                const char* user, const char* pass, const char* realm) {
+DIGESTAUTH_NOINLINE static Result checkResponse(const C& crypto, const char* header, size_t headerLen, const char* method,
+                                                const char* path, const char* user, const char* pass, const char* realm,
+                                                Piece* nonceOut) {
+  Fields f;
+  if (!parseHeader(header, headerLen, &f)) return Bad;
+  *nonceOut = f.nonce;
   if (!equalsNoCase(f.qop.p, f.qop.n, "auth")) return Bad;
   if (!pieceEquals(f.username, user) || !pieceEquals(f.realm, realm)) return Bad;
   if (f.nc.n != 8 || f.response.n != 32) return Bad;
@@ -302,11 +307,10 @@ template <class C>
 static inline Result check(const C& crypto, const uint8_t* key, uint32_t nowMs, const char* header, size_t headerLen,
                            const char* method, const char* path, const char* user, const char* pass,
                            const char* realm) {
-  Fields f;
-  if (!parseHeader(header, headerLen, &f)) return Bad;
-  Result r = checkResponse(crypto, f, method, path, user, pass, realm);
+  Piece nonce = {nullptr, 0};
+  Result r = checkResponse(crypto, header, headerLen, method, path, user, pass, realm, &nonce);
   if (r != Ok) return r;
-  return nonceValid(crypto, key, nowMs, f.nonce.p, f.nonce.n) ? Ok : Stale;
+  return nonceValid(crypto, key, nowMs, nonce.p, nonce.n) ? Ok : Stale;
 }
 
 // The WWW-Authenticate value for a 401:
