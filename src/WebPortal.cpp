@@ -206,13 +206,12 @@ static bool loginValid(bool* stale) {
 
 #if defined(SMALLTV_FAMILY_ESP8266)
 // Adds the WWW-Authenticate header. Its own frame (the text buffer), which is
-// gone before the 401 is sent, so the buffer never sits under the send. False
-// when the text does not fit (it always does with this realm).
-static bool __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {
-  char value[104];   // 95 bytes at most with the realm and stale=true
-  if (!digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) return false;
-  server.sendHeader("WWW-Authenticate", value);
-  return true;
+// gone before the 401 is sent, so the buffer never sits under the send.
+static void __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {
+  char value[104];
+  // "Digest realm=\"" 14 + realm + "\", qop=\"auth\", nonce=\"" 22 + nonce 40 + "\", stale=true" 13 + NUL
+  static_assert(sizeof(AUTH_REALM) + 89 <= sizeof value, "the challenge text must fit: there is no fallback");
+  if (digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) server.sendHeader("WWW-Authenticate", value);
 }
 #endif
 
@@ -222,11 +221,8 @@ static void __attribute__((noinline)) sendChallenge(bool stale) {
 #if defined(SMALLTV_FAMILY_ESP8266)
   char nonce[digestauth::kNonceLen + 1];
   digestauth::makeNonce(DigestCrypto(), reinterpret_cast<const uint8_t*>(g_digestKey), millis(), nonce);
-  if (addChallengeHeader(nonce, stale)) {
-    server.send(401, "text/html", "Authentication required");
-    return;
-  }
-  server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM, "Authentication required");
+  addChallengeHeader(nonce, stale);
+  server.send(401, "text/html", "Authentication required");
 #else
   (void)stale;
   server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM, "Authentication required");

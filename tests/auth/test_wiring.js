@@ -55,7 +55,9 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/digestauth::makeNonce\(DigestCrypto\(\), reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\), nonce\);/.test(b),'the nonce comes from the boot key and millis()');
  assert.ok(/addChallengeHeader\(nonce, stale\)/.test(b),'the stale flag goes to the header');
  assert.ok(/server\.send\(401,/.test(b),'the challenge is sent as a 401, after the header buffer is gone');
- const s=body(portal,'static bool __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {');
+ const s=body(portal,'static void __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {');
+ assert.ok(/static_assert\(sizeof\(AUTH_REALM\) \+ 89 <= sizeof value,/.test(s),'the challenge text always fits (there is no fallback)');
+ assert.ok(!/requestAuthentication/.test(b.split('#else')[0]+s),'no fallback to the library 401 on the ESP8266 (its String temporaries cost 200 B of stack)');
  assert.ok(/digestauth::challenge\(value, sizeof value, AUTH_REALM, nonce, stale\)/.test(s),'the stale flag goes into the challenge');
  assert.ok(/server\.sendHeader\("WWW-Authenticate", value\)/.test(s),'the challenge text is the WWW-Authenticate header');
  assert.ok(!/server\.send\(/.test(s),'the text buffer is gone before the 401 is sent (the send is in sendChallenge)');
@@ -86,7 +88,7 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/digestauth::hmac16Sha256\(sha, key, msg, len, out\)/.test(cr),'the HMAC is the one in DigestAuth.h');
  assert.ok(/digestMd5Hex\(parts, count, out\)/.test(cr),'MD5 goes to the core MD5Builder');
  for(const head of ['static int __attribute__((noinline)) digestLogin() {','static bool __attribute__((noinline)) basicLogin() {',
-                    'static bool __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {',
+                    'static void __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {',
                     'static void __attribute__((noinline)) sendChallenge(bool stale) {'])
   assert.ok(portal.includes(head),'noinline sibling: '+head);
  const dh=fs.readFileSync(path.join(root,'DigestAuth.h'),'utf8');
