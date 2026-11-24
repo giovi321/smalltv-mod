@@ -154,15 +154,17 @@ struct DigestCrypto {
   }
 };
 
-static const char* methodName(HTTPMethod m) {
+// The method names are flash text (RAM is tight, DigestAuth.h): digestLogin
+// copies the one it needs into a small buffer, because the hash reads RAM.
+static digestauth::PStr methodName(HTTPMethod m) {
   switch (m) {
-    case HTTP_POST:    return "POST";
-    case HTTP_PUT:     return "PUT";
-    case HTTP_DELETE:  return "DELETE";
-    case HTTP_HEAD:    return "HEAD";
-    case HTTP_PATCH:   return "PATCH";
-    case HTTP_OPTIONS: return "OPTIONS";
-    default:           return "GET";
+    case HTTP_POST:    return DIGESTAUTH_P("POST");
+    case HTTP_PUT:     return DIGESTAUTH_P("PUT");
+    case HTTP_DELETE:  return DIGESTAUTH_P("DELETE");
+    case HTTP_HEAD:    return DIGESTAUTH_P("HEAD");
+    case HTTP_PATCH:   return DIGESTAUTH_P("PATCH");
+    case HTTP_OPTIONS: return DIGESTAUTH_P("OPTIONS");
+    default:           return DIGESTAUTH_P("GET");
   }
 }
 
@@ -177,9 +179,12 @@ static const char* methodName(HTTPMethod m) {
 static int __attribute__((noinline)) digestLogin() {
   const String& auth = server.header(F("Authorization"));
   if (!digestauth::isDigestScheme(auth.c_str(), auth.length())) return -1;
+  // 8 bytes: the longest name, OPTIONS, and its NUL
+  char method[8];
+  digestauth::copyP(method, sizeof method, methodName(server.method()));
   return digestauth::check(
       DigestCrypto(), reinterpret_cast<const uint8_t*>(g_digestKey), millis(), auth.c_str(), auth.length(),
-      methodName(server.method()), server.uri().c_str(), S->auth.user.c_str(), S->auth.pass.c_str(), AUTH_REALM);
+      method, server.uri().c_str(), S->auth.user.c_str(), S->auth.pass.c_str(), AUTH_REALM);
 }
 #endif
 
@@ -211,7 +216,7 @@ static void __attribute__((noinline)) addChallengeHeader(const char* nonce, bool
   char value[104];
   // "Digest realm=\"" 14 + realm + "\", qop=\"auth\", nonce=\"" 22 + nonce 40 + "\", stale=true" 13 + NUL
   static_assert(sizeof(AUTH_REALM) + 89 <= sizeof value, "the challenge text must fit: there is no fallback");
-  if (digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) server.sendHeader("WWW-Authenticate", value);
+  if (digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) server.sendHeader(F("WWW-Authenticate"), value);
 }
 #endif
 

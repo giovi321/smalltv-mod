@@ -32,6 +32,12 @@
 // noinline (checkResponse, checkNonce), and check() calls them one after the
 // other. So the MD5 side and the HMAC side never stack on each other.
 //
+// RAM: on the ESP8266 a string literal and a static table sit in RAM, which is
+// tight (about 48 KB used of 80). So the header's field names, the scheme, the
+// 401's text and the method names live in flash (PROGMEM), see "text in flash"
+// below. Flash text has its own type, PStr, that cannot be read as a plain
+// string: a wrong read does not compile, and on the host it reads the wrong bytes.
+//
 // What this does not do: it does not count "nc", so a captured request can be
 // replayed until its nonce runs out (5 minutes). Digest over plain HTTP keeps
 // the password off the wire, not the session.
@@ -39,6 +45,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(ARDUINO_ARCH_ESP8266)
+#include <pgmspace.h>
+#endif
 
 namespace digestauth {
 
@@ -90,10 +99,64 @@ static inline bool ctEqual(const char* a, const char* b, size_t n) {
 
 static inline char lowerChar(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
 
-static inline bool equalsNoCase(const char* a, size_t alen, const char* b) {
-  if (strlen(b) != alen) return false;
-  for (size_t i = 0; i < alen; i++) if (lowerChar(a[i]) != lowerChar(b[i])) return false;
+// ---- text in flash --------------------------------------------------------------
+//
+// DIGESTAUTH_P("text") is text that stays in flash. Its type, PStr, has no
+// conversion to const char*, so the C string functions (length, compare, copy)
+// or a plain pointer do not compile with it (tests/auth/test_pgm_misuse.sh holds that). Everything
+// reads it through one function, pByte(); the rest below is built on it, so the
+// host tests run the very code the device runs.
+//
+//   ESP8266: PSTR (flash) and pgm_read_byte, which loads the aligned word.
+//   host:    the literal's address is hidden in the PStr (xor a tag), and only
+//            pByte() undoes it. A plain read of the stored value reads a wrong
+//            address: the tests (and the fuzz run) then fail instead of passing
+//            by luck, which a plain read of flash on the device would do.
+// The ESP32 build compiles the host version (it never calls these functions; its
+// PROGMEM is plain memory anyway).
+#if defined(ARDUINO_ARCH_ESP8266)
+struct PStr {
+  const char* p;
+};
+#define DIGESTAUTH_P(s) (::digestauth::PStr{PSTR(s)})
+static inline uint8_t pByte(PStr s, size_t i) { return pgm_read_byte(s.p + i); }
+#else
+struct PStr {
+  uintptr_t bits;   // the address, xor kTag: not usable as an address
+};
+namespace hostdetail {
+constexpr uintptr_t kTag = static_cast<uintptr_t>(0x5a5a5a5a5a5a5a5aULL);
+static inline PStr make(const char* literal) { return PStr{reinterpret_cast<uintptr_t>(literal) ^ kTag}; }
+static inline const char* decode(PStr s) { return reinterpret_cast<const char*>(s.bits ^ kTag); }
+}  // namespace hostdetail
+#define DIGESTAUTH_P(s) (::digestauth::hostdetail::make("" s))   // "" s: only a literal is accepted
+static inline uint8_t pByte(PStr s, size_t i) { return static_cast<uint8_t>(hostdetail::decode(s)[i]); }
+#endif
+
+static inline size_t pLen(PStr s) {
+  size_t n = 0;
+  while (pByte(s, n)) n++;
+  return n;
+}
+
+// a[0..alen) equals the flash text, ignoring ASCII case. A NUL inside a, or a
+// length that differs, is not equal.
+static inline bool equalsNoCaseP(const char* a, size_t alen, PStr b) {
+  if (pLen(b) != alen) return false;
+  for (size_t i = 0; i < alen; i++) if (lowerChar(a[i]) != lowerChar(static_cast<char>(pByte(b, i)))) return false;
   return true;
+}
+
+// Copies the flash text to dst, cut to fit cap bytes (the NUL included).
+static inline void copyP(char* dst, size_t cap, PStr s) {
+  if (!cap) return;
+  size_t i = 0;
+  for (; i + 1 < cap; i++) {
+    char c = static_cast<char>(pByte(s, i));
+    if (!c) break;
+    dst[i] = c;
+  }
+  dst[i] = 0;
 }
 
 static inline bool isLowerHex(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }
@@ -187,7 +250,23 @@ static inline bool isValueChar(char c) { return c > ' ' && c < 0x7f && c != ',' 
 // True when the value starts with the Digest scheme. The caller uses it to
 // decide whether this module or the library's Basic check looks at the request.
 static inline bool isDigestScheme(const char* h, size_t n) {
-  return n >= 7 && equalsNoCase(h, 6, "Digest") && (h[6] == ' ' || h[6] == '\t');
+  return n >= 7 && equalsNoCaseP(h, 6, DIGESTAUTH_P("Digest")) && (h[6] == ' ' || h[6] == '\t');
+}
+
+// Which field is named `key` (n characters, any case)? Returns its slot and sets
+// the length cap of its value, or nullptr for a key that is not one of ours
+// (algorithm, opaque, ...). An if-chain on flash text, not a table: a table of
+// names and caps would sit in RAM (96 bytes).
+static inline Piece* fieldFor(Fields* f, const char* key, size_t n, size_t* cap) {
+  if (equalsNoCaseP(key, n, DIGESTAUTH_P("username"))) { *cap = 64;        return &f->username; }
+  if (equalsNoCaseP(key, n, DIGESTAUTH_P("realm")))    { *cap = 32;        return &f->realm; }
+  if (equalsNoCaseP(key, n, DIGESTAUTH_P("nonce")))    { *cap = kNonceLen; return &f->nonce; }
+  if (equalsNoCaseP(key, n, DIGESTAUTH_P("uri")))      { *cap = kMaxUri;   return &f->uri; }
+  if (equalsNoCaseP(key, n, DIGESTAUTH_P("response"))) { *cap = 32;        return &f->response; }
+  if (equalsNoCaseP(key, n, DIGESTAUTH_P("cnonce")))   { *cap = 64;        return &f->cnonce; }
+  if (equalsNoCaseP(key, n, DIGESTAUTH_P("nc")))       { *cap = 8;         return &f->nc; }
+  if (equalsNoCaseP(key, n, DIGESTAUTH_P("qop")))      { *cap = 4;         return &f->qop; }
+  return nullptr;
 }
 
 // Reads `Digest key=value, key="value", ...` into views of the header text.
@@ -225,18 +304,11 @@ static inline bool parseHeader(const char* h, size_t n, Fields* f) {
       value = Piece{h + start, i - start};
     }
     if (i < n && h[i] != ',' && h[i] != ' ' && h[i] != '\t') return false;   // junk after a value
-    struct Slot { const char* name; Piece Fields::*field; size_t cap; };
-    static const Slot slots[] = {
-      {"username", &Fields::username, 64}, {"realm", &Fields::realm, 32},   {"nonce", &Fields::nonce, kNonceLen},
-      {"uri", &Fields::uri, kMaxUri},      {"response", &Fields::response, 32}, {"cnonce", &Fields::cnonce, 64},
-      {"nc", &Fields::nc, 8},              {"qop", &Fields::qop, 4},
-    };
-    for (size_t s = 0; s < sizeof slots / sizeof slots[0]; s++) {
-      if (!equalsNoCase(key, keyLen, slots[s].name)) continue;
-      Piece& dest = f->*(slots[s].field);
-      if (dest.p || value.n > slots[s].cap) return false;   // repeated, or too long
-      dest = value;
-      break;
+    size_t cap = 0;
+    Piece* dest = fieldFor(f, key, keyLen, &cap);
+    if (dest) {
+      if (dest->p || value.n > cap) return false;   // repeated, or too long
+      *dest = value;
     }
   }
   return f->username.p && f->realm.p && f->nonce.p && f->uri.p && f->response.p && f->cnonce.p && f->nc.p && f->qop.p;
@@ -254,8 +326,12 @@ template <class C>
 static inline void response(const C& crypto, const char* user, const char* realm, const char* pass,
                             const char* method, const Piece& uri, const Piece& nonce, const Piece& nc,
                             const Piece& cnonce, char out[33]) {
-  static const Piece colon = {":", 1};
-  static const Piece colonAuth = {":auth:", 6};
+  // The two separators are built in the frame from characters: a static Piece
+  // (and its text) would sit in RAM for good.
+  const char colonText[2] = {':', 0};
+  const char colonAuthText[7] = {':', 'a', 'u', 't', 'h', ':', 0};
+  const Piece colon = {colonText, 1};
+  const Piece colonAuth = {colonAuthText, 6};
   char h1[33], h2[33];
   Piece a[5] = {piece(user), colon, piece(realm), colon, piece(pass)};
   crypto.md5Hex(a, 5, h1);
@@ -287,7 +363,7 @@ DIGESTAUTH_NOINLINE static Result checkResponse(const C& crypto, const char* hea
   Fields f;
   if (!parseHeader(header, headerLen, &f)) return Bad;
   *nonceOut = f.nonce;
-  if (!equalsNoCase(f.qop.p, f.qop.n, "auth")) return Bad;
+  if (!equalsNoCaseP(f.qop.p, f.qop.n, DIGESTAUTH_P("auth"))) return Bad;
   if (!pieceEquals(f.username, user) || !pieceEquals(f.realm, realm)) return Bad;
   if (f.nc.n != 8 || f.response.n != 32) return Bad;
   for (size_t i = 0; i < 8; i++) if (!isLowerHex(lowerChar(f.nc.p[i]))) return Bad;
@@ -317,16 +393,30 @@ static inline Result check(const C& crypto, const uint8_t* key, uint32_t nowMs, 
 //   Digest realm="<realm>", qop="auth", nonce="<nonce>"[, stale=true]
 // Returns its length, or 0 when it does not fit in cap. No opaque: nothing here
 // uses it. Built with memcpy, not snprintf: the printf family has a large stack
-// frame of its own, and the stack tools do not follow it.
+// frame of its own, and the stack tools do not follow it. The fixed parts are
+// flash text (DIGESTAUTH_P).
+static inline bool append(char* out, size_t cap, size_t* n, const char* s) {
+  size_t len = strlen(s);
+  if (*n + len >= cap) return false;
+  memcpy(out + *n, s, len);
+  *n += len;
+  return true;
+}
+
+static inline bool appendP(char* out, size_t cap, size_t* n, PStr s) {
+  size_t len = pLen(s);
+  if (*n + len >= cap) return false;
+  for (size_t i = 0; i < len; i++) out[*n + i] = static_cast<char>(pByte(s, i));
+  *n += len;
+  return true;
+}
+
 static inline size_t challenge(char* out, size_t cap, const char* realm, const char* nonce, bool stale) {
-  const char* parts[5] = {"Digest realm=\"", realm, "\", qop=\"auth\", nonce=\"", nonce, stale ? "\", stale=true" : "\""};
   size_t n = 0;
-  for (size_t i = 0; i < 5; i++) {
-    size_t len = strlen(parts[i]);
-    if (n + len >= cap) return 0;
-    memcpy(out + n, parts[i], len);
-    n += len;
-  }
+  if (!appendP(out, cap, &n, DIGESTAUTH_P("Digest realm=\"")) || !append(out, cap, &n, realm) ||
+      !appendP(out, cap, &n, DIGESTAUTH_P("\", qop=\"auth\", nonce=\"")) || !append(out, cap, &n, nonce) ||
+      !(stale ? appendP(out, cap, &n, DIGESTAUTH_P("\", stale=true")) : appendP(out, cap, &n, DIGESTAUTH_P("\""))))
+    return 0;
   out[n] = 0;
   return n;
 }

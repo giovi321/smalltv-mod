@@ -132,9 +132,16 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
               'static inline void response(','DIGESTAUTH_NOINLINE static Result checkResponse(','static inline size_t challenge(',
               'static inline bool appendP(','static inline bool append('];
  for(const h of heads){
-  const code=body(dh,h).replace(/\/\/.*$/gm,'').replace(/DIGESTAUTH_P\("(?:[^"\\]|\\.)*"\)/g,'');
+  const code=body(dh,h).replace(/\/\/.*$/gm,'').replace(/'(?:[^'\\]|\\.)'/g,"''").replace(/DIGESTAUTH_P\("(?:[^"\\]|\\.)*"\)/g,'');
   assert.ok(!/"/.test(code),'a plain string literal (RAM) in '+h+': '+(code.match(/.*".*/)||[''])[0].trim());
  }
+ // The device's flash text: PSTR() in a plain struct (no conversion to const char*), read with pgm_read_byte only.
+ // (Host tests cannot compile this branch; the text is what is checked here.)
+ assert.ok(/#if defined\(ARDUINO_ARCH_ESP8266\)\nstruct PStr \{\n  const char\* p;\n\};\n/.test(dh),'the device PStr is a plain struct, with no conversion to const char*');
+ assert.ok(/#define DIGESTAUTH_P\(s\) \(::digestauth::PStr\{PSTR\(s\)\}\)\n/.test(dh),'the device DIGESTAUTH_P puts the text in flash with PSTR');
+ assert.ok(/static inline uint8_t pByte\(PStr s, size_t i\) \{ return pgm_read_byte\(s\.p \+ i\); \}/.test(dh),'the device reads flash text with pgm_read_byte');
+ assert.equal((dh.match(/pgm_read_byte\(/g)||[]).length,1,'pgm_read_byte is used in one place (pByte)');
+ assert.ok(!/(strlen_P|strcpy_P|memcpy_P|strncasecmp_P|strcmp_P)\(/.test(dh),'flash text is read through pByte only');
  assert.ok(!/static const Slot|struct Slot/.test(dh),'the field table is code, not a RAM table');
  assert.ok(!/static const Piece /.test(dh),'no static Piece (its text would sit in RAM)');
  const cw=fs.readFileSync(path.join(root,'WebPortal.cpp'),'utf8');
