@@ -44,8 +44,15 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/digestauth::isDigestScheme\(/.test(d)&&/return -1;/.test(d),'only a Digest header goes to digestauth');
  assert.ok(/digestauth::check\(/.test(d),'the ESP8266 checks Digest with digestauth');
  assert.ok(/DigestCrypto\(\), reinterpret_cast<const uint8_t\*>\(g_digestKey\), millis\(\),/.test(d),'the check uses the boot key and millis()');
- assert.ok(/methodName\(server\.method\(\)\), server\.uri\(\)\.c_str\(\), S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\), AUTH_REALM\)/.test(d),
+ assert.ok(/char method\[8\];\s*digestauth::copyP\(method, sizeof method, methodName\(server\.method\(\)\)\);/.test(d),
+  'the method name is copied out of flash into a small buffer before it is hashed');
+ assert.ok(/method, server\.uri\(\)\.c_str\(\), S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\), AUTH_REALM\)/.test(d),
   'the check gets the real method, the request path and the stored login');
+ const mn=body(portal,'static digestauth::PStr methodName(HTTPMethod m) {');
+ assert.ok(!/return "/.test(mn),'the method names are not plain (RAM) literals');
+ for(const m of ['POST','PUT','DELETE','HEAD','PATCH','OPTIONS','GET'])
+  assert.ok(new RegExp('return DIGESTAUTH_P\\("'+m+'"\\);').test(mn),'method '+m+' comes from flash');
+ assert.ok(/default:\s*return DIGESTAUTH_P\("GET"\);/.test(mn),'an unknown method hashes as GET, as before');
  const bl=body(portal,'static bool __attribute__((noinline)) basicLogin() {');
  assert.ok(/server\.authenticate\(S->auth\.user\.c_str\(\), S->auth\.pass\.c_str\(\)\)/.test(bl),'Basic uses the core check');
 }
@@ -59,7 +66,7 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/static_assert\(sizeof\(AUTH_REALM\) \+ 89 <= sizeof value,/.test(s),'the challenge text always fits (there is no fallback)');
  assert.ok(!/requestAuthentication/.test(b.split('#else')[0]+s),'no fallback to the library 401 on the ESP8266 (its String temporaries cost 200 B of stack)');
  assert.ok(/digestauth::challenge\(value, sizeof value, AUTH_REALM, nonce, stale\)/.test(s),'the stale flag goes into the challenge');
- assert.ok(/server\.sendHeader\("WWW-Authenticate", value\)/.test(s),'the challenge text is the WWW-Authenticate header');
+ assert.ok(/server\.sendHeader\(F\("WWW-Authenticate"\), value\)/.test(s),'the challenge text is the WWW-Authenticate header (the name from flash)');
  assert.ok(!/server\.send\(/.test(s),'the text buffer is gone before the 401 is sent (the send is in sendChallenge)');
 }
 // 2c. server.authenticate() is called in that one place, and the nonce key
@@ -115,6 +122,24 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(!/(strcmp|strncmp|bcmp)\(/.test(dh),'no strcmp-style compare in DigestAuth.h');
  assert.equal((dh.match(/memcmp\(/g)||[]).length,1,'memcmp only for the request path in checkResponse()');
  assert.ok(!/(Serial|printf)\s*\(/.test(dh),'DigestAuth.h prints nothing');
+}
+// 2f. RAM (TRAPS: ESP8266 .rodata is RAM). The parser's names and the 401's text
+// are PROGMEM (DIGESTAUTH_P), so no function of the Digest code holds a plain
+// string literal. Comments are not code; the char literals ':' etc. are fine.
+{
+ const dh=fs.readFileSync(path.join(root,'DigestAuth.h'),'utf8');
+ const heads=['static inline bool isDigestScheme(','static inline Piece* fieldFor(','static inline bool parseHeader(',
+              'static inline void response(','DIGESTAUTH_NOINLINE static Result checkResponse(','static inline size_t challenge(',
+              'static inline bool appendP(','static inline bool append('];
+ for(const h of heads){
+  const code=body(dh,h).replace(/\/\/.*$/gm,'').replace(/DIGESTAUTH_P\("(?:[^"\\]|\\.)*"\)/g,'');
+  assert.ok(!/"/.test(code),'a plain string literal (RAM) in '+h+': '+(code.match(/.*".*/)||[''])[0].trim());
+ }
+ assert.ok(!/static const Slot|struct Slot/.test(dh),'the field table is code, not a RAM table');
+ assert.ok(!/static const Piece /.test(dh),'no static Piece (its text would sit in RAM)');
+ const cw=fs.readFileSync(path.join(root,'WebPortal.cpp'),'utf8');
+ const dl=body(cw,'static int __attribute__((noinline)) digestLogin() {');
+ assert.ok(!/"[A-Za-z]/.test(dl.replace(/F\("Authorization"\)/,'').replace(/\/\/.*$/gm,'')),'digestLogin holds no plain text literal');
 }
 // 3. The firmware upload callback runs before the final handler: same rule.
 {

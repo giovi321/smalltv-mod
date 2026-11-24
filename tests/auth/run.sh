@@ -15,6 +15,8 @@ c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g \
 # The stateless Digest login (src/DigestAuth.h): pure, so it builds on its own.
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc tests/auth/test_digest.cpp -lm -o /tmp/smalltv-auth-digest-tests
 /tmp/smalltv-auth-digest-tests
+# Text in flash cannot be read as plain text (the misuse must not compile).
+sh tests/auth/test_pgm_misuse.sh
 node tests/auth/test_webui.js
 node tests/auth/test_wiring.js
 echo "auth tests: all passed"

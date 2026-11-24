@@ -472,6 +472,71 @@ static void testChallenge() {
   CHECK(run(h, 42 + 1000) == Ok, "round trip");
 }
 
+// Text in flash (the ESP8266's RAM is small: the parser's names and the 401's
+// text are PROGMEM there). On the host the shim hides the real address in the
+// PStr, so only the read functions can get at the text. A plain read of the
+// stored value is then a wrong address: the text is not there (or the run
+// dies). tests/auth/test_pgm_misuse.sh holds the other half: the plain uses
+// that must not even compile.
+static void testFlashText() {
+  PStr abc = DIGESTAUTH_P("abc");
+  CHECK(pLen(abc) == 3, "length of the flash text: %zu", pLen(abc));
+  CHECK(pLen(DIGESTAUTH_P("")) == 0, "empty flash text");
+  const char* real = hostdetail::decode(abc);
+  CHECK(strcmp(real, "abc") == 0, "the shim decodes to the text");
+  CHECK(abc.bits != (uintptr_t)real, "the stored value is not the text's address (a plain read would miss)");
+  CHECK(DIGESTAUTH_P("abc").bits != DIGESTAUTH_P("abd").bits, "different texts, different values");
+
+  CHECK(equalsNoCaseP("abc", 3, abc), "same");
+  CHECK(equalsNoCaseP("AbC", 3, abc), "case does not matter");
+  CHECK(equalsNoCaseP("ABC", 3, abc), "upper case");
+  CHECK(!equalsNoCaseP("abd", 3, abc), "last character differs");
+  CHECK(!equalsNoCaseP("bbc", 3, abc), "first character differs");
+  CHECK(!equalsNoCaseP("ab", 2, abc), "a prefix is not equal");
+  CHECK(!equalsNoCaseP("abcd", 4, abc), "a longer text is not equal");
+  CHECK(!equalsNoCaseP("abcd", 3, DIGESTAUTH_P("abcd")), "the length given counts, not the text's end");
+  CHECK(!equalsNoCaseP("a\0c", 3, abc), "a NUL inside the text");
+  CHECK(!equalsNoCaseP("\xc1" "bc", 3, abc), "a byte over 0x7f is not a letter");
+  CHECK(!equalsNoCaseP("@bc", 3, abc), "'@' is not 'a' with a case bit");
+  CHECK(!equalsNoCaseP("`bc", 3, DIGESTAUTH_P("@bc")), "'`' is not '@'");
+  CHECK(equalsNoCaseP("", 0, DIGESTAUTH_P("")), "both empty");
+  CHECK(!equalsNoCaseP("", 0, abc), "empty against text");
+
+  char buf[8];
+  memset(buf, 'x', sizeof buf);
+  copyP(buf, sizeof buf, abc);
+  CHECK(strcmp(buf, "abc") == 0 && buf[4] == 'x', "copy with room: %s", buf);
+  memset(buf, 'x', sizeof buf);
+  copyP(buf, 3, abc);
+  CHECK(strcmp(buf, "ab") == 0 && buf[3] == 'x', "copy cut to the room, with its NUL: %s", buf);
+  memset(buf, 'x', sizeof buf);
+  copyP(buf, 1, abc);
+  CHECK(buf[0] == 0 && buf[1] == 'x', "room for only the NUL");
+  copyP(buf, 0, abc);
+  CHECK(buf[0] == 0 && buf[1] == 'x', "no room: nothing written");
+  memset(buf, 'x', sizeof buf);
+  copyP(buf, sizeof buf, DIGESTAUTH_P("OPTIONS"));
+  CHECK(strcmp(buf, "OPTIONS") == 0, "the longest method name fits 8 bytes: %s", buf);
+
+  // The parts of the 401 text and the parser's names come from flash: each name
+  // is accepted in any case, and a name one letter off is not one of them.
+  const char* const names[] = {"username", "realm", "nonce", "uri", "response", "cnonce", "nc", "qop"};
+  std::string nonce = nonceAt(keyA, 1000);
+  Pairs good = fields(nonce, "GET", "/api/status", kPass);
+  for (const char* name : names) {
+    std::string wrong = name;
+    wrong[wrong.size() - 1] = (char)(wrong[wrong.size() - 1] ^ 1);
+    Pairs p = good;
+    for (auto& kv : p) if (kv.first == name) kv.first = wrong;
+    CHECK(runPairs(p, 1000) == Bad, "field name %s with its last letter changed is not that field", name);
+    Pairs q = good;
+    for (auto& kv : q) if (kv.first == name) kv.first = std::string(name) + "x";
+    CHECK(runPairs(q, 1000) == Bad, "field name %sx is not that field", name);
+  }
+  CHECK(isDigestScheme("DIGEST a=b", 10) && isDigestScheme("dIgEsT\ta=b", 10), "the scheme in any case, tab or space after it");
+  CHECK(!isDigestScheme("Digesx a=b", 10) && !isDigestScheme("Digest", 6), "the scheme must be whole and followed by a blank");
+}
+
 static void testCompare() {
   CHECK(ctEqual("abcdef", "abcdef", 6), "equal");
   CHECK(!ctEqual("abcdef", "abcdeg", 6), "last differs");
@@ -494,6 +559,7 @@ int main() {
   testMalformed();
   testChallenge();
   testCompare();
+  testFlashText();
   printf("digest tests: %d checks, %d failed\n", g_checks, g_failed);
   if (g_failed) return 1;
   printf("digest tests: all passed\n");
