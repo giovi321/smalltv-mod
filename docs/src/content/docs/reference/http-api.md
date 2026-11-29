@@ -7,7 +7,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 
 ## Access rules
 
-- With a web UI password set, every route needs HTTP digest auth (`curl --digest -u <user>:<password>`). The exceptions are `POST /api/usage`, which the usage daemon calls without credentials and which only writes the numbers on the screen, and the captive-portal probes. Only one client at a time stays logged in; see [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-settings-page-asks-for-the-password-again)
+- With a web UI password set, every route needs HTTP digest auth (`curl --digest -u <user>:<password>`). The exceptions are the captive-portal probes and `POST /api/usage`, which the usage daemon calls without credentials and which only writes the numbers on the screen. Only one client at a time stays logged in, see [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-settings-page-asks-for-the-password-again)
 - The device answers `403 Forbidden` to a request whose `Host` header is not its IP address or hostname, and to a browser request from another site's page. Scripts and curl send no `Origin` header and are not affected. See [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-web-ui-answers-forbidden)
 - The Home Assistant, notification and theme routes exist only in builds with that feature, and answer `404` elsewhere. In a build without the usage meter, `/api/usage` and `/api/activity` answer `400`
 
@@ -16,7 +16,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | Method and route | What it does |
 |---|---|
 | `GET /` | The settings page |
-| `GET /api/config` | The settings as JSON, without passwords or the WireGuard private key, plus `features` (which of `ticker`, `usage`, `radar`, `ha`, `theme`, `wireguard` and `button` the build has) and `chip` (`esp8266`, `esp32c2` or `esp32`). `503` with `not enough memory` when the device cannot build the whole reply; try again |
+| `GET /api/config` | The settings as JSON, without passwords or the WireGuard private key, plus `features` (which of `ticker`, `usage`, `radar`, `rain`, `ha`, `theme`, `wireguard` and `button` the build has) and `chip` (`esp8266`, `esp32c2` or `esp32`). `503` with `not enough memory` when the device cannot build the whole reply; try again |
 | `POST /api/config` | Applies the settings in the JSON body and saves them. Answers `{"ok":true,"reboot":<bool>}`; `reboot` is true when the WiFi list or the hostname changed, and the device then restarts. An `ha` member says that Home Assistant needs a restart. `400` for a body that is not JSON, `503` with `not enough memory` when the device has no heap for the save, which keeps the old settings |
 | `GET /api/status` | Live device state, see [below](#the-status-reply) |
 | `GET /api/scan` | A WiFi scan: a list of up to 25 `{"ssid","rssi","enc"}` |
@@ -37,7 +37,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 
 ## The status reply
 
-`GET /api/status` is written in 128-byte pieces as the values are read, so it goes out chunked; an HTTP/1.0 client gets plain JSON that ends when the connection closes. A client that stops reading has its connection dropped (v3.10.0 or later). Members marked "when set" are left out otherwise.
+`GET /api/status` is written in 128-byte pieces as the values are read, so it goes out chunked. An HTTP/1.0 client gets plain JSON that ends when the connection closes. A client that stops reading has its connection dropped (v3.10.0 or later). Members marked "when set" are left out otherwise.
 
 | Member | Meaning |
 |---|---|
@@ -53,8 +53,9 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `sun`, `bl` | Today's sunrise and sunset when the sun schedule runs, and the backlight level 0 to 255. See [Sunrise and sunset brightness](/smalltv-mod/features/sun/#seeing-what-it-does) |
 | `ha` | When set: why Home Assistant is not running as set, `memory`, `safe` or `reboot`. See [Home Assistant screens](/smalltv-mod/features/ha/#switching-it-on-and-off-needs-a-restart) |
 | `wg` | The tunnel: `compiledIn`, `enabled`, `up`, `held`, `badConfig`, and in a build with the client `stage`, `attempts`, `endpointIp` and `lastHandshake` (Unix time) |
-| `lastCrash` | When a record exists (ESP8266, v3.5.0 or later): `reason`, `fw`, the registers `exccause`, `epc` and `addr` when the chip recorded them, and `uptime` in seconds |
+| `lastCrash` | When a record exists (ESP8266, v3.5.0 or later): `reason`, `fw`, the registers `exccause`, `epc` and `addr` when the chip recorded them, and `uptime` in seconds. From v3.13.0 also `heap`, `maxBlock`, `failSize`, `failAddr`, `lowHeap`, `lowBlk`, `trace` and `more`, each left out when not measured. See [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-screen-shows-crash) |
 | `fetchRefused`, `fetchLast` | Builds with theme clocks, once a theme data fetch has ended: fetches refused for memory since boot, and how the last one ended (`ok`, `refused` or `failed`) |
 | `tlsGate` | Once an HTTPS fetch has checked the heap (ticker, Claude usage, GitHub update): `free` and `block`, the free heap and largest block that check saw, and `skipped`, the fetches it skipped for memory since boot. A fetch starts only when the free heap covers its receive buffer, 15,700 bytes for the handshake and 5,120 bytes left for the WiFi SDK, and the largest block holds 6,400 bytes (16,000 for cash.ch) |
 | `tickers` | One entry per ticker: `symbol`, `valid`, `error`, `retryIn` (seconds to the next attempt) after a failure, `reason` (`not enough memory for HTTPS`) when the failure is a skip for memory, and `price`, `changePct` and `basis` (`range` or `day`) once there is data |
 | `radar` | The radar's last poll: `count`, `error`, `stage`, `seenAc`, and when known `http`, `tlsRx`, `triedAgo`, `okAgo` and `url`, plus `parseError` when JSON parsing fails. See [Plane radar](/smalltv-mod/features/radar/#when-the-scope-stays-empty-on-an-esp8266) |
+| `rain` | Builds with the rain radar: `frames`, `error`, `stale` and `stage`, and when known `http`, `cropK`, `generated`, `triedAgo`, `okAgo`, `url`, the timings `drawMs`, `blitMs`, `citiesMs`, `decodeMs` with `smallMem`, the memory lows `minHeap`, `minBlk`, `minWhere`, `fsFree`, and a `wind` object once the wind arrow has fetched. See [Rain radar](/smalltv-mod/features/rain/#status) |

@@ -3,11 +3,10 @@ title: Theme clocks
 description: Create, install, and run declarative animated clock faces.
 ---
 
-Theme Engine V1 is available on every display target except the lean ESP8266
-image (`smalltv_lean`), which drops it to keep the heap headroom it exists to
-protect. A theme is data and assets; it never contains executable code. Once
-the firmware supports themes, creating another clock face requires only theme
-files.
+The theme engine is available on every display target except the lean ESP8266
+image (`smalltv_lean`), which leaves it out to keep the heap headroom that image exists to protect. A theme holds data
+and assets only, never executable code, so a new clock face needs only theme
+files and no firmware change.
 
 ## Install and select
 
@@ -40,10 +39,9 @@ source is in its own [repository](https://github.com/giovi321/smalltv-studio).
 - **Send to TV** installs the theme on the device over its API and can activate it
 
 Packages exported by the editor pass the firmware's validator unchanged. This
-firmware repository keeps the format, validator, packer, and offline preview
-tools so themes remain reproducible in CI without the editor application. The
-rest of this page documents the format for hand-written themes and the
-command-line tools.
+repository keeps the format, validator, packer and offline preview tools, so CI
+can build and check themes without the editor. The rest of this page documents
+the format for hand-written themes and the command-line tools.
 
 [SmallTV Pomodoro](https://github.com/davicorrea0/smalltv-pomodoro), a separate
 alternative firmware for the SmallTV-ultra, has its own installable clock faces.
@@ -137,20 +135,20 @@ python3 tools/smalltv_theme.py preview /tmp/pixel-room.stheme /tmp/pixel-room.ht
 ```
 
 `validate` accepts a source directory or an installed-format `.stheme`. Both paths
-use the **firmware's actual C++ validation**, including every compiled frame. Source
-validation also checks asset decoding and safe relative paths. Errors identify the
+use the firmware's own C++ validation, including every compiled frame. Source
+validation also checks asset decoding and safe relative paths. Errors name the
 field or asset, for example `layers[0].color: expected a color in #RRGGBB form`.
-`build` validates before writing its output. The original
-`python3 tools/theme_pack.py SOURCE OUTPUT.stheme` command remains supported and
-now performs the same complete validation.
+`build` validates before writing its output. The older
+`python3 tools/theme_pack.py SOURCE OUTPUT.stheme` command still works and runs
+the same validation.
 
 Open the generated HTML in a browser. It contains the images and controls needed
 for offline playback, pause, seeking and replay. A ready-made example lives at
-`examples/themes/pixel-room-preview.html`; simply open it, without installing tools.
+`examples/themes/pixel-room-preview.html`; open it directly, no tools needed.
 Preview generation accepts source directories too. It uses the same C++ compositor,
 RGB565 blending and bitmap font as the device, and advances time across day/month/year
 boundaries. `--time` is the desired local wall time without a UTC offset, defaulting
-to the computer's current wall time. Duration is 1–60 seconds, sampled at 1–15 FPS.
+to the computer's current wall time. Duration is 1 to 60 seconds, sampled at 1 to 15 FPS.
 The recorded clip stops at its end; Replay restarts it. A lower preview sampling
 rate can skip intermediate animation frames. Panel correction, hardware latency
 and notifications are not simulated. The preview's playback controls are desktop
@@ -179,7 +177,7 @@ This utility converts image pixels on your computer. The device reads RGB565
 assets directly; it does not decode PNG/GIF/TTF. The package stores the same
 manifest values, including logical source paths. A future compiler can replace
 the asset provider without changing those paths. GIF extraction and advanced
-compiler features are not implemented in V1. Images are stored compressed
+compiler features are not implemented. Images are stored compressed
 (STI2, see [Device package format](#device-package-format)) only in a theme
 with `"spec": 2`, and only such a theme can carry its own
 [fonts](#fonts-in-the-package), which the packer compiles from TrueType files.
@@ -241,7 +239,7 @@ fetch, and keeps its old values: on the ESP8266, 2 KiB holds the usual
 weather replies, but not a source with eight fields and long paths, or a field
 that names a long string or a list. The reply's root must be a JSON object or
 a list: anything else (`"x"`, `42`, an error page) is refused and the source
-keeps its old values, where it used to succeed with every field showing `--`.
+keeps its old values. Firmware before v3.8.0 accepted such a reply, with every field showing `--`.
 `/api/status` reports `fetchRefused` (fetches refused for memory since boot,
 on every board) and `fetchLast` (`ok`, `refused` or `failed`) once a fetch has
 ended.
@@ -271,7 +269,7 @@ including the area needed to erase its previous contents.
 ```
 
 The `path` is a dotted path through JSON objects. Values are rendered as short
-strings; missing values show `--`. An optional `"decimals"` (0–3) rounds a
+strings; missing values show `--`. An optional `"decimals"` (0 to 3) rounds a
 field's number where text shows it, half away from zero: with `"decimals": 0`,
 `13.5` shows as `14` and `-0.4` as `0`; with `1`, `7` shows as `7.0`. The
 rounding works on the digits as fetched, so `1.15` with `1` shows as `1.2`.
@@ -302,8 +300,8 @@ shows `--` for such a field.
 
 URLs must use `http://` or `https://`. Because
 this path cannot validate server certificates, an HTTPS source must explicitly
-set `"insecureTls": true`; omitting it rejects the package instead of silently
-accepting unauthenticated TLS. Data fetching is owned by theme mode and does not
+set `"insecureTls": true`. Without it the package is rejected, so a theme
+cannot use unverified TLS without saying so. Data fetching is owned by theme mode and does not
 affect notifications or other display modes.
 
 Installing a theme installs its data sources too: the device will periodically
@@ -336,8 +334,8 @@ Anchors position the complete text cell rectangle:
 | Center | `center-left` | `center` | `center-right` |
 | Bottom | `bottom-left` | `bottom-center` | `bottom-right` |
 
-V1 uses the built-in ASCII bitmap font. `size` is the exact cell height in pixels,
-8–96; cell width is `ceil(size × 6 / 8)`. No wrapping or multiline text. Sizes
+A text layer without `font` uses the built-in ASCII bitmap font. `size` is the exact cell height in pixels,
+8 to 96; cell width is `ceil(size × 6 / 8)`. No wrapping or multiline text. Sizes
 8, 16, 24, etc. give uniform pixel scaling. Text is transparent over lower layers.
 Month and weekday names are English in a `"spec": 1` theme; the device's configured
 timezone applies. In a `"spec": 2` theme they follow the device language
@@ -419,7 +417,7 @@ and defaults to `en`. In a `"spec": 2` theme:
 `en` is required and is shown for any language the object does not list, so a
 theme never shows an empty layer. The other keys are the codes above, in lower
 case; any other key is an error. Every string follows the rules of a plain `value`
-(1–128 printable ASCII bytes, only declared variables), is checked when the package
+(1 to 128 printable ASCII bytes, only declared variables), is checked when the package
 is installed, and may use any variable. The object has at most six entries, one
 per language, and the non-English texts of a whole theme share 1,024 bytes of RAM: each counts
 28 bytes and, past 15 characters, its text too, so that is about 36 short ones or
@@ -478,7 +476,7 @@ It does not apply hinting or kerning. To check a font on its own:
 python3 tools/theme_font.py fonts/BebasNeue-Regular.ttf /tmp/clock.stf --size 80 --glyphs 0123456789:
 ```
 
-The optional `grain` is purely cosmetic, and it happens in the packer: the
+The optional `grain` is cosmetic and happens in the packer: the
 package holds an ordinary `.stf`, so the device does nothing different. The
 packer picks `density` percent of the pixels of every glyph by a fixed integer
 hash of `seed`, the glyph, the column and the row, and lowers each picked
@@ -487,7 +485,7 @@ all of it. That gives the worn look of chalk on a board. It only ever lowers
 coverage inside the glyph's ink box, so no glyph moves or changes its advance
 or the line height. The whole step uses integers only, so the same settings
 give the same bytes on every computer and Python version. Without `grain` the
-font is exactly the one it was before the key existed. A bad value is refused
+font is byte for byte the one the packer built before the key existed. A bad value is refused
 with the field named, for example `fonts/clock.json: grain.density: expected an
 integer from 1 to 100`.
 
@@ -554,10 +552,10 @@ the start and pauses again; the gap is where a second, repeated copy would
 begin. In `bounce` mode, the text moves to its far edge, pauses, reverses, moves
 back to the start, and pauses again, alternating direction on every cycle.
 Timing uses elapsed milliseconds and a subpixel accumulator, the same technique
-frame animation already uses; a late update jumps directly to the due integer
-pixel offset rather than replaying intermediate frames, and 32-bit millisecond
-wraparound is handled correctly. A display write is scheduled only when the
-visible integer pixel offset actually changes.
+frame animation uses. A late update jumps straight to the due integer pixel
+offset without replaying intermediate frames, and 32-bit millisecond wraparound
+is handled. A display write is scheduled only when the visible integer pixel
+offset changes.
 
 Changing the expanded text, or a binding that affects `size`, `scroll.width`, or
 `scroll.speed`, resets scroll position, phase, and direction to their initial
@@ -590,11 +588,11 @@ PNG alpha is preserved and composited against the layers below it.
 
 Rectangles use a top-left origin; circles use a center and radius. Rectangle and
 circle strokes are inside their outer bounds. Lines use two endpoints, with a
-centered stroke and round ends. `strokeWidth` defaults to 1 and supports 1–32.
+centered stroke and round ends. `strokeWidth` defaults to 1 and supports 1 to 32.
 Rectangles and circles need `fill`, `stroke`, or both; lines need `stroke`.
 
 A rectangle's `cornerRadius` is optional, defaults to 0 (square corners), and
-has a static manifest range of 0–120 px. After any bindings resolve, the
+has a static manifest range of 0 to 120 px. After any bindings resolve, the
 effective radius is clamped to `floor(min(width, height) / 2)`, so a rectangle
 that shrinks (through a bound `width` or `height`) never draws rounding outside
 its own bounds. Fill occupies the rounded outer shape; stroke occupies the ring
@@ -608,7 +606,7 @@ Three more shapes exist only in a theme with `"spec": 2`, on firmware v3.4.0
 or later. A spec 1 theme that
 uses one is refused with `arc, hand and ticks need "spec": 2`, and a spec 1
 theme installs exactly as before. All three are drawn in `stroke` alone, with no
-`fill`, and take an optional `strokeWidth` of 1–32 (default 1).
+`fill`, and take an optional `strokeWidth` of 1 to 32 (default 1).
 
 ```json
 {"id":"progress","type":"shape","shape":"arc","x":120,"y":120,"radius":100,"start":0,"sweep":270,"stroke":"#47c2ff","strokeWidth":10}
@@ -622,22 +620,22 @@ theme installs exactly as before. All three are drawn in `stroke` alone, with no
 {"id":"dial","type":"shape","shape":"ticks","x":120,"y":120,"radius":112,"count":12,"length":10,"stroke":"#8a8a8a","strokeWidth":3}
 ```
 
-Angles are whole degrees, **0 at 12 o'clock and growing clockwise**, so 90 is
+Angles are whole degrees, 0 at 12 o'clock and growing clockwise, so 90 is
 3 o'clock and a negative angle goes the other way (−90 is 9 o'clock).
 
-* **`arc`** draws a ring segment about the center `x`, `y`: the outer edge is
+* `arc` draws a ring segment about the center `x`, `y`: the outer edge is
   `radius` and the band is `strokeWidth` wide inside it, like a circle's stroke.
   It starts at `start` (−360 to 360) and runs `sweep` degrees (−360 to 360)
   clockwise, or counter-clockwise when `sweep` is negative. A `sweep` of 360 or
   more is a full ring and a `sweep` of 0 draws nothing, so a progress ring at 0 %
-  is simply empty. A `strokeWidth` of at least `radius` fills the wedge. The
-  ends are flat and radial. `radius` is 1–240.
-* **`hand`** draws a line through the pivot `x`, `y`, from `tail` (0–240,
-  default 0) behind it to `length` (1–240) in front, in direction `angle` (−360
-  to 360), with a centered stroke and round ends like `line`.
-* **`ticks`** draws `count` (1–60) evenly spaced radial marks around the center
-  `x`, `y`, the first at 12 o'clock. Each runs `length` (1–240, stopped at the
-  center) inward from `radius` (1–240), with round ends.
+  is empty. A `strokeWidth` of at least `radius` fills the wedge. The
+  ends are flat and radial. `radius` is 1 to 240
+* `hand` draws a line through the pivot `x`, `y`, from `tail` (0 to 240,
+  default 0) behind it to `length` (1 to 240) in front, in direction `angle` (−360
+  to 360), with a centered stroke and round ends like `line`
+* `ticks` draws `count` (1 to 60) evenly spaced radial marks around the center
+  `x`, `y`, the first at 12 o'clock. Each runs `length` (1 to 240, stopped at the
+  center) inward from `radius` (1 to 240), with round ends
 
 `sweep` on an arc, `angle` on a hand and `radius` on an arc or ticks can be bound
 (see [Dynamic bindings](#dynamic-bindings)), with an `output` of −360 to 360 for
@@ -657,7 +655,7 @@ single hand repaints two small boxes, not the dial behind it.
 {"id":"cat","type":"animation","x":160,"y":170,"width":64,"height":64,"source":"animations/cat","frames":12,"fps":8,"loop":true}
 ```
 
-An optional `"pause"` (0–60,000 ms, looping animations only) hides the layer
+An optional `"pause"` (0 to 60,000 ms, looping animations only) hides the layer
 for that long after its last frame, then starts again at frame 0. It is rounded
 up to whole frames. Other layers keep moving. A shower can rain for a few
 seconds and then stop, without empty frames that would each cost an entry in the
@@ -665,8 +663,7 @@ package. `pause` is not allowed on an animation whose frame is
 [picked by a value](#frame-by-value), with or without `group`: such a layer has
 no "after the last frame". `"pause": 0` is allowed there and means no pause.
 This `pause` is not the `pause` inside a text layer's [`scroll`](#scrolling-text)
-object: that one is a hold time of 0–10,000 ms, and belongs to scrolling text
-only.
+object, which is a hold time of 0 to 10,000 ms for scrolling text only.
 
 `pause` needs firmware v3.11.0 or later; v3.10.0 and earlier refuse the package
 with `layers[0].pause: unknown field`.
@@ -823,7 +820,7 @@ and frame 1 by day.
 Often you want the picture to change with a value and still move. A cat that
 breathes has several frames, and it has one set of frames for the day and
 another for the night. Add `group` to the binding. It is the number of frames
-in one group. The value then picks a **group**, and the group plays on its own,
+in one group. The value then picks a group, and the group plays on its own,
 at the layer's `fps` and `loop`, as an ordinary animation does:
 
 ```json
@@ -841,23 +838,23 @@ round again. With `w.day` at 1 it plays 3, 4, 5 and round again.
 | `group` | integer | no | 1 through `frames`; `frames` must be a multiple of it |
 
 - The groups are numbered from 0, in order: group `g` is the frames
-  `g * group` through `g * group + group - 1`.
-- `output` (or each stop's `frame`) is now a **group number**, 0 through
-  `frames / group` - 1 (in the example, 0 to 1). The mistakes come back as messages
+  `g * group` through `g * group + group - 1`
+- `output` (or each stop's `frame`) is now a group number, 0 through
+  `frames / group` - 1 (in the example, 0 to 1). Mistakes come back as messages
   naming the field, for example `layers[0].bind.frame.group: frames must be a
-  multiple of group`.
-- When the picked group changes, the new group starts from its **first frame**,
-  with a fresh frame clock. It does not carry on from where the old one was. A
+  multiple of group`
+- When the picked group changes, the new group starts from its first frame,
+  with a fresh frame clock, instead of carrying on from where the old one was. A
   switch like day to night is a change of scene, and the two groups need not
   have the same pictures at the same places. A new value that picks the same
-  group changes nothing: the animation plays on.
-- With no usable value the layer plays group 0.
+  group changes nothing: the animation plays on
+- With no usable value the layer plays group 0
 - `loop: false` plays the group once and stops on its last frame. A change of
-  group plays the next one from the start.
+  group plays the next one from the start
 - The layer repaints, in its own rectangle, on its frame clock like any
-  animation, and when the group changes.
+  animation, and when the group changes
 - `group` needs `"spec": 2` like the rest of the binding. Without `group` the
-  binding works exactly as described above, and the layer does not play.
+  binding works as described above, and the layer does not play
 
 ### Property matrix
 
@@ -929,7 +926,7 @@ value.
 `time.*` follows the same clock as `{HH}` and the other date and time text
 variables, in the configured timezone. Until the clock has been set (no NTP
 yet) there is no value, so the layer keeps its static value. A layer bound to a
-`time.*` source repaints only when the bound property actually changes: a
+`time.*` source repaints only when the bound property changes: a
 `time.second` bar repaints its own rectangle once a second, a `time.minute`
 bar once a minute, and neither makes the rest of the canvas redraw.
 
@@ -997,7 +994,7 @@ exactly as before. The layer is drawn only while every rule in the list holds:
 | `in` | array | yes | 1–4 ranges `[low, high]`, ends included; `null` is an open end (not both); other ends must be numbers from −3.4e38 to 3.4e38 |
 | `missing` | boolean | no, default false | Whether the rule holds while the value is missing or not a number (for a `time.*` source: while the clock is not set) |
 
-A layer takes 1–4 rules, and a theme at most 36 rules in all (the most that load inside the memory budget; a rule costs
+A layer takes 1 to 4 rules, and a theme at most 36 rules in all (the most that load inside the memory budget; a rule costs
 40 bytes of RAM; a firmware build can raise the limit with
 `-DTHEME_MAX_SHOW_RULES=<n>`). A rule holds
 when the fetched number lies in any of its ranges. The `device.*` sources are
@@ -1013,7 +1010,7 @@ picks the layers a theme shows until its data arrives.
 A rule on a `time.*` source follows the clock: the layer is checked again as the
 time moves, and repainted only in the moment it appears or disappears. With
 `every`, the rule repeats. Two layers that take turns every 5 seconds, the
-first for seconds 0–4 of every 10 and the second for seconds 5–9:
+first for seconds 0 to 4 of every 10 and the second for seconds 5 to 9:
 
 ```json
 {"id": "hilo",  "type": "text", "x": 160, "y": 100, "value": "{w.hi}/{w.lo}", "size": 16, "color": "#ffffff",
@@ -1022,7 +1019,7 @@ first for seconds 0–4 of every 10 and the second for seconds 5–9:
  "show": [{"source": "time.second", "every": 10, "in": [[5, 9]]}]}
 ```
 
-The values are those of the table of time sources above. Note that
+The values are those of the table of time sources above.
 `time.hour12` runs from 0 to 11 (midnight and noon are 0), unlike the `{hh}`
 token, which shows 01 to 12. With `every: N` the values are 0 to N-1. A range
 that lies wholly outside the values (`[[12, 12]]` on `time.hour12`, `[[7, 7]]`
@@ -1041,22 +1038,22 @@ well defined. Without a clock (before it is set) the rule holds only with
 theme declaring one data source (`status`, with `label`, `level`, and `state`
 fields) and every capability above:
 
-* `headline`: a `loop`-scrolling `{status.label}` text viewport;
+* `headline`: a `loop`-scrolling `{status.label}` text viewport
 * `headline-bounce`: a second, `bounce`-scrolling label, so both scroll modes
-  are copyable side by side;
+  can be copied side by side
 * `level-track` and `level-bar`: a rounded track and a bar whose `width` maps
-  fetched level 0–100 to 0–200 px, with `fill` selected from green/amber/red
-  color stops at the same thresholds;
-* `level-caption`: status text whose `color` is bound from the same numeric
-  `status.level` field, through color stops rather than a numeric mapping.
+  a fetched level of 0 to 100 onto 0 to 200 px, with `fill` picked from
+  green/amber/red color stops at the same thresholds
+* `level-caption`: status text whose `color` is bound to the same numeric
+  `status.level` field through color stops instead of a numeric mapping
 
-Every layer also has valid static fallback geometry and colors, so the theme
-produces a correct first frame even before any fetch completes. Rebuild and
+Every layer also has valid static fallback geometry and colors, so the theme draws a
+correct first frame before any fetch completes. Rebuild and
 preview it with the `--data` workflow documented above.
 
 ## Limits and storage
 
-| Item | V1 limit |
+| Item | Limit |
 | --- | --- |
 | Manifest | 16 KiB, nesting depth 8 |
 | Layers | 32 on release images (a build can set another limit, 1 to 255, with `-DTHEME_MAX_LAYERS=<n>`, see below) |
@@ -1084,8 +1081,8 @@ preview it with the `--data` workflow documented above.
 Release images allow 32 layers. A package with more layers does not load on
 them: the install is refused with `layers: expected an array of at most 32
 layers`. A firmware you build yourself can set another limit with
-`-DTHEME_MAX_LAYERS=<n>`, usually a higher one (1 to 255; the default is 32, and
-without the flag the image is the same as before). Write `<n>` as a plain decimal
+`-DTHEME_MAX_LAYERS=<n>`, usually a higher one (1 to 255, default 32; without
+the flag the image is unchanged). Write `<n>` as a plain decimal
 number (see [Build options for forks](/smalltv-mod/reference/building/#build-options-for-forks)).
 
 Each layer costs RAM (its record in the theme and its state in the engine) and 2
@@ -1137,19 +1134,18 @@ row buffers, not a 115,200-byte framebuffer. Static scenes produce no display
 writes after the first draw. Clock text is compared when wall time changes;
 animations invalidate only when their visible frame changes. Scrolling text
 schedules a write only when its visible integer pixel offset changes, and
-bindings are recomputed, and repainted, only when their fetched values actually
-change. Dirty areas are recomposited through all intersecting layers, restoring
+bindings are recomputed and repainted only when their fetched values change. Dirty areas are recomposited through all intersecting layers, restoring
 old glyphs, transparent sprite pixels, and foreground layers correctly, and a
 scrolling layer's glyphs stay clipped to its own viewport even under a wider
 dirty region from another layer.
 
-10–15 FPS and clock updates under 100 ms remain hardware performance targets.
+10 to 15 FPS and clock updates under 100 ms are hardware performance targets.
 The automated tests exercise composition and scheduling; they do not measure
 LittleFS/SPI latency on an actual SmallTV Pro.
 
 ## Device package format
 
-`.stheme` V1 is a small uncompressed binary container, **not a ZIP file**. All
+`.stheme` V1 is a small uncompressed binary container. It is not a ZIP file. All
 integers are unsigned little endian. No extracted paths become filesystem paths.
 
 | Container field | Encoding |
@@ -1200,7 +1196,7 @@ with an STI2 image is rejected, with the image named.
 
 Offsets never go backwards; rows with equal offsets share their data. A row
 ends at the next larger offset, or at the end of the image. A run starts with
-one byte: its kind in the top two bits, its length minus one (1–64 pixels) in
+one byte: its kind in the top two bits, its length minus one (1 to 64 pixels) in
 the low six:
 
 | Kind | Run |

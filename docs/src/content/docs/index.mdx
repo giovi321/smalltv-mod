@@ -1,9 +1,9 @@
 ---
 title: smalltv-mod
-description: Open-source firmware for the GeekMagic SmallTV (ESP8266 and ESP32-C2), the SmallTV Pro, and the NMMiner NM-TV-154. Stock ticker, Claude usage meter, and plane radar in one image.
+description: Open-source firmware for the GeekMagic SmallTV (ESP8266 and ESP32-C2), the SmallTV Pro, and the NMMiner NM-TV-154. Stock ticker, Claude usage meter, plane radar and rain radar.
 template: splash
 hero:
-  tagline: One firmware, three modes, four boards. Turn a cheap SmallTV cube into a ticker, a Claude usage meter, or a plane radar.
+  tagline: Firmware that turns a cheap SmallTV cube into a stock ticker, a Claude usage meter, a plane radar or a rain radar, on four boards.
   image:
     file: ../../assets/logo.svg
   actions:
@@ -18,29 +18,34 @@ hero:
 
 import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-The GeekMagic SmallTV is a small cube with a 1.54" colour screen, an ESP inside, and a USB-C port. This firmware replaces the stock apps with three modes you switch between in a built-in web UI, and it updates over WiFi. The web UI header shows a chip badge for the board it's running on, and an optional scheduled night mode dims or turns off the backlight on an NTP clock and timezone you pick, without taking the device offline.
+The GeekMagic SmallTV is a small cube with a 1.54" colour screen, an ESP chip and a USB-C port. This firmware replaces the stock apps with four main modes you switch between in a built-in web UI, and it updates over WiFi. The web UI header shows a chip badge for the board. An optional night mode dims or turns off the backlight on a schedule, using an NTP clock and the timezone you pick, and the device stays online.
 
-![The SmallTV running its three modes](/smalltv-mod/assets/screen.svg)
+![The SmallTV showing the stock ticker, the Claude usage meter and the plane radar](/smalltv-mod/assets/screen.svg)
 
-## The three modes
+## The four main modes
 
 <CardGrid>
   <Card title="Stock and crypto ticker" icon="seti:default">
     Price, change, percent change, and a sparkline for up to 8 rotating symbols. Data from Yahoo Finance or cash.ch with no backend, or your own webhook.
   </Card>
   <Card title="Claude usage meter" icon="seti:crystal">
-    An animated mascot plus your 5-hour and 7-day usage bars with reset countdowns, fed over WiFi by the clawdmeter-daemon on your PC. The daemon can auto-discover several SmallTVs on the LAN and push usage to all of them at once.
+    An animated mascot plus your 5-hour and 7-day usage bars with reset countdowns, sent over WiFi by the clawdmeter-daemon on your PC. The daemon can find several SmallTVs on the LAN and push usage to all of them at once.
   </Card>
   <Card title="Plane radar" icon="rocket">
-    A scope centred on your location with nearby aircraft, headings, speed vectors, and callsigns, from the free adsb.lol or adsb.fi feeds or a LAN webhook.
+    A scope centred on your location with nearby aircraft, headings, speed vectors, and callsigns, from the free adsb.lol or adsb.fi feeds or a LAN webhook. The ESP8266 needs a [relay](/smalltv-mod/features/radar-relay/) for them.
+  </Card>
+  <Card title="Rain radar" icon="information">
+    The last 2 hours of rain around your location as a radar scope, from RainViewer with no API key, refreshed every 15 minutes, with an optional wind arrow. In every image except the NM-TV-154's `-esp32-wg`. See [Rain radar](/smalltv-mod/features/rain/).
   </Card>
 </CardGrid>
 
-Plus one thing that is not a mode: on every ESP32 board the firmware carries a [WireGuard client](/smalltv-mod/features/wireguard/), so you can reach the device from outside your network without opening a port to the internet. The ESP32-C2 and the 8 MB SmallTV Pro have it in their only image; on the NM-TV-154, whose image is the tightest fit of the three, it comes in a second image you pick at install time.
+Every ESP32 board also has a [WireGuard client](/smalltv-mod/features/wireguard/), so you can reach the device from outside your network without opening a port to the internet. The ESP32-C2 and the 8 MB SmallTV Pro have it in their only image. The NM-TV-154, whose image is the tightest fit of the three, has it in a second image you pick at install time.
 
-## More than the three modes
+## More than the four main modes
 
-A [Home Assistant screen](/smalltv-mod/features/ha/) arrives over MQTT as a JSON draw list and the device shows it as a full 240×240 screen. A [notification](/smalltv-mod/features/notify/) takes the panel for a few seconds when a script pushes one over HTTP, then puts back whatever was showing. And a [theme clock](/smalltv-mod/features/themes/) replaces the screen with a clock face of your own: background art, animated sprites, clock and date text, and live values from JSON sources, installed as a `.stheme` package with no firmware rebuild.
+- A [Home Assistant screen](/smalltv-mod/features/ha/) arrives over MQTT as a JSON draw list, and the device shows it as a full 240×240 screen
+- A [notification](/smalltv-mod/features/notify/) takes the panel for a few seconds when a script pushes one over HTTP, then puts back what was showing
+- A [theme clock](/smalltv-mod/features/themes/) replaces the screen with your own clock face: background art, animated sprites, clock and date text, and live values from JSON sources, installed as a `.stheme` package with no firmware rebuild
 
 ![A Home Assistant screen pushed over MQTT, a notification overlay, and the Pixel Room theme clock](/smalltv-mod/assets/screen2.svg)
 
@@ -50,7 +55,7 @@ A [Home Assistant screen](/smalltv-mod/features/ha/) arrives over MQTT as a JSON
 
 ## Design a clock face in SmallTV Studio
 
-[SmallTV Studio](https://giovi321.github.io/smalltv-studio/) is the visual editor for theme clocks. It runs in the browser with nothing to install. Stack layers on a 240×240 canvas, preview the clock at any simulated time, bind fields to JSON data, then export a `.stheme` package or send it to the device over WiFi.
+[SmallTV Studio](https://giovi321.github.io/smalltv-studio/) is the visual editor for theme clocks. It runs in the browser, with nothing to install. Stack layers on a 240×240 canvas, preview the clock at any simulated time, bind fields to JSON data, then export a `.stheme` package or send it to the device over WiFi.
 
 [![SmallTV Studio editing the Pixel Room theme](/smalltv-mod/assets/studio.png)](https://giovi321.github.io/smalltv-studio/)
 
@@ -81,8 +86,8 @@ This firmware builds for four boards from one codebase. Confirm which one you ha
 
 ## Related projects
 
-[SmallTV Pomodoro](https://github.com/davicorrea0/smalltv-pomodoro) is a separate alternative firmware for the SmallTV-ultra (ESP8266), built around a Pomodoro timer with a pixel-art tomato, clock faces, weather, and a photo album. A device runs either it or smalltv-mod. The two projects are working on a shared theme format, so that a clock face designed in SmallTV Studio runs on both ([#31](https://github.com/giovi321/smalltv-mod/issues/31)).
+[SmallTV Pomodoro](https://github.com/davicorrea0/smalltv-pomodoro) is a separate alternative firmware for the SmallTV-ultra (ESP8266), built around a Pomodoro timer with a pixel-art tomato, clock faces, weather and a photo album. A device runs either it or smalltv-mod. Theme spec 2 was worked out with that project in [#31](https://github.com/giovi321/smalltv-mod/issues/31) (closed in November 2026), with the aim that a clock face designed in SmallTV Studio runs on both.
 
 ## Received one as a gift?
 
-The [user manual](/smalltv-mod/manual/quick-start/) skips the technical background and walks through plugging it in, joining WiFi, and everyday use in plain language, no prior knowledge assumed.
+The [user manual](/smalltv-mod/manual/quick-start/) covers plugging it in, joining WiFi and everyday use in plain language, with no technical background assumed.

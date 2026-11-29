@@ -3,7 +3,14 @@ title: Data sources
 description: "Where each ticker gets its prices: Yahoo Finance, cash.ch, GitHub, or your own webhook."
 ---
 
-The ticker can pull prices four ways. Yahoo Finance works out of the box with no server. cash.ch covers Swiss instruments Yahoo does not carry, also with no server. GitHub is a serverless proxy for cash.ch that you host yourself from a fork, so nothing runs on hardware of yours. A custom webhook lets you own the source. Every ticker picks its own source in the **Ticker** tab, so a rotation can mix all of them freely.
+The ticker has four price sources:
+
+- Yahoo Finance works out of the box with no server
+- cash.ch covers Swiss instruments Yahoo does not carry, also with no server
+- GitHub is a serverless proxy for cash.ch that you host yourself from a fork, so nothing runs on your own hardware
+- A custom webhook lets you run your own source
+
+Every ticker has its own source in the **Ticker** tab, so one rotation can mix all four.
 
 ## Yahoo Finance, the default
 
@@ -13,36 +20,40 @@ The device fetches Yahoo's public chart endpoint directly over HTTPS, one reques
 GET https://query1.finance.yahoo.com/v8/finance/chart/AAPL?range=1d&interval=5m
 ```
 
-It parses the price, the previous close (for the change and percent change), the currency, and the sparkline itself. Any Yahoo symbol works: US and global stocks and ETFs, Swiss and European stocks (the `.SW` and `.DE` suffixes), crypto (`BTC-USD`), and FX (`EURUSD=X`).
+It parses the price, the previous close (for the change and percent change), the currency and the sparkline. Any Yahoo symbol works: US and global stocks and ETFs, Swiss and European stocks (the `.SW` and `.DE` suffixes), crypto (`BTC-USD`) and FX (`EURUSD=X`).
 
-The chart timeframe (`1d`, `5d`, `1mo`, `3mo`, `6mo`, `ytd`, `1y`, `2y`, `5y`, `max`) picks the candle interval automatically.
+The chart timeframe (`1d`, `5d`, `1mo`, `3mo`, `6mo`, `ytd`, `1y`, `2y`, `5y`, `max`) sets the candle interval automatically.
 
-No API key, no account, no backend. The only requirement is outbound HTTPS, which the device handles with a bounded TLS buffer since Yahoo's records are small. Yahoo's endpoint is unofficial and rate-limited, so keep the refresh interval reasonable. The default 120 seconds is fine for 8 symbols.
+It needs no API key, account or backend, only outbound HTTPS. The device uses a bounded TLS buffer, because Yahoo's records are small. Yahoo's endpoint is unofficial and rate-limited, so do not set a very short refresh interval. The default 120 seconds is enough for 8 symbols.
 
 ## cash.ch, for Swiss instruments
 
-Yahoo does not know many Swiss-listed products: structured products, AMCs and tracker certificates, and anything quoted off-exchange. The Swiss finance portal [cash.ch](https://www.cash.ch) does. The device queries cash.ch's public GraphQL endpoint directly over HTTPS, two small requests per symbol: a ~200-byte quote (price and day change) and a slim series of daily closes for the sparkline. No API key, no account.
+Yahoo does not list many Swiss products: structured products, AMCs, tracker certificates and anything quoted off-exchange. The Swiss finance portal [cash.ch](https://www.cash.ch) does. The device queries cash.ch's public GraphQL endpoint directly over HTTPS with two small requests per symbol: a ~200-byte quote (price and day change) and a short series of daily closes for the sparkline. No API key or account is needed.
 
-With this source the `symbol` field is not a ticker but a cash.ch **listing key** in the form `valor-marketId-currencyId`, for example `123456789-246-333`. The web UI's **cash.ch symbol finder** (Ticker tab) turns a pasted cash.ch link, ISIN, valor, or instrument name into one: it queries cash.ch's search from your browser and one click adds the result as a ticker. Manual fallback: open the instrument's page on cash.ch, open the browser dev tools' Network tab filtered to `graphql`, reload, and read the key from `variables.id` or `listingKeys` of any chart request.
+With this source the `symbol` field is a cash.ch listing key in the form `valor-marketId-currencyId`, for example `123456789-246-333`, not a ticker. The web UI's **cash.ch symbol finder** (Ticker tab) turns a pasted cash.ch link, ISIN, valor or instrument name into a key: it queries cash.ch's search from your browser, and one click adds the result as a ticker. To find a key by hand, open the instrument's page on cash.ch, open the browser dev tools' Network tab filtered to `graphql`, reload, and read the key from `variables.id` or `listingKeys` of any chart request.
 
-Worth knowing:
+Notes:
 
-- The change fields mean change versus the previous close, same as Yahoo.
-- The sparkline uses daily closes; cash.ch keeps roughly the last 6 months, so `6mo` is the longest timeframe with full data. Sub-daily timeframes add nothing for instruments that fix once a day.
-- Prices are what cash.ch shows: delayed or fixing prices depending on the venue.
-- The endpoint is unofficial and unauthenticated; it can change or disappear without notice. For instruments that fix once daily, a poll of a few minutes is already far more than enough.
+- The change fields are the change against the previous close, as with Yahoo
+- The sparkline uses daily closes. cash.ch keeps roughly the last 6 months, so `6mo` is the longest timeframe with full data. Sub-daily timeframes add nothing for instruments that fix once a day
+- Prices are what cash.ch shows: delayed or fixing prices depending on the venue
+- The endpoint is unofficial and unauthenticated, and it can change or disappear without notice. For instruments that fix once a day, a poll every few minutes is more than enough
 
 ### cash.ch on the ESP8266
 
-cash.ch's CDN requires a modern TLS handshake (ECDHE). The ESP32 boards do this without effort. The ESP8266 can do it too, but its memory is tight for the handshake, so the firmware shapes the cash.ch path to fit: only cash.ch is offered ECDHE (Yahoo and the GitHub source stay on the older, cheaper handshake), the connection uses small buffers and resumes the TLS session so only the first fetch per session is expensive, and a fetch is skipped when the heap is momentarily too fragmented and retried a few seconds later. In practice all of this is invisible: the certificates show and update normally.
+cash.ch's CDN requires a modern TLS handshake (ECDHE). The ESP32 boards handle it easily. The ESP8266 can do it too, but its memory is tight for the handshake, so the firmware adapts the cash.ch path:
 
-If you want a device that never even attempts the handshake, the **GitHub** source below is a drop-in alternative for the same listing keys.
+- only cash.ch is offered ECDHE (Yahoo and the GitHub source stay on the older, cheaper handshake)
+- the connection uses small buffers and resumes the TLS session, so only the first fetch per session is expensive
+- a fetch is skipped when the heap is briefly too fragmented, and retried a few seconds later
 
-One more thing to watch on the ESP8266: the web UI's Display tab has a "Clock & night mode" card, and enabling it runs NTP to know when to dim. NTP only starts while something needs the clock (night mode, the sunrise and sunset schedule, a theme clock on screen or in the carousel), but on an ESP8266 that already has cash.ch tickers, the heap NTP holds can be enough to starve the large contiguous block the cash.ch TLS handshake needs, and cash.ch tickers can stop fetching. If you run night mode on an ESP8266 with cash.ch tickers, switch those tickers to the **GitHub** source for the same listing keys (published by you, see below), or leave night mode off on that device. ESP32 boards have enough headroom for both at once.
+None of this is visible in normal use: the prices show and update as usual.
+
+For a device that never attempts the handshake, the **GitHub** source below is a drop-in alternative for the same listing keys. It is also the fix when cash.ch tickers on an ESP8266 stop fetching after night mode is turned on, see [Troubleshooting](/smalltv-mod/manual/troubleshooting/#a-ticker-stopped-working-after-i-turned-on-night-mode).
 
 ## Custom webhook
 
-To own the data (other providers, caching, secrets), set a ticker's source to **Webhook**. The device calls your URL, one request per symbol:
+To control the data yourself (other providers, caching, secrets), set a ticker's source to **Webhook**. The device calls your URL, one request per symbol:
 
 ```
 GET <webhookUrl>?symbol=AAPL&range=1d&points=48
@@ -66,16 +77,16 @@ and expects a small JSON object back:
 
 Only `price` is required. The full field table and two ready-to-import n8n workflows (Yahoo-only, and Yahoo + cash.ch in one) are in the repo under [`n8n/`](https://github.com/giovi321/smalltv-mod/tree/main/n8n).
 
-The device pulls rather than receives a push, so your backend never needs to know the device's IP, and it keeps working if that IP changes. Since each ticker picks its own source, webhook tickers mix freely with Yahoo and cash.ch ones in the same rotation.
+The device pulls the data, so your backend never needs to know the device's IP, and it keeps working if that IP changes. Each ticker has its own source, so webhook tickers can share a rotation with Yahoo and cash.ch ones.
 
 ## GitHub
 
-The **GitHub** source is a serverless proxy for cash.ch. A scheduled GitHub Action fetches cash.ch and publishes one small JSON file per listing key to a `data` branch; the device reads it from `raw.githubusercontent.com`, which every board can reach over plain static-RSA HTTPS (the same handshake GitHub self-update and Yahoo use). No ECDHE on the device, so it cannot hit the memory limits the direct cash.ch path pushes against.
+The **GitHub** source is a serverless proxy for cash.ch. A scheduled GitHub Action fetches cash.ch and publishes one small JSON file per listing key to a `data` branch. The device reads it from `raw.githubusercontent.com`, which every board can reach over plain static-RSA HTTPS (the same handshake GitHub self-update and Yahoo use). The device does no ECDHE handshake, so it avoids the memory limits of the direct cash.ch path.
 
-This repo does **not** run that publishing workflow. It only ships the pieces, as an example you wire up in your own fork:
+This repo does **not** run that publishing workflow. It ships the pieces as an example you set up in your own fork:
 
-- [`.github/scripts/fetch-quotes.mjs`](https://github.com/giovi321/smalltv-mod/blob/main/.github/scripts/fetch-quotes.mjs): the fetcher. No dependencies beyond Node 20+; reads the config, writes `out/quotes/<key>.json` in the exact JSON the firmware's webhook parser accepts.
-- [`quotes-config.json`](https://github.com/giovi321/smalltv-mod/blob/main/quotes-config.json): the symbol list, with a placeholder entry showing the format.
+- [`.github/scripts/fetch-quotes.mjs`](https://github.com/giovi321/smalltv-mod/blob/main/.github/scripts/fetch-quotes.mjs): the fetcher. It needs only Node 20+, reads the config, and writes `out/quotes/<key>.json` in the exact JSON the firmware's webhook parser accepts
+- [`quotes-config.json`](https://github.com/giovi321/smalltv-mod/blob/main/quotes-config.json): the symbol list, with a placeholder entry showing the format
 
 To run it yourself, fork the repo, list your listing keys in `quotes-config.json`, and add a workflow like this as `.github/workflows/quotes.yml` in the fork:
 
@@ -123,12 +134,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-Committing every run also keeps the schedule alive: GitHub disables scheduled workflows after 60 days of no repo activity. The workflow is free: GitHub Actions has no minute limit on public repositories.
+Committing on every run also keeps the schedule alive, because GitHub disables scheduled workflows after 60 days without repo activity. The workflow is free, because GitHub Actions has no minute limit on public repositories.
 
-Two last steps: point the firmware at the fork by setting `REPO_OWNER`/`REPO_NAME` in `src/config.h` (they build the `raw.githubusercontent.com/<owner>/<repo>/data/quotes/` base URL) and flash it, then use it like the cash.ch source: set a ticker's source to **GitHub** and its symbol to the cash.ch listing key. A key only works once it is published, so let the workflow run once (or trigger it by hand) after adding a key.
+Then point the firmware at the fork by setting `REPO_OWNER`/`REPO_NAME` in `src/config.h` (they build the `raw.githubusercontent.com/<owner>/<repo>/data/quotes/` base URL) and flash it. Use it like the cash.ch source: set a ticker's source to **GitHub** and its symbol to the cash.ch listing key. A key works only once it is published, so let the workflow run once (or trigger it by hand) after adding a key.
 
-This is the belt-and-suspenders option. On the ESP32 boards the direct cash.ch source is simpler and needs no published file. On the ESP8266 the direct source works too, but GitHub is there if you would rather the device never do the ECDHE handshake at all.
+This is the fallback option. On the ESP32 boards the direct cash.ch source is simpler and needs no published file. On the ESP8266 the direct source works too, and GitHub is there if you want the device never to do the ECDHE handshake.
 
 ## TLS on the ESP8266
 
-HTTPS is RAM-tight on the ESP8266. It works, and the firmware tunes each source to fit (see the cash.ch note above), but the ESP32 boards have more headroom and need none of that tuning. For a webhook on your own LAN, plain HTTP sidesteps the TLS cost entirely and is the most reliable option if you see instability.
+HTTPS is RAM-tight on the ESP8266. It works, and the firmware tunes each source to fit (see the cash.ch notes above). The ESP32 boards have more headroom and need none of that tuning. For a webhook on your own LAN, plain HTTP avoids the TLS cost and is the most reliable option if you see instability.
