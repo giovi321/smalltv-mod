@@ -14,6 +14,12 @@ class WiFiClient : public Client {
   int read(uint8_t* out, size_t n) override { return networkBody() ? static_cast<int>(networkBody()->readBytes(reinterpret_cast<char*>(out), n)) : -1; }
   int peek() override { return networkBody() ? networkBody()->peek() : -1; }
   int available() override { return networkBody() ? networkBody()->available() : 0; }
+  // Like the core: a client that never connected has no room to write.
+  int connect(const char*, uint16_t) override { open_ = true; return 1; }
+  int connect(IPAddress, uint16_t) override { open_ = true; return 1; }
+  virtual int availableForWrite() { return open_ ? 1460 : 0; }
+ private:
+  bool open_ = false;
 };
 using NetClient = WiFiClient;
 inline unsigned& secureReads() { static unsigned reads = 0; return reads; }
@@ -53,7 +59,13 @@ class HTTPClient {
   void addHeader(const char*, const char*) {}
   void setUserAgent(const char*) {}
   void setFollowRedirects(unsigned) {}
-  int GET() { ++requests; delay(headerDelay); return status; }
+  // Like the ESP8266 core 3.1: connect, then send the header with sendAll(),
+  // which writes nothing when availableForWrite() is 0 (-2, send header failed).
+  int GET() {
+    if (!client_->connect("feed", 80)) return -1;
+    if (client_->availableForWrite() <= 0) return -2;
+    ++requests; delay(headerDelay); return status;
+  }
   Client& getStream() { return *client_; }
   String header(const char*) { return chunked ? transferEncoding : ""; }
   void end() {}
