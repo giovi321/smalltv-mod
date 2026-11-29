@@ -507,12 +507,129 @@ static void testNewPickOrReinstallMakesItAFirstLoad() {
   PassedTheme h;
   h.loadStarts("big");
   h.passed("big");
-  h.forget();                                // select, install or delete (forgetRefusal)
+  h.forget("big");                           // select, install or delete of THIS theme
   h.loadStarts("big");
   CHECK(!h.reload());
   Selection s = sel("big", kTheme);
   CHECK(h.refused(s, false, 0, "", "big", kTheme));
   CHECK(s.themeId.empty());
+}
+
+// Review of #147, point 2: an install or delete of another theme must not end
+// the pass of the running one.
+static void testForgetActsOnlyOnTheThemeThatPassed() {
+  PassedTheme h;
+  h.loadStarts("big");
+  h.passed("big");
+  h.forget("other");                         // an unrelated install or delete
+  h.loadStarts("big");
+  CHECK(h.reload());
+  Selection s = sel("big", kTheme, true);
+  CHECK(!h.refused(s, false, 0, "", "big", kTheme));   // its reload leaves the settings alone
+  CHECK(s.themeId == "big" && s.carouselTheme);
+  h.forget("");                              // no id: nothing to forget
+  h.loadStarts("big");
+  CHECK(h.reload());
+  h.forget("big");                           // the same theme, installed again
+  h.loadStarts("big");
+  CHECK(!h.reload());
+}
+
+// Review of #147, point 1: a refused reload is a wait with a retry after a delay.
+static void testLoadRetryWaitsForItsDelay() {
+  LoadRetry r;
+  CHECK(r.ready(0));                         // nothing to wait for
+  r.wait(1000);
+  CHECK(!r.ready(1000));
+  CHECK(!r.ready(1000 + LoadRetry::DelayMs - 1));
+  CHECK(r.ready(1000 + LoadRetry::DelayMs));
+  CHECK(r.ready(1000 + LoadRetry::DelayMs + 100000));   // and stays ready until the next wait
+  r.wait(5000);
+  CHECK(!r.ready(5001));
+  r.cancel();                                // a settings change or a new load ends the wait
+  CHECK(r.ready(5001));
+  CHECK(LoadRetry::DelayMs >= 1000 && LoadRetry::DelayMs <= 30000);   // not a busy loop, not minutes
+}
+static void testLoadRetryAcrossTheClockWrap() {
+  LoadRetry r;
+  r.wait(0xffffffffu - 1000);
+  CHECK(!r.ready(0xffffffffu - 500));
+  CHECK(!r.ready(LoadRetry::DelayMs - 1002));
+  CHECK(r.ready(LoadRetry::DelayMs - 1000));
+}
+
+// Review of #147, point 4: a theme released before its watch ended goes on
+// where it stopped. The time it was on screen adds up.
+static void testWatchContinuesAfterARelease() {
+  MarginWatch w;
+  const MarginLimits lim{5120, 1536};
+  w.restart(1000);
+  CHECK(!w.check(4000, 9000, 4096, lim) && w.active());   // 3 s on screen
+  w.interrupt(5000);                                      // released after 4 s
+  w.resume(60000);                                        // loaded again much later
+  CHECK(w.active());
+  CHECK(!w.check(63999, 9000, 4096, lim) && w.active());  // 4 s + 3.999 s: not yet 8 s
+  CHECK(!w.check(64000, 9000, 4096, lim) && !w.active()); // 4 s + 4 s: passed
+}
+static void testWatchContinuesAcrossSeveralReleases() {
+  MarginWatch w;
+  const MarginLimits lim{5120, 1536};
+  // A carousel with a 3 s dwell: three visits, 20 s apart.
+  w.restart(0);
+  w.interrupt(3000);                          // visit 1: 3 s
+  w.resume(23000);
+  w.interrupt(26000);                         // visit 2: 3 s more
+  w.resume(46000);
+  CHECK(!w.check(47999, 9000, 4096, lim) && w.active());   // visit 3 at 1.999 s: 3 + 3 + 1.999 s, not yet 8 s
+  CHECK(!w.check(48000, 9000, 4096, lim) && !w.active());  // 3 + 3 + 2 s: passed
+}
+static void testWatchResumeAfterAPassIsAFreshWatch() {
+  MarginWatch w;
+  const MarginLimits lim{5120, 1536};
+  w.restart(0);
+  CHECK(!w.check(8000, 9000, 4096, lim) && !w.active());   // passed
+  w.interrupt(9000);                          // released later
+  w.resume(20000);                            // the reload is watched in full again
+  CHECK(w.active());
+  CHECK(!w.check(27999, 9000, 4096, lim) && w.active());
+  CHECK(!w.check(28000, 9000, 4096, lim) && !w.active());
+}
+static void testWatchDropForgetsTheCarry() {
+  MarginWatch w;
+  const MarginLimits lim{5120, 1536};
+  w.restart(0);
+  w.interrupt(6000);
+  w.drop();                                   // another theme was selected
+  w.resume(10000);                            // a fresh load: the full time again
+  CHECK(w.active());
+  CHECK(!w.check(17999, 9000, 4096, lim) && w.active());
+  CHECK(!w.check(18000, 9000, 4096, lim) && !w.active());
+}
+static void testWatchResumeClearsTheShortCount() {
+  MarginWatch w;
+  const MarginLimits lim{5120, 1536};
+  w.restart(0);
+  CHECK(!w.check(100, 3000, 4096, lim));
+  CHECK(!w.check(200, 3000, 4096, lim));      // two short readings
+  w.interrupt(300);
+  w.resume(5000);
+  CHECK(!w.check(5100, 3000, 4096, lim));     // the count starts over: two more are not enough
+  CHECK(!w.check(5200, 3000, 4096, lim));
+  CHECK(w.check(5300, 3000, 4096, lim));      // the third in a row refuses
+}
+
+// Review of #147, smaller points: a settings change by another path ends what
+// the select request remembered.
+static void testPendingPickKnowsWhenTheSettingsMovedOn() {
+  PendingSelection p;
+  CHECK(!p.stillSelected("big", true));       // no pick
+  p.pick("big");
+  CHECK(p.stillSelected("big", true));        // the select request's own settings
+  CHECK(!p.stillSelected("big", false));      // another mode saved
+  CHECK(!p.stillSelected("other", true));     // another theme saved
+  CHECK(!p.stillSelected("", true));
+  p.drop();
+  CHECK(!p.stillSelected("big", true));
 }
 
 static void testPassedIsCheapToRepeat() {
@@ -552,8 +669,9 @@ static void testTlsReleaseBeforeTheWatchStarted() {
   CHECK(!p.accept("big", true));             // and the refused pick is never saved
 }
 
-// During the watch: the pick has not passed. The reload restarts the watch, so
-// the pick is saved 8 s after the RELOAD, not after the first load.
+// During the watch: the pick has not passed. The reload goes on with the watch
+// where it stopped (the time on screen adds up), so the pick is saved when the
+// theme has been on screen for 8 s in all.
 static void testTlsReleaseDuringTheWatch() {
   PassedTheme h;
   PendingSelection p;
@@ -564,14 +682,15 @@ static void testTlsReleaseDuringTheWatch() {
   w.restart(1000);                           // the first load, watch on
   CHECK(!w.check(4000, 9000, 4096, lim) && w.active());
   CHECK(!p.accept("big", !w.active()));      // not passed: no save
-  // Released at 4000 (state untouched), loaded again at 4500.
+  // Released at 4000 (3 s watched), loaded again at 4500.
+  w.interrupt(4000);
   h.loadStarts("big");
   CHECK(!h.reload());                        // nothing passed yet: a first load
-  w.restart(4500);
-  CHECK(!w.check(9000, 9000, 4096, lim) && w.active());   // 8000 ms after the FIRST load: still watching
+  w.resume(4500);
+  CHECK(!w.check(9000, 9000, 4096, lim) && w.active());   // 3 s + 4.5 s: still watching
   CHECK(!p.accept("big", !w.active()));
-  CHECK(!w.check(12499, 9000, 4096, lim) && w.active());
-  CHECK(!w.check(12500, 9000, 4096, lim) && !w.active()); // 8000 ms after the reload: passed
+  CHECK(!w.check(9499, 9000, 4096, lim) && w.active());   // 3 s + 4.999 s
+  CHECK(!w.check(9500, 9000, 4096, lim) && !w.active());  // 3 s + 5 s: passed
   CHECK(p.accept("big", !w.active()));       // saved now, once
   CHECK(!p.accept("big", !w.active()));
   // A refusal of the reload, during the watch, is a first-load refusal.
@@ -596,21 +715,25 @@ static void testTlsReleaseAfterThePass() {
   CHECK(!w.check(8000, 9000, 4096, lim) && !w.active());
   h.passed("big");                           // checkMargin()
   CHECK(p.accept("big", !w.active()));       // acceptSelection(): saved
-  h.loadStarts("big");                       // released for TLS, loaded again
+  w.interrupt(15000);                        // released for TLS (the watch is over: nothing to carry)
+  h.loadStarts("big");                       // loaded again
   CHECK(h.reload());
-  w.restart(20000);
+  w.resume(20000);                           // the reload is watched in full again
   Selection s = sel("big", kTheme);
   CHECK(!h.refused(s, false, 0, "", "big", kTheme));   // a refusal of the reload: no save
   CHECK(s.themeId == "big" && s.mode == kTheme);
   CHECK(!p.pending());
 }
 
-// release() changes none of this state, and only the pass and the watch end move it.
+// release() only notes how long the watch ran (interrupt); it does not touch
+// the pass, the pick or the previous selection, and only the pass and the
+// watch end move those.
 static void testTlsReleaseTouchesNoMarginState() {
   const std::string mode = slurp("src/features/theme/ThemeMode.cpp");
   const std::string rel = body(mode, "void ThemeMode::release(");
   CHECK(!rel.empty());
-  CHECK(rel.find("marginWatch_") == std::string::npos);
+  CHECK(count(rel, "marginWatch_") == 1 && rel.find("marginWatch_.interrupt(millis());") != std::string::npos);
+  CHECK(before(rel, "return;", "marginWatch_.interrupt("));   // only when a theme was loaded
   CHECK(rel.find("passedTheme_") == std::string::npos);
   CHECK(rel.find("pending_") == std::string::npos);
   CHECK(rel.find("hasPrev_") == std::string::npos);
@@ -618,9 +741,9 @@ static void testTlsReleaseTouchesNoMarginState() {
   // The TLS gate's hook is that same release.
   const std::string app = body(slurp("src/main.cpp"), "void appReleaseForTls(");
   CHECK(app.find("g_themeMode.release(needFree, needBlock);") != std::string::npos);
-  // A reload starts the watch again (and says whether it is a reload first).
+  // A reload goes on with the watch (and says whether it is a reload first).
   const std::string service = body(mode, "void ThemeMode::service(");
-  CHECK(before(service, "passedTheme_.loadStarts(", "marginWatch_.restart("));
+  CHECK(before(service, "passedTheme_.loadStarts(", "marginWatch_.resume("));
 }
 
 // ---- constants ---------------------------------------------------------------
@@ -683,7 +806,7 @@ static void testModeWiring() {
   CHECK(mode.rfind("__attribute__((noinline))", def) != std::string::npos && def - mode.rfind("__attribute__((noinline))", def) < 60);
   CHECK(count(service, "memoryShort(") == 0);   // the numbers are compared in the sibling
   // The watch starts when a load ends, and again when fetched values changed the texts.
-  CHECK(before(service, "engine_.setTheme(std::move(theme), millis());", "marginWatch_.restart("));
+  CHECK(before(service, "engine_.setTheme(std::move(theme), millis());", "marginWatch_.resume("));
   const std::string refresh = body(mode, "void ThemeMode::refreshData()");
   CHECK(before(refresh, "if (changed) engine_.setValues(dataValues_);", "marginWatch_.restart("));
   // Only the first applied result of a load restarts the watch: a value that
@@ -837,14 +960,30 @@ static void testReloadWiring() {
   const std::string refuse = body(mode, "ThemeMode::refuseForMemory(");
   CHECK(refuse.find("appThemeRefused(passedTheme_, hasPrev_, prevMode_, prevId_, refusedId_);") != std::string::npos);
   CHECK(mode.find("extern void appThemeRefused(smalltv::PassedTheme& history, ") != std::string::npos);
-  CHECK(refuse.find("if (!passedTheme_.reload()) {") != std::string::npos);
-  CHECK(before(refuse, "if (!passedTheme_.reload()) {", "refusal_ = text;"));
-  CHECK(before(refuse, "if (!passedTheme_.reload()) {", "refusedId_ = loadedId_;"));
+  // The refusal of a reload is a wait (review of #147, point 1): the theme
+  // is freed like release() does, the data state stays, and the load is tried
+  // again after a delay; no refusal, no settings change, and nothing of the
+  // first-load refusal below runs.
+  CHECK(refuse.find("if (passedTheme_.reload()) {") != std::string::npos);
+  CHECK(before(refuse, "if (passedTheme_.reload()) {", "dataValues_.clear();"));   // the values stay for the retry
+  CHECK(before(refuse, "if (passedTheme_.reload()) {", "refusal_ = text;"));
+  CHECK(before(refuse, "if (passedTheme_.reload()) {", "refusedId_ = loadedId_;"));
+  CHECK(before(refuse, "if (passedTheme_.reload()) {", "appThemeRefused("));
+  CHECK(before(refuse, "retry_.wait(millis());", "refusal_ = text;"));
+  CHECK(before(refuse, "error_ = WaitingForMemory;", "refusal_ = text;"));
+  CHECK(before(refuse, "attempted_ = false;", "refusal_ = text;"));
   CHECK(before(refuse, "refusedId_ = loadedId_;", "appThemeRefused("));
-  // The screen says why in both cases (error_), so the message is drawn.
-  CHECK(before(refuse, "error_ = text;", "if (!passedTheme_.reload()) {"));
+  // The screen says why in the refusal (error_), so the message is drawn.
   CHECK(before(refuse, "messageDrawn_ = false;", "appThemeRefused("));
   CHECK(before(refuse, "pending_.drop();", "appThemeRefused("));
+  // The load waits for its delay; a new load and a settings change end it.
+  CHECK(head.find("smalltv::LoadRetry retry_;") != std::string::npos);
+  CHECK(service.find("retry_.ready(millis())") != std::string::npos);
+  CHECK(before(service, "retry_.ready(millis())", "attempted_ = true;"));
+  CHECK(before(service, "attempted_ = true;", "retry_.cancel();"));
+  const std::string invalidate = body(mode, "void ThemeMode::invalidate(");
+  CHECK(invalidate.find("retry_.cancel();") != std::string::npos);
+  CHECK(body(mode, "void ThemeMode::unload()").find("retry_.cancel();") != std::string::npos);
   // The pass outlives unload() (carousel and mode switches unload the theme).
   const std::string unload = body(mode, "void ThemeMode::unload()");
   CHECK(!unload.empty() && unload.find("passedTheme_") == std::string::npos);
@@ -852,7 +991,54 @@ static void testReloadWiring() {
   const size_t fAt = head.find("void forgetRefusal(");
   const size_t fEnd = head.find("}", fAt);   // the function is a few lines in the class
   CHECK(fAt != std::string::npos && fEnd != std::string::npos);
-  CHECK(head.substr(fAt, fEnd - fAt).find("passedTheme_.forget();") != std::string::npos);
+  // Only the theme that was named (review of #147, point 2).
+  CHECK(head.find("void forgetRefusal(const char* id)") != std::string::npos);
+  CHECK(head.substr(fAt, fEnd - fAt).find("passedTheme_.forget(id);") != std::string::npos);
+  CHECK(head.substr(fAt, fEnd - fAt).find("if (refusedId_ == id)") != std::string::npos);
+  CHECK(head.find("passedTheme_.forget();") == std::string::npos);
+}
+
+// Review of #147, point 3: after a refusal before the build the settings fix
+// runs inside service(), so service() returns at once; the screen is drawn at
+// the next frame, with the reason. And a new error text is always drawn.
+static void testRefusalReturnWiring() {
+  const std::string mode = slurp("src/features/theme/ThemeMode.cpp");
+  const std::string service = body(mode, "void ThemeMode::service(");
+  const size_t at = service.find("else if (refusedBeforeBuild(theme)) {");
+  CHECK(at != std::string::npos);
+  const size_t end = service.find("}", at);
+  CHECK(end != std::string::npos && service.substr(at, end - at).find("return;") != std::string::npos);
+  const size_t errAt = service.find("if (!error.empty()) {");
+  CHECK(errAt != std::string::npos && service.find("}", errAt) != std::string::npos);
+  CHECK(service.substr(errAt, service.find("}", errAt) - errAt).find("messageDrawn_ = false;") != std::string::npos);
+}
+
+// Review of #147, smaller points.
+static void testSmallPointsWiring() {
+  const std::string mode = slurp("src/features/theme/ThemeMode.cpp");
+  const std::string head = slurp("src/features/theme/ThemeMode.h");
+  const std::string app = slurp("src/main.cpp");
+  const std::string web = slurp("src/features/theme/ThemeWeb.cpp");
+  // Settings changed by another path end the previous selection and the pick.
+  const std::string invalidate = body(mode, "void ThemeMode::invalidate(");
+  CHECK(invalidate.find("pending_.stillSelected(s.themeId.c_str(), s.mode == MODE_THEME)") != std::string::npos);
+  CHECK(invalidate.find("hasPrev_ = false;") != std::string::npos && invalidate.find("pending_.drop();") != std::string::npos);
+  // A failed save of the picked theme is said, in the log and in the status.
+  const std::string hook = body(app, "void appThemeAccepted(");
+  CHECK(hook.find("if (!saveSettings(g_settings))") != std::string::npos);
+  CHECK(hook.find("Serial.println(") != std::string::npos);
+  CHECK(hook.find("g_themeMode.saveFailed();") != std::string::npos);
+  CHECK(head.find("void saveFailed()") != std::string::npos);
+  // The comments: the one in selectTheme said "rolled back in memory if the
+  // save itself fails" (the request no longer saves), and the one in the
+  // header sat above no declaration.
+  CHECK(web.find("rolled back in memory") == std::string::npos);
+  CHECK(head.find("What a running theme must leave free once it has loaded") == std::string::npos);
+  // The reload comment: kept values are known at the first frame of a reload.
+  CHECK(mode.find("known at the first frame of a reload") != std::string::npos);
+  const std::string footprint = slurp("src/features/theme/ThemeFootprint.h");
+  CHECK(footprint.find("On a reload the values it kept are given to the engine before the first update") != std::string::npos);
+  CHECK(footprint.find("Values come after the first frame; the check") == std::string::npos);   // that held for a first load only
 }
 
 static void testWebWiring() {
@@ -862,9 +1048,15 @@ static void testWebWiring() {
   // The previous mode and theme go to ThemeMode before the settings change.
   CHECK(before(select, "g_themeMode.rememberPrevious(settings->mode, settings->themeId);", "settings->themeId = id;"));
   CHECK(before(select, "g_themeMode.rememberPrevious(settings->mode, settings->themeId);", "settings->mode = MODE_THEME;"));
-  CHECK(before(select, "g_themeMode.forgetRefusal(", "appInvalidate();"));
-  // Installing or deleting a theme lets the refused one try again.
-  CHECK(count(web, "forgetRefusal(") >= 3);
+  // A new pick clears the refusal text whatever theme it was for, and the
+  // pass of the picked theme; it does not touch another theme's pass.
+  CHECK(before(select, "g_themeMode.clearRefusal(id.c_str());", "appInvalidate();"));
+  // Installing or deleting a theme lets that theme try again, and no other:
+  // the call carries the ID (review of #147, point 2).
+  CHECK(web.find("g_themeMode.forgetRefusal(theme.id.c_str());") != std::string::npos);
+  CHECK(body(web, "void deleteTheme()").find("g_themeMode.forgetRefusal(id.c_str());") != std::string::npos);
+  CHECK(web.find("forgetRefusal();") == std::string::npos);
+  CHECK(slurp("src/features/theme/ThemeMode.h").find("void clearRefusal(const char* id)") != std::string::npos);
 }
 
 static void testAppWiring() {
@@ -942,6 +1134,15 @@ int main() {
   testTheNetAfterAFirstPassStillClears();
   testAReloadIsOfTheSameThemeOnly();
   testNewPickOrReinstallMakesItAFirstLoad();
+  testForgetActsOnlyOnTheThemeThatPassed();
+  testLoadRetryWaitsForItsDelay();
+  testLoadRetryAcrossTheClockWrap();
+  testWatchContinuesAfterARelease();
+  testWatchContinuesAcrossSeveralReleases();
+  testWatchResumeAfterAPassIsAFreshWatch();
+  testWatchDropForgetsTheCarry();
+  testWatchResumeClearsTheShortCount();
+  testPendingPickKnowsWhenTheSettingsMovedOn();
   testPassedIsCheapToRepeat();
   testTlsReleaseBeforeTheWatchStarted();
   testTlsReleaseDuringTheWatch();
@@ -954,6 +1155,8 @@ int main() {
   testAcceptWiring();
   testReloadWiring();
   testWebWiring();
+  testRefusalReturnWiring();
+  testSmallPointsWiring();
   testAppWiring();
   testStatusWiring();
   if (failures) {

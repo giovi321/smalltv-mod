@@ -1,0 +1,366 @@
+// The real ThemeMode (src/features/theme/ThemeMode.cpp) on the host, for the
+// states a refusal and a reload go through (issue #132, review of #147).
+//
+// ThemeMode, the engine and the package parser are the firmware's own code.
+// What is made up is what they stand on: the clock (g_millis), the heap
+// (ESP.freeHeap and ESP.maxBlock), the file system (packages in memory), the
+// screen (a list of the messages drawn and a count of the rows drawn) and the
+// app's two hooks. The hooks below do what src/main.cpp's do (the settings are
+// put right, saved and the modes invalidated); test_margin.cpp checks that the
+// text of main.cpp still has those steps.
+//
+// Build (run.sh has the same line):
+// c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DARDUINOJSON_USE_DOUBLE=0
+//   -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/modeshim
+//   -Itests/fuzz/shim -Isrc -Isrc/features/theme -I<ArduinoJson> tests/theme/test_mode_flow.cpp
+//   src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp
+#include "ThemeMode.h"
+#include "Clock.h"
+#include "Gfx.h"
+#include "Platform.h"
+#include "ThemeDataClient.h"
+#include "ThemeFootprint.h"
+#include "WifiReserve.h"
+#include <Arduino_GFX_Library.h>
+#include <cstdio>
+#include <new>
+#include <string>
+#include <vector>
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+// ---- what the firmware code stands on --------------------------------------
+
+uint32_t g_millis = 1000;
+WiFiClass WiFi;
+MDNSClass MDNS;
+UpdateClass Update;
+EspClass ESP;
+FSClass LittleFS;
+
+static Arduino_GFX g_gfx;
+uint16_t gfxTint(uint16_t rgb565) { return rgb565; }
+Arduino_GFX* gfxDev() { return &g_gfx; }
+struct Message {
+  std::string title, text;
+};
+static std::vector<Message> screen;   // every gfxMessage() call, oldest first
+void gfxMessage(const char* title, const char* msg, uint16_t) { screen.push_back({title, msg}); }
+bool clockNow(struct tm&) { return false; }
+bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>&) { return false; }
+
+static Settings cfg;       // the live settings (g_settings in main.cpp)
+static int saves = 0;      // how many times they were written to flash
+
+// main.cpp: appInvalidate(), appThemeRefused() and appThemeAccepted().
+static void appInvalidate() { g_themeMode.invalidate(cfg); }
+void appThemeRefused(smalltv::PassedTheme& history, bool hasPrev, uint8_t prevMode, const String& prevId, const String& refusedId) {
+  smalltv::Selection sel{cfg.themeId.c_str(), cfg.mode, cfg.carouselTheme};
+  if (!history.refused(sel, hasPrev, prevMode, prevId.c_str(), refusedId.c_str(), MODE_THEME)) return;
+  cfg.themeId = sel.themeId.c_str();
+  cfg.mode = sel.mode;
+  cfg.carouselTheme = sel.carouselTheme;
+  ++saves;
+  appInvalidate();
+}
+void appThemeAccepted() { ++saves; }
+
+// ---- packages and the device ---------------------------------------------
+
+static void put16(std::string& s, unsigned v) { s += char(v & 255); s += char(v >> 8 & 255); }
+static void put32(std::string& s, unsigned v) { put16(s, v & 0xffff); put16(s, v >> 16); }
+
+// A package of `layers` text layers of `chars` characters (the shape of tools/make_oom_theme.py).
+static std::string makePackage(const std::string& id, int layers, int chars) {
+  std::string m = "{\"spec\":1,\"theme\":{\"id\":\"" + id + "\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
+                  "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  for (int i = 0; i < layers; ++i) {
+    char layer[400];
+    std::snprintf(layer, sizeof layer,
+                  "%s{\"id\":\"t%02d\",\"type\":\"text\",\"x\":8,\"y\":%d,\"anchor\":\"top-left\",\"value\":\"%s\",\"size\":16,\"color\":\"#101010\"}",
+                  i ? "," : "", i, (i * 7) % 220, std::string(size_t(chars), 'x').c_str());
+    m += layer;
+  }
+  m += "]}";
+  std::string out = "STH1";
+  put16(out, 1);
+  put16(out, 0);
+  const std::string path = "theme.json";
+  put16(out, unsigned(path.size()));
+  put32(out, unsigned(m.size()));
+  return out + path + m;
+}
+static void install(const char* id, int layers, int chars) { LittleFS.files[std::string("/themes/") + id + ".stheme"] = makePackage(id, layers, chars); }
+
+// What the engine adds for the stored package (the number the check before the build uses).
+static uint32_t bytesFor(const char* id) {
+  ThemeFile file;
+  smalltv::Theme theme;
+  std::string error;
+  file.open(String("/themes/") + id + ".stheme");
+  smalltv::Package package(file);
+  if (!package.load(theme, error)) return 0;
+  return uint32_t(smalltv::engineBytes(theme));
+}
+
+static const char* Heavy = "heavy";
+static const char* Light = "light";
+static const char* Other = "other";
+static const char* Refused = "not enough memory to run this theme";
+static const char* Waiting = "Waiting for free memory";
+
+static void roomFor(const char* id) { ESP.freeHeap = bytesFor(id) + WifiReserveFreeHeap + 2000; ESP.maxBlock = 20000; }
+// Free heap that lets a load start (ParseFreeHeap) but leaves the theme one byte under the reserve.
+static void noRoomFor(const char* id) { ESP.freeHeap = bytesFor(id) + WifiReserveFreeHeap - 1; ESP.maxBlock = 20000; }
+static void plenty() { ESP.freeHeap = 60000; ESP.maxBlock = 30000; }
+
+// A new device: no theme, ample heap, nothing saved.
+static void reset(uint8_t mode, const char* themeId) {
+  g_themeMode.~ThemeMode();   // a device that has just booted
+  new (&g_themeMode) ThemeMode();
+  screen.clear();
+  g_gfx.rows = 0;
+  saves = 0;
+  g_millis += 1000000;   // far from the last test's retry times
+  cfg = Settings();
+  cfg.mode = mode;
+  cfg.themeId = themeId;
+  plenty();
+}
+static void frames(unsigned ms) {
+  for (unsigned t = 0; t < ms; t += 100) {
+    g_millis += 100;
+    g_themeMode.service(cfg);
+  }
+}
+static const std::string lastText() { return screen.empty() ? std::string("<nothing drawn>") : screen.back().text; }
+
+// What ThemeWeb.cpp does for a request: select, install, delete.
+static void selectTheme(const char* id) {
+  g_themeMode.release();
+  g_themeMode.rememberPrevious(cfg.mode, cfg.themeId);
+  cfg.themeId = id;
+  cfg.mode = MODE_THEME;
+  g_themeMode.saveAfterLoad(id);
+  g_themeMode.forgetRefusal();
+  appInvalidate();
+}
+static void installPackage(const char* id) {
+  g_themeMode.release(UINT32_MAX);
+  g_themeMode.forgetRefusal();
+}
+static void deletePackage(const char*) { g_themeMode.forgetRefusal(); }
+
+// ---- the tests -------------------------------------------------------------
+
+static void testALightThemeRuns() {
+  reset(MODE_THEME, Light);
+  frames(500);
+  CHECK(g_gfx.rows > 0);
+  CHECK(g_themeMode.error().length() == 0);
+  CHECK(cfg.themeId == Light && saves == 0);
+}
+
+static void testAFirstLoadRefusalClearsTheSetting() {
+  reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(cfg.themeId == "");
+  CHECK(saves == 1);
+  CHECK(g_themeMode.refusal() == Refused);
+  CHECK(g_gfx.rows == 0);
+}
+
+// Review point 3: MODE_THEME, no previous selection, a heavy theme stored at boot.
+// The refusal clears the setting inside service(), and the screen must then
+// say why, not stay on the title with no text.
+static void testRefusalBeforeBuildDrawsTheReason() {
+  reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(lastText() == Refused);
+  for (size_t i = 0; i < screen.size(); ++i) CHECK(screen[i].text != "");   // never the title alone
+}
+
+// Review point 1: a theme that passed and is released for a request is loaded
+// again at the next frame; if the heap of that moment is short it is a wait,
+// not a refusal, and the theme comes back when there is room.
+static void testARefusedReloadWaitsAndIsTriedAgain() {
+  reset(MODE_THEME, Heavy);
+  frames(9000);                                   // passes (8 s)
+  CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);
+  g_themeMode.release(UINT32_MAX);                // a request drops it
+  noRoomFor(Heavy);
+  frames(2000);
+  CHECK(cfg.themeId == Heavy);                    // no refusal, no change of the settings
+  CHECK(saves == 0);
+  CHECK(g_themeMode.refusal() == "");
+  CHECK(lastText() == Waiting);
+  const unsigned rows = g_gfx.rows;
+  roomFor(Heavy);                                 // the heap is back
+  frames(300);
+  CHECK(g_gfx.rows == rows);                      // but it waits for the delay, it does not retry at once
+  frames(10000);
+  CHECK(g_gfx.rows > rows);                       // and then the theme runs again
+  CHECK(g_themeMode.error().length() == 0);
+  CHECK(cfg.themeId == Heavy && saves == 0);
+}
+
+// Review point 2: installing or deleting another theme must not make the
+// running theme's reload a first load.
+static void testInstallingAnotherThemeKeepsThePass() {
+  install(Other, 1, 5);
+  reset(MODE_THEME, Heavy);
+  cfg.carouselTheme = true;
+  frames(9000);
+  installPackage(Other);                          // releases the running theme, as an upload does
+  noRoomFor(Heavy);                               // the heap right after an upload is the lowest
+  frames(2000);
+  CHECK(cfg.themeId == Heavy && cfg.carouselTheme);
+  CHECK(saves == 0);
+  CHECK(g_themeMode.refusal() == "");
+}
+static void testDeletingAnotherThemeKeepsThePass() {
+  reset(MODE_THEME, Heavy);
+  cfg.carouselTheme = true;
+  frames(9000);
+  g_themeMode.release(UINT32_MAX);
+  deletePackage(Other);
+  noRoomFor(Heavy);
+  frames(2000);
+  CHECK(cfg.themeId == Heavy && cfg.carouselTheme);
+  CHECK(saves == 0);
+}
+// The refusal of one theme stays when another theme is installed or deleted.
+static void testAnotherInstallKeepsAnEarlierRefusal() {
+  reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(g_themeMode.refusal() == Refused);
+  installPackage(Other);
+  CHECK(g_themeMode.refusal() == Refused);
+}
+// Installing the refused theme again is a new try.
+static void testReinstallingTheRefusedThemeClearsTheRefusal() {
+  reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(g_themeMode.refusal() == Refused);
+  installPackage(Heavy);
+  CHECK(g_themeMode.refusal() == "");
+}
+// A theme installed again under the ID that passed is a first load.
+static void testReinstallingTheRunningThemeIsAFirstLoad() {
+  reset(MODE_THEME, Heavy);
+  frames(9000);
+  installPackage(Heavy);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(cfg.themeId == "");
+  CHECK(saves == 1);
+}
+
+// Review point 4: a carousel dwell of 5 s is shorter than the 8 s watch. The
+// page change frees the theme (the heap is short), so the watch must go on
+// where it stopped, or the theme never passes.
+static void carouselCycle() {
+  plenty();
+  frames(5000);                                   // the theme's page is on screen
+  ESP.freeHeap = 6000;                            // the next page needs the heap
+  ESP.maxBlock = 2000;
+  g_themeMode.freeForRequest();                   // main.cpp's carouselNext() on the outgoing page
+}
+static void testAShortCarouselDwellStillPasses() {
+  reset(MODE_CAROUSEL, Heavy);
+  cfg.carouselTheme = true;
+  carouselCycle();
+  carouselCycle();
+  carouselCycle();                                // 15 s on screen, in three visits
+  noRoomFor(Heavy);                               // a request leaves the reload short
+  frames(2000);
+  CHECK(cfg.themeId == Heavy && cfg.carouselTheme);   // it passed: the reload does not clear the setting
+  CHECK(saves == 0);
+}
+static void testOneShortVisitIsNotAPass() {
+  reset(MODE_CAROUSEL, Heavy);
+  cfg.carouselTheme = true;
+  carouselCycle();                                // 5 s: not enough
+  noRoomFor(Heavy);
+  frames(2000);
+  CHECK(cfg.themeId == "" && !cfg.carouselTheme); // a first load, refused
+  CHECK(saves == 1);
+}
+
+// Review, smaller points: a settings change by another path ends what the
+// select request remembered.
+static void testAnotherPathForgetsThePreviousMode() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Heavy);
+  frames(2000);                                   // loaded, still in its watch
+  cfg.mode = MODE_USAGE;                          // the user saves another mode
+  appInvalidate();
+  cfg.mode = MODE_THEME;                          // and later comes back to the theme
+  appInvalidate();
+  noRoomFor(Heavy);
+  frames(1000);
+  CHECK(cfg.mode == MODE_THEME);                  // not put back to the stocks page over the newer choice
+  CHECK(cfg.themeId == "");
+}
+static void testAnotherPathDropsThePendingPick() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  frames(2000);
+  cfg.mode = MODE_USAGE;
+  appInvalidate();
+  cfg.mode = MODE_THEME;
+  appInvalidate();
+  frames(9000);                                   // it passes
+  CHECK(saves == 0);                              // the pick is not saved: another save already wrote the live settings
+}
+static void testASelectStillSavesAfterThePass() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  frames(1000);
+  CHECK(saves == 0);                              // not yet
+  frames(9000);
+  CHECK(saves == 1);                              // once
+  frames(2000);
+  CHECK(saves == 1);
+}
+static void testASelectRefusalPutsThePreviousModeBack() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Heavy);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(cfg.mode == MODE_STOCKS && cfg.themeId == "");
+  CHECK(saves == 1);
+}
+
+int main() {
+  install(Heavy, 32, 128);
+  install(Light, 1, 5);
+  CHECK(bytesFor(Heavy) + WifiReserveFreeHeap - 1 >= ThemeMode::ParseFreeHeap);   // a load starts, then is refused
+  CHECK(bytesFor(Light) + WifiReserveFreeHeap < 60000);
+  testALightThemeRuns();
+  testAFirstLoadRefusalClearsTheSetting();
+  testRefusalBeforeBuildDrawsTheReason();
+  testARefusedReloadWaitsAndIsTriedAgain();
+  testInstallingAnotherThemeKeepsThePass();
+  testDeletingAnotherThemeKeepsThePass();
+  testAnotherInstallKeepsAnEarlierRefusal();
+  testReinstallingTheRefusedThemeClearsTheRefusal();
+  testReinstallingTheRunningThemeIsAFirstLoad();
+  testAShortCarouselDwellStillPasses();
+  testOneShortVisitIsNotAPass();
+  testAnotherPathForgetsThePreviousMode();
+  testAnotherPathDropsThePendingPick();
+  testASelectStillSavesAfterThePass();
+  testASelectRefusalPutsThePreviousModeBack();
+  if (failures) {
+    std::printf("mode flow tests: %d failure(s)\n", failures);
+    return 1;
+  }
+  std::printf("mode flow tests passed\n");
+  return 0;
+}
