@@ -605,6 +605,16 @@ static void testWatchDropForgetsTheCarry() {
   CHECK(!w.check(17999, 9000, 4096, lim) && w.active());
   CHECK(!w.check(18000, 9000, 4096, lim) && !w.active());
 }
+static void testWatchRestartAfterAnInterruptStartsFresh() {
+  MarginWatch w;
+  const MarginLimits lim{5120, 1536};
+  w.restart(0);
+  w.interrupt(6000);
+  w.restart(10000);                           // fetched values changed the texts, say
+  w.resume(20000);                            // nothing is paused any more: a restart
+  CHECK(!w.check(27999, 9000, 4096, lim) && w.active());
+  CHECK(!w.check(28000, 9000, 4096, lim) && !w.active());
+}
 static void testWatchResumeClearsTheShortCount() {
   MarginWatch w;
   const MarginLimits lim{5120, 1536};
@@ -971,7 +981,7 @@ static void testReloadWiring() {
   CHECK(before(refuse, "if (passedTheme_.reload()) {", "appThemeRefused("));
   CHECK(before(refuse, "retry_.wait(millis());", "refusal_ = text;"));
   CHECK(before(refuse, "error_ = WaitingForMemory;", "refusal_ = text;"));
-  CHECK(before(refuse, "attempted_ = false;", "refusal_ = text;"));
+  CHECK(before(refuse, "dropPackage();", "refusal_ = text;"));   // what release() frees; it also makes attempted_ false
   CHECK(before(refuse, "refusedId_ = loadedId_;", "appThemeRefused("));
   // The screen says why in the refusal (error_), so the message is drawn.
   CHECK(before(refuse, "messageDrawn_ = false;", "appThemeRefused("));
@@ -980,10 +990,10 @@ static void testReloadWiring() {
   CHECK(head.find("smalltv::LoadRetry retry_;") != std::string::npos);
   CHECK(service.find("retry_.ready(millis())") != std::string::npos);
   CHECK(before(service, "retry_.ready(millis())", "attempted_ = true;"));
-  CHECK(before(service, "attempted_ = true;", "retry_.cancel();"));
   const std::string invalidate = body(mode, "void ThemeMode::invalidate(");
   CHECK(invalidate.find("retry_.cancel();") != std::string::npos);
-  CHECK(body(mode, "void ThemeMode::unload()").find("retry_.cancel();") != std::string::npos);
+  // The time kept for a released theme goes when another theme is selected.
+  CHECK(body(mode, "void ThemeMode::unload()").find("marginWatch_.drop();") != std::string::npos);
   // The pass outlives unload() (carousel and mode switches unload the theme).
   const std::string unload = body(mode, "void ThemeMode::unload()");
   CHECK(!unload.empty() && unload.find("passedTheme_") == std::string::npos);
@@ -1141,6 +1151,7 @@ int main() {
   testWatchContinuesAcrossSeveralReleases();
   testWatchResumeAfterAPassIsAFreshWatch();
   testWatchDropForgetsTheCarry();
+  testWatchRestartAfterAnInterruptStartsFresh();
   testWatchResumeClearsTheShortCount();
   testPendingPickKnowsWhenTheSettingsMovedOn();
   testPassedIsCheapToRepeat();

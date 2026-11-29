@@ -47,7 +47,18 @@ struct Message {
 };
 static std::vector<Message> screen;   // every gfxMessage() call, oldest first
 void gfxMessage(const char* title, const char* msg, uint16_t) { screen.push_back({title, msg}); }
-bool clockNow(struct tm&) { return false; }
+// clockNow() runs once per frame while a theme is loaded, after the load and
+// before the margin is read: the test can let the heap fall there, as a
+// fetched value or a request would, so that the check after the load (and not
+// the one before the build) is what refuses.
+static bool heapFallsInTheFrame = false;
+bool clockNow(struct tm&) {
+  if (heapFallsInTheFrame) {
+    ESP.freeHeap = 3000;
+    ESP.maxBlock = 2000;
+  }
+  return false;
+}
 bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>&) { return false; }
 
 static Settings cfg;       // the live settings (g_settings in main.cpp)
@@ -64,7 +75,11 @@ void appThemeRefused(smalltv::PassedTheme& history, bool hasPrev, uint8_t prevMo
   ++saves;
   appInvalidate();
 }
-void appThemeAccepted() { ++saves; }
+static bool saveWorks = true;
+void appThemeAccepted() {
+  ++saves;
+  if (!saveWorks) g_themeMode.saveFailed();
+}
 
 // ---- packages and the device ---------------------------------------------
 
@@ -143,14 +158,14 @@ static void selectTheme(const char* id) {
   cfg.themeId = id;
   cfg.mode = MODE_THEME;
   g_themeMode.saveAfterLoad(id);
-  g_themeMode.forgetRefusal();
+  g_themeMode.clearRefusal(id);
   appInvalidate();
 }
 static void installPackage(const char* id) {
   g_themeMode.release(UINT32_MAX);
-  g_themeMode.forgetRefusal();
+  g_themeMode.forgetRefusal(id);
 }
-static void deletePackage(const char*) { g_themeMode.forgetRefusal(); }
+static void deletePackage(const char* id) { g_themeMode.forgetRefusal(id); }
 
 // ---- the tests -------------------------------------------------------------
 
@@ -328,6 +343,114 @@ static void testASelectStillSavesAfterThePass() {
   frames(2000);
   CHECK(saves == 1);
 }
+// A new pick clears the refusal of an earlier one, whatever theme that was.
+static void testASelectClearsAnEarlierRefusal() {
+  install(Other, 1, 5);
+  reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(g_themeMode.refusal() == Refused);
+  plenty();
+  selectTheme(Other);
+  CHECK(g_themeMode.refusal() == "");
+  frames(500);
+  CHECK(g_themeMode.error().length() == 0);
+}
+// A failed save of the picked theme is said, not silent.
+static void testAFailedSaveOfThePickIsSaid() {
+  reset(MODE_STOCKS, "");
+  saveWorks = false;
+  selectTheme(Light);
+  frames(10000);
+  saveWorks = true;
+  CHECK(g_themeMode.refusal() != "");
+  CHECK(g_themeMode.error() == g_themeMode.refusal());
+  CHECK(cfg.themeId == Light);                    // the theme keeps running
+  CHECK(g_gfx.rows > 0);
+}
+// The wait ends at a settings change (the retry delay is for a heap that has
+// not moved).
+static void testASettingsChangeEndsTheWait() {
+  reset(MODE_THEME, Heavy);
+  frames(9000);
+  g_themeMode.release(UINT32_MAX);
+  noRoomFor(Heavy);
+  frames(500);                                    // a wait begins
+  CHECK(lastText() == Waiting);
+  const unsigned rows = g_gfx.rows;
+  roomFor(Heavy);
+  appInvalidate();                                // a config save
+  frames(200);
+  CHECK(g_gfx.rows > rows);                       // loaded at once, no delay
+}
+// A text that is new is drawn even when another one was on the screen.
+static void testANewErrorIsDrawnAfterAWait() {
+  reset(MODE_THEME, "ghost");                     // no such package
+  ESP.freeHeap = 3000;                            // a load cannot start yet
+  ESP.maxBlock = 2000;
+  frames(300);
+  CHECK(lastText() == Waiting);
+  plenty();
+  frames(300);
+  CHECK(lastText() == "Theme file not found");
+}
+// The time a theme was on screen belongs to that theme: another one picked
+// after a release starts its own watch.
+static void testAnotherThemeStartsItsOwnWatch() {
+  reset(MODE_THEME, Heavy);
+  frames(5000);                                   // 5 s of the first theme's watch
+  ESP.freeHeap = 6000;
+  ESP.maxBlock = 2000;
+  g_themeMode.freeForRequest();                   // released
+  plenty();
+  saves = 0;
+  selectTheme(Light);
+  frames(5000);                                   // the picked theme has been on screen 5 s
+  CHECK(saves == 0);                              // not the 8 s it needs (3 s would do with the other's carry)
+  frames(4000);
+  CHECK(saves == 1);
+}
+// A new pick of the running theme makes its next load a first load.
+static void testAPickOfTheRunningThemeIsAFirstLoad() {
+  reset(MODE_THEME, Heavy);
+  frames(9000);
+  selectTheme(Heavy);
+  g_themeMode.release(UINT32_MAX);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(cfg.themeId == "");                       // refused as a first load
+  CHECK(g_themeMode.refusal() == Refused);
+}
+// The check after the load, for a reload (a wait) and for a first load (a
+// refusal that takes the theme out of the settings).
+static void testTheNetRefusesAReloadAsAWait() {
+  reset(MODE_THEME, Heavy);
+  cfg.carouselTheme = true;
+  frames(9000);
+  g_themeMode.release(UINT32_MAX);
+  roomFor(Heavy);
+  heapFallsInTheFrame = true;
+  frames(1000);                                   // loads, then the heap falls: 3 short readings
+  heapFallsInTheFrame = false;
+  CHECK(cfg.themeId == Heavy && cfg.carouselTheme);
+  CHECK(saves == 0);
+  CHECK(g_themeMode.refusal() == "");
+  CHECK(lastText() == Waiting);
+  roomFor(Heavy);
+  const unsigned rows = g_gfx.rows;
+  frames(10000);
+  CHECK(g_gfx.rows > rows);                       // and it runs again
+}
+static void testTheNetRefusesAFirstLoad() {
+  reset(MODE_THEME, Heavy);
+  roomFor(Heavy);
+  heapFallsInTheFrame = true;
+  frames(1000);
+  heapFallsInTheFrame = false;
+  CHECK(cfg.themeId == "");
+  CHECK(saves == 1);
+  CHECK(g_themeMode.refusal() == Refused);
+}
 static void testASelectRefusalPutsThePreviousModeBack() {
   reset(MODE_STOCKS, "");
   selectTheme(Heavy);
@@ -356,6 +479,14 @@ int main() {
   testAnotherPathForgetsThePreviousMode();
   testAnotherPathDropsThePendingPick();
   testASelectStillSavesAfterThePass();
+  testASelectClearsAnEarlierRefusal();
+  testAFailedSaveOfThePickIsSaid();
+  testASettingsChangeEndsTheWait();
+  testANewErrorIsDrawnAfterAWait();
+  testAnotherThemeStartsItsOwnWatch();
+  testAPickOfTheRunningThemeIsAFirstLoad();
+  testTheNetRefusesAReloadAsAWait();
+  testTheNetRefusesAFirstLoad();
   testASelectRefusalPutsThePreviousModeBack();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
