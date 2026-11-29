@@ -50,10 +50,11 @@ class ThemeMode : public DisplayMode {
   // DisplayMode::freeForRequest(), before a settings read, save or import.
   // A save needs about 7 KB of heap (#35's measurement on a SmallTV-Ultra)
   // plus the same 1 KB of network slack as ParseFreeHeap, and builds a
-  // 2.4 KB settings document. On the ESP8266 with a
-  // theme running that is not free, so the theme is released; on the ESP32
-  // boards it always is, and the theme stays.
-  static constexpr uint32_t RequestFreeHeap = 8192;
+  // 2.4 KB settings document, next to a heap copy of the previous settings
+  // (SettingsTransaction.h; 1,060 B on the ESP8266, 1,280 B allowed here).
+  // On the ESP8266 with a theme running that is not free, so the theme is
+  // released; on the ESP32 boards it always is, and the theme stays.
+  static constexpr uint32_t RequestFreeHeap = 8192 + 1280;
   static constexpr uint32_t RequestLargestBlock = 3072;
   void freeForRequest() override { release(RequestFreeHeap, RequestLargestBlock); }
  private:
