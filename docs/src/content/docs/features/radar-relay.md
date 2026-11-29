@@ -7,6 +7,8 @@ An ESP8266 SmallTV can no longer read adsb.fi or adsb.lol itself. Both feeds now
 
 A relay fixes it. The relay fetches the feed over HTTPS and passes it to the SmallTV over plain HTTP, which needs almost no memory on the device. The ESP32 boards do not need one.
 
+On the ESP8266 the relay needs firmware 3.14.1 or later. 3.14.0 cannot send any radar request, so every poll fails with `connect failed` and `http` -2 ([#161](https://github.com/giovi321/smalltv-mod/pull/161)).
+
 Pick the setup that matches what you already run. Each one is a single file in [`tools/radar-relay`](https://github.com/giovi321/smalltv-mod/tree/main/tools/radar-relay).
 
 | You run | File | Reads the device's position |
