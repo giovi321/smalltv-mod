@@ -47,6 +47,16 @@ A file cannot read the SmallTV's query, so you write the position and radius int
 
 This only works if the SmallTV can reach Home Assistant over plain HTTP. If Home Assistant serves HTTPS itself, use another relay. A SmallTV on its own VLAN often can already, because it reaches the MQTT broker or Home Assistant for the [Home Assistant screens](/smalltv-mod/features/ha/).
 
+Anything in `www` is served without a login to whoever can reach Home Assistant. If your Home Assistant is reachable from the internet, so is this file, and the aircraft around you show roughly where you live. Give the file a name nobody can guess, for example `smalltv-radar-<32 random hex characters>.json`, in both the automation and the SmallTV's URL. If a reverse proxy publishes Home Assistant, also block the path there, for example in Apache:
+
+```
+<LocationMatch "^/local/smalltv-radar">
+    Require all denied
+</LocationMatch>
+```
+
+The SmallTV reads Home Assistant directly on the LAN, so the block does not affect it.
+
 Home Assistant serves `/local/` files with a long cache lifetime. The SmallTV does not cache, but a browser you use to check the file may show an old copy: reload it without the cache.
 
 ## nginx or Apache

@@ -7,6 +7,12 @@
 #
 #   http://<home-assistant-host>:8123/local/smalltv-radar.json
 #
+# Anything in www is served without a login. If Home Assistant is reachable
+# from the internet, so is this file, and the aircraft show roughly where you
+# live. Replace smalltv-radar.json with a name nobody can guess, such as
+# smalltv-radar-<32 random hex characters>.json, here and in the SmallTV's
+# URL. Behind a reverse proxy, also block /local/smalltv-radar there.
+#
 # This works only if the SmallTV can reach Home Assistant over plain HTTP.
 # If Home Assistant serves HTTPS itself (ssl_certificate in its http: block),
 # use another relay.
