@@ -3,7 +3,7 @@ title: Settings explained
 description: Every tab in the settings page, and every option in it, in plain language.
 ---
 
-The settings page is a single page with tabs across the top: Status, WiFi, Display, Ticker, Clawdmeter, Radar, Home Assistant, System. Not every device has all of them: the lean ESP8266 image, for example, has no Clawdmeter or Home Assistant tab. This page goes through each tab. For the technical reference (data source details, exact request formats) see [Data sources](/smalltv-mod/reference/data-sources/) and each mode's own page.
+The settings page is a single page with tabs across the top: Status, WiFi, Display, Ticker, Clawdmeter, Radar, Rain, Home Assistant, System. Not every device has all of them: the lean ESP8266 image has no Clawdmeter or Home Assistant tab, and the NM-TV-154's `-esp32-wg` image has no Rain tab. This page goes through each tab. For the technical reference (data source details, exact request formats) see [Data sources](/smalltv-mod/reference/data-sources/) and each mode's own page.
 
 One button applies everything: **Save settings**, at the bottom of the page, under every tab. Nothing you type takes effect until you press it. If a save fails, a message on the page says why, and the device keeps its previous settings.
 
@@ -29,7 +29,7 @@ Networks must be 2.4 GHz. If your network is not in the scan, see [Troubleshooti
 
 ## Display
 
-**Mode**: which feature is on screen (Ticker, Clawdmeter, Radar, Home Assistant or Theme clock), named after the tab that configures it. Or pick **Carousel** to rotate between the modes you tick below it, staying on each for the number of seconds you set (30 by default). **Theme clock** starts unticked in the carousel. Tick it once a theme is installed. Each mode has its own tab whether or not it is active, so you can set up the ticker and the radar first and switch to Carousel once both are ready.
+**Mode**: which feature is on screen (Ticker, Clawdmeter, Radar, Rain, Home Assistant or Theme clock), named after the tab that configures it. Or pick **Carousel** to rotate between the modes you tick below it, staying on each for the number of seconds you set (30 by default). **Theme clock** and **Rain** start unticked in the carousel. Tick Theme clock once a theme is installed. Each mode has its own tab whether or not it is active, so you can set up the ticker and the radar first and switch to Carousel once both are ready.
 
 **Theme clocks**: pick an installed clock face and press **Use theme**, remove one with **Remove**, or choose a `.stheme` file and press **Install .stheme** to add one. Themes are made in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/), and the format is in [Theme clocks](/smalltv-mod/features/themes/). The lean ESP8266 image leaves this card out.
 
@@ -70,11 +70,21 @@ Two fields: the address of the daemon on your PC (the small program that reads y
 
 **Home location**: your latitude and longitude in decimal degrees, the point the radar is centred on. Until these are set, the radar screen shows "Set home location" instead of a scope.
 
-**Range & data**: how far the scope reaches, in kilometres or miles, how often it refreshes, and the aircraft data source: the free adsb.lol or adsb.fi services (no setup needed) or your own webhook. [Plane radar](/smalltv-mod/features/radar/) explains all three sources.
+**Range & data**: how far the scope reaches, in kilometres or miles, how often it refreshes, and the aircraft data source: the free adsb.lol or adsb.fi services (no setup needed) or your own webhook. [Plane radar](/smalltv-mod/features/radar/) explains all three sources. On the ESP8266 the two free services no longer work directly, so it needs the webhook and a [relay](/smalltv-mod/features/radar-relay/). On the ESP8266, 3.14.0 sends no radar request at all, the webhook's included, so every poll ends in `connect failed` with `http` -2. The fix ([#161](https://github.com/giovi321/smalltv-mod/pull/161)) is in 3.14.1. Firmware up to 3.13.1 is not affected.
 
 **What to show**: the size of the markers and labels, a minimum altitude below which aircraft are hidden (to filter out ground traffic at a nearby airport), and separate toggles for callsign/altitude labels, speed vectors and the rim dots for traffic beyond the outer ring.
 
 **Airports**: up to six, each an ICAO code (for example `LSZH` for Zurich) with its own latitude and longitude, drawn as small markers on the scope.
+
+## Rain
+
+The rain radar: the last 2 hours of rain around a point, from RainViewer, looped as an animation. Not in the NM-TV-154's `-esp32-wg` image. [Rain radar](/smalltv-mod/features/rain/) has the details.
+
+**Home location**: "Use the device location" (on by default) centres the radar on the location set in the Display tab's Clock & night mode card. Untick it to enter a latitude and longitude for the radar only. At 0/0 the screen asks you to set a location.
+
+**Range & cadence**: the outer ring radius (10 to 100 km), kilometres or miles, how often the frames are fetched (900 seconds by default, 600 at least), and how long each frame stays on screen in the loop.
+
+**What to show**: the size of the texts and city markers (Small, Medium or Large), the nearby cities as reference markers, and the wind arrow (off, at cloud level or at the ground) with its speed unit. The wind arrow makes one more request per refresh, to Open-Meteo.
 
 ## Home Assistant
 

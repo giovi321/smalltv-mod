@@ -29,7 +29,7 @@ Callsigns are placed nearest first, and a label that would overlap one already o
 
 There are three choices in the Radar tab. Two fetch a free open-data feed directly from the device. The third goes through a proxy on your own network.
 
-### adsb.lol, the default on the ESP8266
+### adsb.lol, the default setting on the ESP8266
 
 The device fetches the free [adsb.lol](https://adsb.lol) API directly over HTTPS, one request per refresh:
 
@@ -65,10 +65,10 @@ These outcomes have known causes on the ESP8266:
 
 - `server needs 16 KB TLS records`: the direct feed does not negotiate MFLN (see [Which direct feed to pick](#which-direct-feed-to-pick)). Set up a [relay](/smalltv-mod/features/radar-relay/) and switch the source to the webhook. Firmware older than this message shows `connect failed` with `http` -4 on every poll for the same cause
 - `skipped, low heap`: the radar starts a TLS handshake only when a 16,000-byte contiguous block is free (shown in the Status tab next to Free heap). If you do not use Home Assistant screens, leave the broker host blank in the Home Assistant tab and restart (v3.5.0 or later), which gives back about 6.5 KB. Otherwise install `smalltv-mod-firmware-lean.bin`, which compiles out Home Assistant screens, the usage meter and theme clocks (see [Which release file to download](/smalltv-mod/reference/release-assets/)), or use the webhook below: a LAN URL over plain HTTP skips this TLS check
-- `no aircraft in feed` on every poll while flightradar shows a full sky: older firmware could misparse chunked responses as empty. Radar requests use HTTP/1.1 and decode chunked bodies before parsing JSON
+- `no aircraft in feed` on every poll while flightradar shows a full sky: firmware before 2.12.1 misparsed adsb.fi's chunked responses as empty. 2.12.1 to 3.13.1 avoid chunked replies (HTTP/1.0, and HTTP/1.1 for adsb.lol from 3.5.1, which it answers unchunked). From 3.14.0 radar requests use HTTP/1.1 and decode chunked bodies before parsing JSON
 - `http error` with code `426` on every poll with adsb.lol: firmware before v3.5.1 sent adsb.lol an HTTP/1.0 request, which adsb.lol refuses. Update to v3.5.1 or later, or switch the source to the webhook
 - `parse failed, JSON NoMemory`: the bounded parser could not get the memory it needed, or a single retained value was too large
-- `connect failed`: a negative HTTPClient result, which covers connection refusal, connection loss and an idle-read timeout as well as failure to open a socket
+- `connect failed`: a negative HTTPClient result, which covers connection refusal, connection loss and an idle-read timeout as well as failure to open a socket. With `http` -2 on every poll on 3.14.0, the webhook included, the firmware never sent the request; the fix ([#161](https://github.com/giovi321/smalltv-mod/pull/161)) is in 3.14.1
 - `encoding error`: the server sent a transfer encoding the HTTP client does not support
 - `poll timed out`: the response used up the configured HTTP timeout, even if bytes were still arriving
 
@@ -80,11 +80,11 @@ Point a small proxy at either feed and return its JSON over plain HTTP. [Plane r
 GET <webhookUrl>?lat=<lat>&lon=<lon>&dist=<km>
 ```
 
-It accepts the public feeds' `{"ac":[ ... ]}` shape or a local receiver's `{"aircraft":[ ... ]}` shape, with these fields per aircraft: `lat`, `lon`, `track`, `gs`, `flight`, `hex`, `alt_baro`. The proxy does the filtering and the TLS handshake. This is the most reliable setup on the ESP8266.
+It accepts the public feeds' `{"ac":[ ... ]}` shape or a local receiver's `{"aircraft":[ ... ]}` shape, with these fields per aircraft: `lat`, `lon`, `track`, `gs`, `flight`, `hex`, `alt_baro`. The proxy does the filtering and the TLS handshake. This is the most reliable setup on the ESP8266. On the ESP8266, 3.14.0 sends no radar request at all, the webhook's included, so every poll ends in `connect failed` with `http` -2. The fix ([#161](https://github.com/giovi321/smalltv-mod/pull/161)) is in 3.14.1. Firmware up to 3.13.1 is not affected.
 
 ### Local readsb / dump1090 receiver
 
-The Custom webhook source can read a receiver's `aircraft.json` directly over plain HTTP on your LAN, without a proxy or external API. Typical paths are `http://<receiver>/tar1090/data/aircraft.json` for tar1090 and `http://<receiver>/skyaware/data/aircraft.json` for dump1090-fa / SkyAware. The port and path depend on the receiver's web server configuration. The appended lat/lon/dist query parameters do not filter the receiver's static JSON file.
+The Custom webhook source can read a receiver's `aircraft.json` directly over plain HTTP on your LAN, without a proxy or external API. Typical paths are `http://<receiver>/tar1090/data/aircraft.json` for tar1090 and `http://<receiver>/skyaware/data/aircraft.json` for dump1090-fa / SkyAware. The port and path depend on the receiver's web server configuration. The appended lat/lon/dist query parameters do not filter the receiver's static JSON file. The `{"aircraft":[...]}` shape is read from 3.14.0, so on the ESP8266 this needs 3.14.1 (see above).
 
 ## Parsing and failure handling
 

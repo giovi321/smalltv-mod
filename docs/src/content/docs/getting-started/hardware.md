@@ -45,7 +45,7 @@ The product photos show each unit's stock firmware, and the screen style varies 
 | WireGuard VPN | not available on this chip |
 | Build env | `smalltv`, or `smalltv_lean` |
 
-Two images are published for this board. `smalltv-mod-firmware.bin` has every feature. `smalltv-mod-firmware-lean.bin` is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 8 KB more heap. This matters only on this board: the ESP8266 shares one 80 KB arena between static allocations and the heap, and the radar and cash.ch fetches both refuse to start a TLS handshake when the heap runs short. [Which release file to download](/smalltv-mod/reference/release-assets/) covers when to pick which.
+Two images are published for this board. `smalltv-mod-firmware.bin` has every feature. `smalltv-mod-firmware-lean.bin` is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 7 KB more heap (7,240 bytes less static RAM, measured after 3.12.0). This matters only on this board: the ESP8266 shares one 80 KB arena between static allocations and the heap, and the radar and cash.ch fetches both refuse to start a TLS handshake when the heap runs short. [Which release file to download](/smalltv-mod/reference/release-assets/) covers when to pick which.
 
 ### Pin map
 
@@ -105,7 +105,7 @@ The pins are set in `src/board_esp32c2.h`. The panel needs SPI mode 3 and its co
 
 Two images are published for this board, and they differ in the WireGuard client. `smalltv-mod-firmware-esp32.bin` leaves it out. `smalltv-mod-firmware-esp32-wg.bin` compiles it in and leaves out the [rain radar](/smalltv-mod/features/rain/), because the two do not fit the slot together. Both have every other feature, run the same code and use the same partition table.
 
-The split comes from flash size. The 4 MB layout gives each OTA slot 1,572,864 bytes, and with the client the classic ESP32 image is about 36 KB larger than the ESP32-C2's. The v3.10.0 images measure 1,483,136 bytes (94.3%) without the client and 1,529,104 bytes (97.2%) with it, so the tunnel costs 45,968 bytes and leaves 43,760 free. Both fit. The slot cannot grow without a new partition table, and a device in the field cannot install one over the air. The free room in the plain image is all this board will ever have for future firmware growth, and the tunnel uses about half of it.
+The split comes from flash size. The 4 MB layout gives each OTA slot 1,572,864 bytes, and this board's image is the tightest fit of the ESP32 boards. On v3.10.0, before the rain radar existed, the same code built about 36 KB larger on the classic ESP32 than on the ESP32-C2, and the client cost 45,968 bytes: 1,483,136 bytes without it and 1,529,104 bytes with it. With both the client and the rain radar the image would leave about 4 KB free, under the 8 KB that CI requires, which is why `-esp32-wg` leaves rain out. On v3.14.0 the plain image is 1,549,680 bytes (98.5%, 23,184 free) and `-esp32-wg` is 1,541,888 bytes (98.0%, 30,976 free). The slot cannot grow without a new partition table, and a device in the field cannot install one over the air.
 
 Take `-esp32-wg` if you want to reach the device from outside your LAN, and the plain image otherwise. Switching later is a manual upload in the System tab without a cable, because the two images share a partition table. [Which release file to download](/smalltv-mod/reference/release-assets/#switch-a-device-from-one-variant-to-the-other) walks through it.
 
@@ -138,7 +138,7 @@ The pins are set in `src/board_esp32.h`.
 | WireGuard VPN | included |
 | Build env | `smalltv_esp32_8mb` |
 
-GeekMagic's higher-end model has the same cube and panel, with a classic ESP32 and 8 MB flash. That doubles the OTA app slots (2.125 MB each) and leaves about 3.7 MB for LittleFS. The partition layout matches the stock firmware's, verified on a live device.
+GeekMagic's higher-end model has the same cube and panel, with a classic ESP32 and 8 MB flash. Its OTA app slots are 2,228,224 bytes (2.125 MB) each, about 1.4 times the 1,572,864 bytes of the 4 MB boards, and about 3.7 MB is left for LittleFS. The partition layout matches the stock firmware's, verified on a live device.
 
 Unlike the ESP32-C2 board it has no USB-serial chip, and the USB-C port is power only. The first install goes over the air from the stock web UI. Serial access means opening the case and wiring a 3.3 V USB-UART adapter to the internal header (see [Flashing](/smalltv-mod/getting-started/flashing/#smalltv-pro-classic-esp32-8-mb)).
 

@@ -28,7 +28,7 @@
 
 > Not affiliated with GeekMagic or Anthropic. This firmware replaces the stock firmware entirely.
 
-The GeekMagic SmallTV is a cheap desk cube with a 1.54" colour screen, an ESP chip and a USB-C port. This firmware replaces the stock apps. It shows a stock and crypto ticker with prices, change and a sparkline, a Claude usage meter with an animated mascot and your 5-hour and 7-day usage bars, and a live plane radar centred on your location from a free public feed. One image carries all three. You switch between them in a built-in web UI and update over WiFi.
+The GeekMagic SmallTV is a cheap desk cube with a 1.54" colour screen, an ESP chip and a USB-C port. This firmware replaces the stock apps. It shows a stock and crypto ticker with prices, change and a sparkline, a Claude usage meter with an animated mascot and your 5-hour and 7-day usage bars, a live plane radar centred on your location, and a rain radar of the last 2 hours around you. You switch between them, and the Home Assistant screens and theme clocks below, in a built-in web UI, and the device updates over WiFi. Not every image has every feature: see [Get the firmware](#get-the-firmware).
 
 One codebase builds for four board targets, as six firmware images covering six devices:
 
@@ -85,7 +85,7 @@ An animated pixel mascot plus your 5-hour and 7-day usage as large percentages w
 
 ### Plane radar
 
-A scope centred on your location shows nearby aircraft as heading triangles, speed vectors and callsign or altitude labels, from the free [adsb.lol](https://adsb.lol) or [adsb.fi](https://adsb.fi) APIs or a LAN webhook. Marker size, an altitude filter, label decluttering and [the radar colours](https://giovi321.github.io/smalltv-mod/features/radar/#display-options) are configurable. The default colours match the original palette.
+A scope centred on your location shows nearby aircraft as heading triangles, speed vectors and callsign or altitude labels, from the free [adsb.lol](https://adsb.lol) or [adsb.fi](https://adsb.fi) APIs or a LAN webhook. Marker size, an altitude filter, label decluttering and [the radar colours](https://giovi321.github.io/smalltv-mod/features/radar/#display-options) are configurable. The default colours match the original palette. On the ESP8266 neither public feed works directly since November 2026 ([#140](https://github.com/giovi321/smalltv-mod/issues/140)), so it needs a [relay](https://giovi321.github.io/smalltv-mod/features/radar-relay/) on your network. On the ESP8266, 3.14.0 sends no radar request at all, the webhook's included, so every poll ends in `connect failed` with `http` -2. The fix ([#161](https://github.com/giovi321/smalltv-mod/pull/161)) is in 3.14.1. Firmware up to 3.13.1 is not affected.
 
 ### Rain radar
 
@@ -184,7 +184,7 @@ The method depends on your board. These are the short steps. The [Flashing guide
 
 ### SmallTV (ESP8266)
 
-The stock firmware has an OTA updater, so you can install without opening the device. Find its IP, browse to `http://<device-ip>/update`, and upload `smalltv-mod-firmware.bin`. Or upload `smalltv-mod-firmware-lean.bin`, which drops Home Assistant screens, the usage meter and theme clocks for about 8 KB more heap. Back up the stock image first if you might want it back.
+The stock firmware has an OTA updater, so you can install without opening the device. Find its IP, browse to `http://<device-ip>/update`, and upload `smalltv-mod-firmware.bin`. Or upload `smalltv-mod-firmware-lean.bin`, which drops Home Assistant screens, the usage meter and theme clocks for about 7 KB more heap. Back up the stock image first if you might want it back.
 
 ### SmallTV-ultra
 
@@ -238,7 +238,7 @@ The full docs are at [giovi321.github.io/smalltv-mod](https://giovi321.github.io
 - If you received a device that is already set up, start at the [user manual](https://giovi321.github.io/smalltv-mod/manual/quick-start/). It assumes no technical background
 - [Hardware and variants](https://giovi321.github.io/smalltv-mod/getting-started/hardware/) with pin maps for every board
 - [Flashing](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) and [first-time setup](https://giovi321.github.io/smalltv-mod/getting-started/setup/)
-- The three modes: [ticker](https://giovi321.github.io/smalltv-mod/features/ticker/), [Claude usage](https://giovi321.github.io/smalltv-mod/features/usage/), [plane radar](https://giovi321.github.io/smalltv-mod/features/radar/)
+- The modes: [ticker](https://giovi321.github.io/smalltv-mod/features/ticker/), [Claude usage](https://giovi321.github.io/smalltv-mod/features/usage/), [plane radar](https://giovi321.github.io/smalltv-mod/features/radar/) with its [relay for the ESP8266](https://giovi321.github.io/smalltv-mod/features/radar-relay/), [rain radar](https://giovi321.github.io/smalltv-mod/features/rain/)
 - [WireGuard VPN](https://giovi321.github.io/smalltv-mod/features/wireguard/) for reaching the device from outside your network, and [Notifications](https://giovi321.github.io/smalltv-mod/features/notify/) for pushing an alert to the screen
 - [Theme clocks](https://giovi321.github.io/smalltv-mod/features/themes/), designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/)
 - [Home Assistant screens](https://giovi321.github.io/smalltv-mod/features/ha/) and [sunrise and sunset brightness](https://giovi321.github.io/smalltv-mod/features/sun/)
@@ -264,13 +264,13 @@ pio run -e smalltv_c2 -t upload    # build + flash the C2 over USB-C
 pio device monitor -e smalltv_c2   # serial logs @ 115200
 ```
 
-The six images and the loader build from one codebase. Two build flags let a fork add a version suffix or leave out the GitHub self-update: see [Build options for forks](https://giovi321.github.io/smalltv-mod/reference/building/#build-options-for-forks). Chip differences live in `src/Platform.h` and the per-board pin headers (`src/board_esp8266.h`, `src/board_esp32c2.h`, `src/board_esp32.h`, `src/board_esp32_pro.h`). The three feature modes and the web UI are the same on all of them. `src/Target.h` checks that each env selects exactly one chip, and CI fails any image left with less than 8 KB free in its update slot. See [Building from source](https://giovi321.github.io/smalltv-mod/reference/building/) for the project layout and the ESP32 toolchain notes.
+The six images and the loader build from one codebase. Two build flags let a fork add a version suffix or leave out the GitHub self-update: see [Build options for forks](https://giovi321.github.io/smalltv-mod/reference/building/#build-options-for-forks). Chip differences live in `src/Platform.h` and the per-board pin headers (`src/board_esp8266.h`, `src/board_esp32c2.h`, `src/board_esp32.h`, `src/board_esp32_pro.h`). The feature code and the web UI are shared by all of them, but the images differ in which features they compile in: the lean ESP8266 image leaves out Home Assistant screens, the usage meter and theme clocks, only the ESP32-C2, SmallTV Pro and `-esp32-wg` images have the WireGuard client, and the `-esp32-wg` image leaves out the rain radar. The web UI hides the tabs of the features an image lacks. `src/Target.h` checks that each env selects exactly one chip, and CI fails any image left with less than 8 KB free in its update slot. See [Building from source](https://giovi321.github.io/smalltv-mod/reference/building/) for the project layout and the ESP32 toolchain notes.
 
 The PC-side usage daemon lives in its own repo: [clawdmeter-daemon](https://github.com/giovi321/clawdmeter-daemon).
 
 ## Related projects
 
-[SmallTV Pomodoro](https://github.com/davicorrea0/smalltv-pomodoro) is a separate alternative firmware for the SmallTV-ultra (ESP8266): a Pomodoro timer with a pixel-art tomato, installable clock faces, a weather forecast, a photo and GIF album, and a web panel in English, Portuguese, and Spanish. It replaces the stock firmware as this one does, so a device runs one or the other. The two projects are working on a shared theme format so that a clock face designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/) runs on both ([#31](https://github.com/giovi321/smalltv-mod/issues/31)). SmallTV Pomodoro is GPL-3.0 licensed.
+[SmallTV Pomodoro](https://github.com/davicorrea0/smalltv-pomodoro) is a separate alternative firmware for the SmallTV-ultra (ESP8266): a Pomodoro timer with a pixel-art tomato, installable clock faces, a weather forecast, a photo and GIF album, and a web panel in English, Portuguese, and Spanish. It replaces the stock firmware as this one does, so a device runs one or the other. Theme spec 2 was worked out with that project in [#31](https://github.com/giovi321/smalltv-mod/issues/31) (closed in November 2026, every item on `main`), with the aim that a clock face designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/) runs on both. SmallTV Pomodoro is GPL-3.0 licensed.
 
 ## Credits and references
 

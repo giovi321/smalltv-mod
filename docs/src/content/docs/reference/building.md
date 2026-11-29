@@ -45,7 +45,7 @@ Three more buffers come from the heap only while their feature is used, so a sta
 
 Both ESP8266 images keep Arduino_GFX's YCbCr lookup tables (6,804 bytes) in flash instead of DRAM. The library declares them as plain `static const` arrays, which the ESP8266 copies into DRAM, and its virtual `writeYCbCrPixels` keeps them although the firmware never calls it. `tools/patch_gfx_ycbcr.py`, a `pre:` script of the ESP8266 envs, patches the installed library before each build: the tables get `PROGMEM` and the function reads them with `pgm_read_word`. The script checks the hash of each file first and stops the build if the library is not the pinned 1.6.9, so a version bump needs the patch reviewed. CI checks that no table is left in DRAM (`python3 tools/ci_checks.py ycbcr`).
 
-The free heap decides whether the HTTPS fetches run at all. The radar (`features/radar/RadarClient.cpp`) and a cash.ch quote (`features/ticker/StockClient.cpp`) skip their fetch unless a 16,000-byte contiguous block is available, which is what the BearSSL handshake allocates. A Yahoo quote skips its fetch unless the free heap is at least its receive buffer plus 12,000 bytes. All of them skip without an error instead of crashing, so a device below the threshold shows an empty scope or a blank ticker. On a busy LAN, or over a weak link where retransmissions keep the WiFi queues full, the standard build can drop below both thresholds.
+The free heap decides whether the HTTPS fetches run at all. The radar (`features/radar/RadarClient.cpp`) and a cash.ch quote (`features/ticker/StockClient.cpp`) skip their fetch unless a 16,000-byte contiguous block is available, which is what the BearSSL handshake allocates. A Yahoo quote, like every TLS handshake from v3.13.0 (`src/TlsGate.h`), skips its fetch unless the free heap covers its receive buffer plus 15,700 bytes for the handshake and 5,120 bytes kept for the WiFi SDK, and the largest block holds 6,400 bytes. All of them skip without an error instead of crashing, so a device below the threshold shows an empty scope or a blank ticker. On a busy LAN, or over a weak link where retransmissions keep the WiFi queues full, the standard build can drop below both thresholds.
 
 Read the current figures from `/api/status`: `heap` is free bytes and `maxblk` is the largest contiguous block.
 
@@ -53,7 +53,7 @@ The env inherits `smalltv` through `extends` and interpolates its `build_flags` 
 
 ### Your own combination
 
-The six `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0 in any env, or passed through `PLATFORMIO_BUILD_FLAGS`:
+The seven `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0 in any env, or passed through `PLATFORMIO_BUILD_FLAGS`:
 
 | Flag | Drops | Static RAM saved on the ESP8266 |
 |------|-------|--------------------------------|
@@ -63,8 +63,9 @@ The six `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0 i
 | `WITH_RADAR=0` | The plane radar | 372 B |
 | `WITH_USAGE=0` | The Claude usage meter and its mascot | 768 B |
 | `WITH_NOTIFY=0` | Notification overlays | 1,048 B |
+| `WITH_RAIN=0` | The rain radar | not measured |
 
-Each figure is one flag measured on its own against the 48,288-byte standard build above. Combined flags do not add up exactly, because the features share some code and string data: the three flags of the lean image save 7,232 B one by one, and lean saves 7,240 B. The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
+Each figure is one flag measured on its own against the 48,288-byte standard build above. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: the three flags of the lean image save 7,232 B one by one, and lean saves 7,240 B. The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
 
 Every feature is guarded at the module level, so dropping one removes its code, its settings handling and its web UI tab. The tab disappears because `/api/config` reports the compiled-in features and the UI hides what is missing, so a slim build needs no separate web UI.
 
@@ -119,7 +120,7 @@ Chip differences are kept in a few files so the feature code is the same on ever
 - `src/Target.h` checks that the env selected exactly one chip and defines `SMALLTV_FAMILY_ESP32` (C2 and classic ESP32) or `SMALLTV_FAMILY_ESP8266`. Code that differs by chip family tests these two macros, and a build with no chip macro, or two, stops with an error
 - `src/Platform.h` holds every chip-specific include, class alias and small shim. The WiFi stack, web server, HTTPS client, OTA and reset handling all resolve through it. The ESP32 targets share its Arduino core 3.x branch
 - `src/board_esp8266.h`, `src/board_esp32c2.h`, `src/board_esp32.h` and `src/board_esp32_pro.h` hold the pin map and panel quirks for each board. `src/config.h` includes the right one for the build target
-- The three feature modes, the web UI and the settings layer are identical on all targets
+- The feature code, the web UI and the settings layer are shared by all targets. The images differ only in which features they compile in: `smalltv_lean` sets `WITH_HA=0`, `WITH_USAGE=0` and `WITH_THEME=0`, `smalltv_esp32_wg` sets `WITH_RAIN=0`, and only `smalltv_c2`, `smalltv_esp32_8mb` and `smalltv_esp32_wg` set `SMALLTV_WIREGUARD=1`
 
 The target is chosen by a build flag: `SMALLTV_ESP8266`, `SMALLTV_ESP32C2`, or `SMALLTV_ESP32`. The SmallTV Pro defines `SMALLTV_ESP32` (chip-family code paths) plus `SMALLTV_ESP32_PRO` (its pin map and update asset).
 
@@ -169,7 +170,7 @@ extra_script.py         Windows-only SCons spawn workaround for the ESP8266 envs
 The ESP8266 envs build `lib/ESP8266mDNS/`, a copy of the ESP8266 core 3.1.2 mDNS library (LEAmDNS) with two changes, instead of the core's own. Both stop a busy network from exhausting the heap, where a failed allocation restarts the device:
 
 - An answer record in a response from another device is handled when it is read, not after the whole packet (v3.6.0 or later)
-- A known answer in a query is read whole only when the reply uses it. Any other is skipped after its header. This change is on `main` after v3.10.0 and comes from esphome-libs/arduino-esp8266#9
+- A known answer in a query is read whole only when the reply uses it. Any other is skipped after its header. This change is in v3.11.0 and later and comes from esphome-libs/arduino-esp8266#9
 
 `lib/ESP8266mDNS/README-SMALLTV.md` describes both changes. `tools/check_mdns_copy.py` runs in CI and checks that the copy still matches the pinned core apart from them, and `tests/mdns/` tests them on the host. The ESP32 envs ignore the folder (`lib_ignore` in `[esp32_base]`) and use the ESP32 core's own mDNS.
 
@@ -201,7 +202,7 @@ The ESP32 envs build with `-D CORE_DEBUG_LEVEL=0 -fno-exceptions -fno-asynchrono
 
 ### Partitions
 
-The 4 MB layout in `partitions/smalltv_4mb_ota.csv` gives two OTA app slots plus about 0.9 MB for LittleFS, and is shared by the C2 and the NM-TV-154. The SmallTV Pro's 8 MB layout in `partitions/smalltv_8mb_ota.csv` doubles the app slots (2.125 MB each) and gives about 3.7 MB of LittleFS, matching the stock firmware's table exactly.
+The 4 MB layout in `partitions/smalltv_4mb_ota.csv` gives two OTA app slots plus about 0.9 MB for LittleFS, and is shared by the C2 and the NM-TV-154. The SmallTV Pro's 8 MB layout in `partitions/smalltv_8mb_ota.csv` has larger app slots, 0x220000 (2,228,224 bytes, 2.125 MB) each against 0x180000 (1,572,864 bytes) in the 4 MB layout, about 1.4 times the size, and gives about 3.7 MB of LittleFS, matching the stock firmware's table exactly.
 
 ## WireGuard
 
@@ -211,14 +212,16 @@ The two peer limits are compile-time because `esp_wireguard` allocates peers sta
 
 ### The smalltv_esp32_wg env
 
-`smalltv_esp32_wg` builds the same NM-TV-154 code as `smalltv_esp32` with the WireGuard client compiled in, and is published as `smalltv-mod-firmware-esp32-wg.bin`. It exists because this board's image is the tightest fit of the ESP32 boards, and the client takes a large share of the free space:
+`smalltv_esp32_wg` builds the same NM-TV-154 code as `smalltv_esp32` with the WireGuard client compiled in and the rain radar left out (`-D WITH_RAIN=0`), and is published as `smalltv-mod-firmware-esp32-wg.bin`. It exists because this board's image is the tightest fit of the ESP32 boards, and the client takes a large share of the free space:
 
 | Build | `firmware.bin` | Of the 1,572,864 B slot | Free |
 |-------|---------------|-------------------------|------|
-| `smalltv_esp32` | 1,483,136 B | 94.3% | 89,728 B |
-| `smalltv_esp32_wg` | 1,529,104 B | 97.2% | 43,760 B |
+| `smalltv_esp32` (v3.10.0) | 1,483,136 B | 94.3% | 89,728 B |
+| `smalltv_esp32_wg` (v3.10.0) | 1,529,104 B | 97.2% | 43,760 B |
+| `smalltv_esp32` (v3.14.0, with rain) | 1,549,680 B | 98.5% | 23,184 B |
+| `smalltv_esp32_wg` (v3.14.0, without rain) | 1,541,888 B | 98.0% | 30,976 B |
 
-Measured on the v3.10.0 release assets, which CI builds. The client costs 45,968 bytes, about half of the plain image's spare flash. Both images fit with room left, so the split is about headroom: the plain image keeps its spare bytes for future firmware growth, and the WireGuard image spends half of them on the tunnel.
+Measured on the release assets, which CI builds. On v3.10.0, before the rain radar, the client cost 45,968 bytes, about half of the plain image's spare flash. Since the rain radar arrived in v3.12.0, an image with both the client and rain would leave about 4 KB of the slot (the note in `[env:smalltv_esp32_wg]` in `platformio.ini`), under the CI's 8,192-byte minimum, so the WireGuard image leaves rain out.
 
 The alternative to the split is a larger slot, which a field device cannot get. Raising `app0` and `app1` in `partitions/smalltv_4mb_ota.csv` at the expense of `spiffs` (0xF0000 is generous for one `config.json`) is a partition-table change, and only `firmware.factory.bin` over USB can install that.
 
@@ -228,16 +231,16 @@ The env inherits `smalltv_esp32` through `extends` and interpolates that env's `
 
 ## Footprint
 
-Measured as the flashable `firmware.bin` of the v3.10.0 release assets, which CI builds, and which an OTA slot must hold:
+Measured as the flashable `firmware.bin` of the v3.14.0 release assets, which CI builds, and which an OTA slot must hold:
 
 | Build | `firmware.bin` | Slot | Used | Free |
 |-------|---------------|------|------|------|
-| `smalltv` | 846,752 B | 1,044,464 B | 81.1% | 197,712 B |
-| `smalltv_lean` | 677,664 B | 1,044,464 B | 64.9% | 366,800 B |
-| `smalltv_c2` | 1,492,880 B | 1,572,864 B | 94.9% | 79,984 B |
-| `smalltv_esp32` | 1,483,136 B | 1,572,864 B | 94.3% | 89,728 B |
-| `smalltv_esp32_wg` | 1,529,104 B | 1,572,864 B | 97.2% | 43,760 B |
-| `smalltv_esp32_8mb` | 1,561,712 B | 2,228,224 B | 70.1% | 666,512 B |
+| `smalltv` | 948,000 B | 1,044,464 B | 90.8% | 96,464 B |
+| `smalltv_lean` | 779,072 B | 1,044,464 B | 74.6% | 265,392 B |
+| `smalltv_c2` | 1,561,648 B | 1,572,864 B | 99.3% | 11,216 B |
+| `smalltv_esp32` | 1,549,680 B | 1,572,864 B | 98.5% | 23,184 B |
+| `smalltv_esp32_wg` | 1,541,888 B | 1,572,864 B | 98.0% | 30,976 B |
+| `smalltv_esp32_8mb` | 1,628,080 B | 2,228,224 B | 73.1% | 600,144 B |
 
 The loader, `smalltv-mod-loader.bin`, is 315,920 B.
 

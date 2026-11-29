@@ -50,7 +50,7 @@ The `<target>` suffix names the board. No suffix means the original ESP8266:
 
 ## Check what a device is running
 
-The System tab shows the running variant next to the version, for example `smalltv-mod 3.10.0 (esp8266-lean)`. `/api/status` has the same string as `variant`.
+The System tab shows the running variant next to the version, for example `smalltv-mod 3.14.0 (esp8266-lean)`. `/api/status` has the same string as `variant`.
 
 That name also decides what a self-update downloads. Each build is compiled with its own `UPDATE_ASSET` and `FW_VARIANT` (`src/config.h`), and the updater accepts only the release asset whose name matches. A lean device fetches `smalltv-mod-firmware-lean.bin` and stays lean, and an `esp32-wg` device fetches `smalltv-mod-firmware-esp32-wg.bin` and keeps its tunnel. A self-update never moves a device between variants, so it never adds or removes features without you choosing it.
 
@@ -68,7 +68,7 @@ After the switch the System tab reports the new variant, and self-update follows
 
 ## Why the ESP8266 and the NM-TV-154 get two images and the other boards get one
 
-The ESP8266 shares a single 80 KB DRAM arena between static allocations and the heap, so every compiled-in feature costs heap that TLS then cannot use. The HTTPS fetches refuse to start a handshake when memory runs short: the plane radar and a cash.ch quote each need a 16,000-byte contiguous block, and a Yahoo quote needs its receive buffer plus 12,000 bytes of free heap. Below that the affected screen goes quiet, and since 2.12.1 the Status tab's Radar line says so.
+The ESP8266 shares a single 80 KB DRAM arena between static allocations and the heap, so every compiled-in feature costs heap that TLS then cannot use. The HTTPS fetches refuse to start a handshake when memory runs short: the plane radar and a cash.ch quote each need a 16,000-byte contiguous block, and from v3.13.0 a Yahoo quote needs free heap for its receive buffer plus 15,700 bytes for the handshake and 5,120 bytes kept for the WiFi SDK, and a 6,400-byte block. Below that the affected screen goes quiet, and since 2.12.1 the Status tab's Radar line says so.
 
 The lean image gives that memory back. After 3.12.0, with the radar, MQTT and usage buffers on the heap, static RAM is 48,288 bytes for the standard image and 41,048 for lean, so the heap starts 7,240 bytes larger. Lean compiles out Home Assistant, the usage meter and theme clocks.
 
@@ -76,6 +76,6 @@ Since 3.5.0 the standard image also leaves out the largest part of Home Assistan
 
 The ESP32 boards have several times the RAM and manage TLS buffers dynamically through mbedTLS, so RAM never forces a second image on them.
 
-Flash forces one on the NM-TV-154. Its 4 MB layout gives each OTA slot 1,572,864 bytes, the same as the ESP32-C2's, but the same code builds about 36 KB larger on the classic ESP32, so it starts closer to the limit. The v3.10.0 images measure 1,483,136 bytes without the WireGuard client and 1,529,104 bytes with it: the tunnel costs 45,968 bytes, about half of the plain image's spare room. Both fit, but the slot cannot grow without a partition-table change that no over-the-air update can install. So the client ships as the separate `-esp32-wg` image and the plain image keeps the headroom. The ESP32-C2 and the SmallTV Pro have room for the client, so they include it in their only image.
+Flash forces one on the NM-TV-154. Its 4 MB layout gives each OTA slot 1,572,864 bytes, the same as the ESP32-C2's. On v3.10.0, before the rain radar, the same code built about 36 KB larger on the classic ESP32, and the images measured 1,483,136 bytes without the WireGuard client and 1,529,104 bytes with it: the tunnel cost 45,968 bytes, about half of the plain image's spare room. With the rain radar added in v3.12.0, an image with both would leave about 4 KB, under the 8 KB CI requires, and the slot cannot grow without a partition-table change that no over-the-air update can install. So the client ships as the separate `-esp32-wg` image, which leaves the rain radar out, and the plain image has rain and no client. On v3.14.0 they measure 1,541,888 and 1,549,680 bytes. The ESP32-C2 and the SmallTV Pro have room for the client, so they include it in their only image.
 
 See [Building from source](/smalltv-mod/reference/building/#the-smalltv_lean-env) to build either ESP8266 image yourself or a slimmer combination of your own, and [the smalltv_esp32_wg env](/smalltv-mod/reference/building/#the-smalltv_esp32_wg-env) for the NM-TV-154 pair.

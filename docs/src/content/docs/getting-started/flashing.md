@@ -63,14 +63,14 @@ The fix is a two-step install through a small loader, without soldering. The loa
 1. Get `smalltv-mod-loader.bin` from the [Releases page](https://github.com/giovi321/smalltv-mod/releases)
 2. Browse to `http://<device-ip>/update` and upload `smalltv-mod-loader.bin`. It fits the stock slot, and the device reboots into the loader
 3. The loader starts an open WiFi access point named `SmallTV-Loader`. Join it and browse to `http://192.168.4.1/update`
-4. Upload `smalltv-mod-firmware.bin` there. It fits because the loader uses this firmware's flash layout, which gives the sketch 1,044,464 bytes for an image of about 850 KB (v3.10.0). The device reboots into the full smalltv-mod
+4. Upload `smalltv-mod-firmware.bin` there. It fits because the loader uses this firmware's flash layout, which gives the sketch 1,044,464 bytes for an image of 948,000 bytes (v3.14.0). The device reboots into the full smalltv-mod
 5. It comes up in the usual `SmallTV-Setup` captive portal for WiFi. From here it is a normal ESP8266 smalltv-mod device
 
 If the browser shows `ERR_CONNECTION_RESET` during the upload and the loader page comes back a few minutes later, the upload was cut off before it reached the device. Stay joined to `SmallTV-Loader` for the whole upload (it has no internet, and phones tend to leave such networks), and try another browser: in [#151](https://github.com/giovi321/smalltv-mod/issues/151) the upload failed in Opera and worked in Edge. `curl -F "firmware=@smalltv-mod-firmware.bin" http://192.168.4.1/update` shows the loader's own answer.
 
 After this first install, normal OTA works from the System tab, because this firmware's layout has room for two sketch copies. You need the loader only once.
 
-The loader path does not erase the flash, so the ESP8266's RF settings stored by the stock firmware remain. If the device then never joins your WiFi and the router log shows `router refused (203)`, update to a firmware with the join fix (it resets those settings before every join). If it still fails, erase the flash over the serial header (`esptool.py --port COM5 erase_flash`) and write the image as in the [UART recovery](#uart-header-for-recovery-or-a-direct-install) steps.
+The loader path does not erase the flash, so the ESP8266's RF settings stored by the stock firmware remain. If the device then never joins your WiFi and the router log shows `router refused (203)`, check that it runs v3.4.0 or later, which resets those settings before every join. If it still fails, erase the flash over the serial header (`esptool.py --port COM5 erase_flash`) and write the image as in the [UART recovery](#uart-header-for-recovery-or-a-direct-install) steps.
 
 If the loader does not come back up, flash over the serial header instead. The board is a plain ESP-12F, so the [UART recovery](#uart-header-for-recovery-or-a-direct-install) steps above apply: `esptool.py --port COM5 write_flash 0x0 smalltv-mod-firmware.bin`.
 
@@ -81,7 +81,7 @@ A community tester confirmed it works on a unit ([issue #76](https://github.com/
 Two things in the stock firmware shape the install:
 
 - The update page refuses a file whose name does not start with `SDP`. The check runs only in the browser, so renaming the file is enough
-- The stock flash layout keeps a 3 MB filesystem, which limits an upload to about 550 KB. `smalltv-mod-firmware.bin` (about 850 KB on v3.10.0) and `smalltv-mod-firmware-lean.bin` (about 680 KB) do not fit, and `smalltv-mod-loader.bin` (about 316 KB) does
+- The stock flash layout keeps a 3 MB filesystem, which limits an upload to about 550 KB. `smalltv-mod-firmware.bin` (948,000 bytes on v3.14.0) and `smalltv-mod-firmware-lean.bin` (779,072 bytes) do not fit, and `smalltv-mod-loader.bin` (315,920 bytes) does
 
 So the install is the SmallTV-ultra's two steps with a renamed loader:
 

@@ -39,7 +39,7 @@ A setup page usually opens by itself. If it does not, open a browser and go to `
 
 ## 3. Tell it about your WiFi
 
-This is the device's settings page, with a row of tabs across the top: Status, WiFi, Display, Ticker, Clawdmeter, Radar, Home Assistant, System.
+This is the device's settings page, with a row of tabs across the top: Status, WiFi, Display, Ticker, Clawdmeter, Radar, Rain, Home Assistant, System. A tab is missing when the firmware image leaves that feature out.
 
 1. Open the **WiFi** tab
 2. Press **Scan networks**. After a few seconds a list appears, strongest first. Networks with a lock need a password

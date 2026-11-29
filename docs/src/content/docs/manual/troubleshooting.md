@@ -44,7 +44,7 @@ The device gets the time from the internet, and checks it only when something ne
 
 ## The radar scope is empty, or a ticker is blank, with no error shown
 
-The original ESP8266 model is short of memory. Both features check that enough memory is free before opening an HTTPS connection. When it is not, they skip the attempt instead of crashing, so nothing on screen explains it. Both need a 16,000-byte contiguous block for the TLS handshake.
+The original ESP8266 model is short of memory. Both features check that enough memory is free before opening an HTTPS connection. When it is not, they skip the attempt instead of crashing, so nothing on screen explains it. The radar and a cash.ch ticker need a 16,000-byte contiguous block for the TLS handshake. A Yahoo Finance ticker needs, from v3.13.0, free heap for its receive buffer plus 15,700 bytes for the handshake and 5,120 bytes kept for the WiFi code, and a 6,400-byte block.
 
 Since 2.12.1 the Status tab has a **Radar** line naming the last poll's outcome, and `skipped, low heap` is this case. The largest free block is shown next to Free heap on the same page. When the block is under 16,000, memory is the cause, and changing the data source will not help because the device never gets as far as sending a request.
 
@@ -53,11 +53,13 @@ Try these fixes in order:
 1. If you do not use Home Assistant screens, leave **Broker host** blank in the Home Assistant tab and restart the device. From v3.5.0 the standard image then never takes the memory for the screen store and the MQTT client, about 6.5 KB
 2. Install `smalltv-mod-firmware-lean.bin` from the [Releases page](https://github.com/giovi321/smalltv-mod/releases). It is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 8 KB more heap than the standard image with Home Assistant off. Upload it in the System tab like any other update. Your settings carry over. See [Which release file to download](/smalltv-mod/reference/release-assets/)
 3. Improve the WiFi signal. A weak link means constant retransmissions, and the queues holding them use the same memory. A device at -75 dBm has noticeably less free heap than the same device close to the access point
-4. Switch the radar to a **Custom webhook** over plain HTTP. The memory check guards only the HTTPS path, so a LAN proxy avoids it. [Plane radar](/smalltv-mod/features/radar/) has the setup
+4. Switch the radar to a **Custom webhook** over plain HTTP. The memory check guards only the HTTPS path, so a LAN proxy avoids it. [Plane radar relay](/smalltv-mod/features/radar-relay/) has the setups. On the ESP8266, 3.14.0 sends no radar request at all, the webhook's included, so every poll ends in `connect failed` with `http` -2. The fix ([#161](https://github.com/giovi321/smalltv-mod/pull/161)) is in 3.14.1. Firmware up to 3.13.1 is not affected.
 
 A busy office or lab network makes this worse than a quiet home one. The device buffers all broadcast and multicast traffic, so the same firmware on the same hardware can work on one network and go quiet on another.
 
-If the Radar line reads `server needs 16 KB TLS records`, or `connect failed` with `http` -4 on every poll on older firmware, memory is not the cause. The direct feed no longer negotiates the small TLS records the ESP8266 needs: neither adsb.lol nor adsb.fi does since November 2026. Switch the radar to a **Custom webhook**, as in [Plane radar](/smalltv-mod/features/radar/#which-direct-feed-to-pick).
+If the Radar line reads `server needs 16 KB TLS records`, or `connect failed` with `http` -4 on every poll on older firmware, memory is not the cause. The direct feed no longer negotiates the small TLS records the ESP8266 needs: neither adsb.lol nor adsb.fi does since November 2026. Switch the radar to a **Custom webhook** and a [relay](/smalltv-mod/features/radar-relay/), as in [Plane radar](/smalltv-mod/features/radar/#which-direct-feed-to-pick).
+
+If every poll ends in `connect failed` with `http` -2 on 3.14.0, the webhook included, the firmware is the cause: 3.14.0 sends no radar request at all on the ESP8266. The fix ([#161](https://github.com/giovi321/smalltv-mod/pull/161)) is in 3.14.1.
 
 The ESP32 models have several times the RAM and manage their TLS buffers dynamically, so none of this applies to them.
 
@@ -126,13 +128,14 @@ If you exported a settings backup beforehand (System tab, "Export settings"), im
 - If the backlight circuit is inverted from what the firmware expects, the screen can look dark even at full brightness. Toggle "Backlight is active-low" in the Display tab
 - If the settings page does not respond at all, the device may not be reachable on the network. See "I can't find the settings page anymore" above
 
-## The ESP8266 shows CRASH a few seconds after every start (3.10.0)
+## The ESP8266 shows CRASH a few seconds after every start (before 3.13.0)
 
-This is a known issue in 3.10.0, also reproduced on 3.7.0, on the standard ESP8266 image (`smalltv-mod-firmware.bin`), tracked in [issue #134](https://github.com/giovi321/smalltv-mod/issues/134). It needs a theme clock and a ticker that uses Yahoo Finance, both ticked in the carousel.
+This was a known issue on the standard ESP8266 image (`smalltv-mod-firmware.bin`), seen on 3.10.0 and reproduced on 3.7.0, and fixed in 3.13.0 ([issue #134](https://github.com/giovi321/smalltv-mod/issues/134), closed). From 3.13.0 every TLS handshake checks the heap first and skips the fetch instead. It needed a theme clock and a ticker that uses Yahoo Finance, both ticked in the carousel.
 
 - Symptom: within about half a minute of power-on, at the ticker's first fetch, the device restarts and stays on the CRASH screen. The **Last crash** line in the Status tab shows an exception with cause `0x1d` (exception 29, a write to address 0). It happens again on the next start
 - Cause: the ticker's first HTTPS handshakes after a start take most of the heap, and the WiFi driver then fails to allocate memory and writes through a null pointer
-- Workaround: install `smalltv-mod-firmware-lean.bin` (see [Which release file to download](/smalltv-mod/reference/release-assets/)), or untick **Theme clock** in the carousel while a ticker uses Yahoo Finance. The CRASH screen keeps the settings page and the firmware upload reachable, so either change can be made from there
+- Fix: update to 3.13.0 or later
+- Workaround on older firmware: install `smalltv-mod-firmware-lean.bin` (see [Which release file to download](/smalltv-mod/reference/release-assets/)), or untick **Theme clock** in the carousel while a ticker uses Yahoo Finance. The CRASH screen keeps the settings page and the firmware upload reachable, so either change can be made from there
 
 ## The screen shows CRASH
 

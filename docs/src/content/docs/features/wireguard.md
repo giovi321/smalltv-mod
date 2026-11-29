@@ -7,13 +7,13 @@ The settings page speaks plain HTTP, and its password is optional and off by def
 
 ## Which devices have it
 
-Every ESP32 board has it: the ESP32-C2, the SmallTV Pro and the NM-TV-154. The ESP8266 boards cannot run it. On the ESP32 boards, flash space decides how it ships.
+The client is compiled into three images: `smalltv-mod-firmware-c2.bin` (ESP32-C2), `smalltv-mod-firmware-esp32-pro.bin` (SmallTV Pro) and `smalltv-mod-firmware-esp32-wg.bin` (NM-TV-154), and their `.factory.bin` versions. The NM-TV-154's default image, `smalltv-mod-firmware-esp32.bin`, does not have it, and no ESP8266 image has it. On the ESP32 boards, flash space decides how it ships.
 
 | Board | WireGuard | Why |
 |---|---|---|
 | SmallTV (ESP8266) and SmallTV-ultra | no | The chip has ~80 KB of heap in total and the ticker's TLS already runs close to it. WireGuard on this platform also pulls in a second crypto stack alongside the BearSSL already in the image. |
-| SmallTV (ESP32-C2) | yes, in the only image | The image fits its 1,572,864-byte update slot with the client in it. |
-| NM-TV-154 (classic ESP32) | yes, in a second image | The same code builds about 36 KB larger on the classic ESP32 than on the C2, so this is the tightest fit of the ESP32 boards: 1,483,136 bytes of the same 1,572,864-byte slot without the client, 1,529,104 bytes (97.2%) with it on v3.10.0. It fits with 43,760 bytes to spare, but the tunnel takes about half of the room the plain image has left, and this slot can never be enlarged, so it ships as the separate `-esp32-wg` image rather than in the default one. |
+| SmallTV (ESP32-C2) | yes, in the only image | The image fits its 1,572,864-byte update slot with the client and the rain radar in it: 1,561,648 bytes on v3.14.0, 11,216 bytes free. |
+| NM-TV-154 (classic ESP32) | yes, in a second image | This is the tightest fit of the ESP32 boards, in the same 1,572,864-byte slot as the C2. On v3.10.0, before the rain radar existed, the same code built about 36 KB larger on the classic ESP32 than on the ESP32-C2, and the client cost 45,968 bytes: 1,483,136 bytes without it and 1,529,104 bytes with it. With both the client and the rain radar the image would leave about 4 KB, under the 8 KB that CI requires. So the client ships in the separate `-esp32-wg` image, which leaves the rain radar out, and the default image has the rain radar and no client. On v3.14.0 they are 1,541,888 bytes (98.0%) and 1,549,680 bytes (98.5%). This slot cannot be enlarged over the air. |
 | SmallTV Pro (classic ESP32, 8 MB) | yes, in the only image | Same chip family as the NM-TV-154, but its stock partition layout gives each OTA slot 2,228,224 bytes instead of 1,572,864, so the client fits with hundreds of kilobytes left over. |
 
 On the NM-TV-154 you choose at install time and can change later. `smalltv-mod-firmware-esp32.bin` has no tunnel and `smalltv-mod-firmware-esp32-wg.bin` has one. To move between them, upload the other file by hand in the System tab, over the air, and your settings stay. A self-update never switches between the two, because each build fetches the release asset of its own variant. [Which release file to download](/smalltv-mod/reference/release-assets/#switch-a-device-from-one-variant-to-the-other) walks through the switch.

@@ -32,7 +32,7 @@ Scan and save up to 4 networks. The device joins the strongest visible one at bo
 
 ### Display
 
-- The mode selector lists each feature under the name of its tab (Ticker, Clawdmeter, Radar, Home Assistant, Theme clock), plus Carousel, which rotates through the ticked features on a timer. A build without a feature leaves it out of the list
+- The mode selector lists each feature under the name of its tab (Ticker, Clawdmeter, Radar, Rain, Home Assistant, Theme clock), plus Carousel, which rotates through the ticked features on a timer. A build without a feature leaves it out of the list
 - Brightness with optional auto-brightness, orientation and backlight polarity
 - The **Theme clocks** card installs, selects and removes `.stheme` packages (see [Theme clocks](/smalltv-mod/features/themes/))
 - On the SmallTV Pro and the NM-TV-154, a **Button** card sets what a short tap and a long press of the touch button do, and the button's sensitivity
@@ -72,6 +72,7 @@ Each mode has its own page:
 - [Stock and crypto ticker](/smalltv-mod/features/ticker/)
 - [Claude usage meter](/smalltv-mod/features/usage/)
 - [Plane radar](/smalltv-mod/features/radar/)
+- [Rain radar](/smalltv-mod/features/rain/)
 - [Home Assistant screens](/smalltv-mod/features/ha/)
 - [Theme clocks](/smalltv-mod/features/themes/)
 
