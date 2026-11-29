@@ -54,7 +54,7 @@ inline bool afterRefusal(Selection& current, bool hasPrev, uint8_t prevMode, con
 // carousel page change, and loaded again at the next frame through the same
 // checks. If that reload is refused, the cause is the heap of this moment, not
 // the theme: it passed before. A refusal of a reload leaves the settings alone
-// (the theme is tried again at the next invalidate(), or at the next boot).
+// and is a wait (LoadRetry below): the theme is tried again after a delay.
 // A first load (a boot, a new pick, an install or delete of the theme) that is
 // refused still goes to afterRefusal().
 class PassedTheme {
@@ -66,20 +66,44 @@ class PassedTheme {
   void passed(const char* id) {
     if (id_ != id) id_ = id;
   }
-  // A new pick, an install or a delete of the theme, or a refusal of it: the
-  // next load is a first load.
-  void forget() { id_.clear(); }
+  // A new pick, an install or a delete of THIS theme: its next load is a
+  // first load. The pass of another theme stays: installing or deleting an
+  // unrelated theme must not turn the running theme's reload into a first
+  // load, whose refusal would take it out of the settings.
+  void forget(const char* id) {
+    if (id_ == id) id_.clear();
+  }
   // The settings after a refusal; true when they changed and are to be saved.
   bool refused(Selection& current, bool hasPrev, uint8_t prevMode, const std::string& prevId,
                const std::string& refusedId, uint8_t themeMode) {
     if (reload_) return false;
-    if (id_ == refusedId) forget();   // a refusal of another theme leaves the pass of this one
+    if (id_ == refusedId) id_.clear();   // a refusal of another theme leaves the pass of this one
     return afterRefusal(current, hasPrev, prevMode, prevId, refusedId, themeMode);
   }
 
  private:
   std::string id_;
   bool reload_ = false;
+};
+
+// A reload that the memory check refuses is a wait, not a refusal: the theme
+// passed before, so the cause is the heap of this moment. The load is tried
+// again after DelayMs (a refused check frees the theme, so the heap comes back
+// at once; a longer delay would only leave the screen on the message). A
+// settings change or a new selection ends the wait early.
+class LoadRetry {
+ public:
+  static constexpr uint32_t DelayMs = 5000;
+  void wait(uint32_t now) {
+    until_ = now + DelayMs;
+    waiting_ = true;
+  }
+  void cancel() { waiting_ = false; }
+  bool ready(uint32_t now) const { return !waiting_ || int32_t(now - until_) >= 0; }
+
+ private:
+  bool waiting_ = false;
+  uint32_t until_ = 0;
 };
 
 }  // namespace smalltv

@@ -25,9 +25,12 @@
 //    other token "--" (2). The longest of the layer's own text and its
 //    translations counts, whatever language the device is set to.
 //  - What it does NOT see: a fetched value or a "device." value that is longer
-//    than "--" once it arrives. Values come after the first frame; the check
-//    after the load (ThemeMargin.h, MarginWatch) starts again when the first
-//    ones are applied, and is the net for those.
+//    than "--" once it arrives. On a first load the values come after the
+//    first frame; the check after the load (ThemeMargin.h, MarginWatch)
+//    starts again when the first ones are applied, and is the net for those.
+//    On a reload the values it kept are given to the engine before the first update,
+//    so the first frame already holds them: the estimate does not count them
+//    either, and the check after the load covers that case too.
 #include "ThemeEngine.h"
 #include <cstddef>
 #include <vector>

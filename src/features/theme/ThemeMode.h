@@ -45,13 +45,6 @@ class ThemeMode : public DisplayMode {
   // largest-request limit) with some slack.
   static constexpr uint32_t ParseFreeHeap = 6144;
   static constexpr uint32_t ParseLargestBlock = 1536;
-  // What a running theme must leave free once it has loaded and drawn its
-  // first frame (ThemeMargin.h): the free heap of the shared Wi-Fi reserve
-  // (WifiReserve.h) and ParseLargestBlock as the largest block. The #132
-  // measurement showed that the free heap separates clean runs from crashes
-  // and that the largest block does not (a clean run went down to 1,568 B,
-  // a crash had 1,880 B). The block limit is the parser's own, agreed on
-  // #132; it covers heap that is free but split in small pieces.
   // Frees the loaded theme when the heap is short of what a web request needs,
   // so the request does not run out of memory next to it; on the ESP8266 a
   // theme and a second package parse do not fit together (issue #30). With
@@ -82,11 +75,27 @@ class ThemeMode : public DisplayMode {
     prevMode_ = mode;
     prevId_ = id;
   }
-  // A new select, install or delete of the refused theme lets it try again.
-  void forgetRefusal() {
+  // An install or delete of the theme `id` lets it try again: its pass is
+  // forgotten, and the refusal is cleared if it was that theme's. Any other
+  // theme's refusal and pass stay (installing an unrelated theme must not turn
+  // the running theme's next reload into a first load).
+  void forgetRefusal(const char* id) {
+    passedTheme_.forget(id);
+    if (refusedId_ == id) { refusal_ = ""; refusedId_ = ""; }
+  }
+  // A new select of `id`: whatever refusal is shown goes (the selection moved
+  // on), and the picked theme's next load is a first load.
+  void clearRefusal(const char* id) {
     refusal_ = "";
     refusedId_ = "";
-    passedTheme_.forget();
+    passedTheme_.forget(id);
+  }
+  // The load of the picked theme passed, but the save of the setting failed
+  // (appThemeAccepted in main.cpp): say so in /api/themes and /api/status. The
+  // old setting stays in flash, and comes back at the next boot.
+  void saveFailed() {
+    refusal_ = "could not save the selected theme";
+    refusedId_ = "";
   }
   // The select request picked this theme but did not save the setting: it is
   // saved once the theme has loaded and passed the memory check, so a crash
@@ -97,6 +106,7 @@ class ThemeMode : public DisplayMode {
   void unload();
   void refreshData();
   void acceptSelection(const Settings& s);
+  void dropPackage();   // what release() frees: the package, the file and the engine's theme
 #if defined(SMALLTV_FAMILY_ESP8266)
   bool refusedBeforeBuild(smalltv::Theme& theme);   // true: the theme was refused and dropped
   bool checkMargin();   // true: the theme was refused and dropped
@@ -108,6 +118,8 @@ class ThemeMode : public DisplayMode {
   // Which theme passed its memory check since the boot: a refusal of its
   // reload leaves the settings alone (ThemeRefusal.h). Survives unload().
   smalltv::PassedTheme passedTheme_;
+  // A reload that the memory check refused waits here, then tries again.
+  smalltv::LoadRetry retry_;
   bool hasPrev_ = false;
   uint8_t prevMode_ = 0;
   String prevId_;

@@ -69,11 +69,15 @@ void ThemeMode::unload() {
   loadedId_ = "";
   attempted_ = messageDrawn_ = keepData_ = false;
   error_ = "";
+#if defined(SMALLTV_FAMILY_ESP8266)
+  marginWatch_.drop();   // the time kept for a released theme is not the next theme's
+#endif
 }
-void ThemeMode::release(uint32_t needFree, uint32_t needLargestBlock) {
-  if (!package_ || (ESP.getFreeHeap() >= needFree && platformMaxFreeBlock() >= needLargestBlock)) return;
-  // A fetch in flight is dropped; its source is still due, so the reload
-  // fetches it again.
+// Frees what a loaded theme holds and keeps what the next load of the same
+// theme reuses (the fetched values and the fetch schedule, keepData_).
+// A fetch in flight is dropped; its source is still due, so the reload
+// fetches it again.
+__attribute__((noinline)) void ThemeMode::dropPackage() {
   dataRequests_.cancel();
   dataRequests_.take();
   package_.reset();
@@ -82,6 +86,13 @@ void ThemeMode::release(uint32_t needFree, uint32_t needLargestBlock) {
   engine_.setTheme(smalltv::Theme{}, millis());
   attempted_ = messageDrawn_ = false;
   keepData_ = true;
+}
+void ThemeMode::release(uint32_t needFree, uint32_t needLargestBlock) {
+  if (!package_ || (ESP.getFreeHeap() >= needFree && platformMaxFreeBlock() >= needLargestBlock)) return;
+#if defined(SMALLTV_FAMILY_ESP8266)
+  marginWatch_.interrupt(millis());   // a watch that is not over goes on at the reload
+#endif
+  dropPackage();
 }
 // Collects a finished fetch (if any) and, with at most one request in flight
 // at a time, starts the next source whose interval has elapsed, round-robin
@@ -134,8 +145,20 @@ void ThemeMode::refreshData() {
 void ThemeMode::invalidate(const Settings& s) {
   const bool onScreen = s.mode == MODE_THEME || (s.mode == MODE_CAROUSEL && s.carouselTheme);
   if (loadedId_ != s.themeId || !onScreen) unload();
+  // The select request remembered the mode before it and kept a pick to save.
+  // If the settings moved on by another path (a config save that changed the
+  // mode or the theme), that no longer applies: a later refusal must not put
+  // the old mode back over the user's newer choice, and a pick the newer
+  // settings no longer name is not saved.
+  if (hasPrev_ && !pending_.stillSelected(s.themeId.c_str(), s.mode == MODE_THEME)) {
+    hasPrev_ = false;
+    pending_.drop();
+  }
   // A failed load may be retried after installation or settings changes.
-  if (!package_) attempted_ = false;
+  if (!package_) {
+    attempted_ = false;
+    retry_.cancel();   // also a reload that waits for its delay
+  }
   engine_.invalidate();
   messageDrawn_ = false;
 }
@@ -146,12 +169,24 @@ void ThemeMode::invalidate(const Settings& s) {
 __attribute__((noinline)) static void dropTheme(smalltv::Theme& theme) {
   smalltv::Theme gone(std::move(theme));
 }
-// Drops the theme for lack of memory, the way release() does, and tells the
-// app to put the settings right (main.cpp). The heap is free again before that
-// call, which saves the settings. Nothing here ends the program: the device
-// goes on with the previous mode. `loadedId_` and `attempted_` stay as they
-// are, so the refused theme is not loaded again at the next frame.
+// Drops the theme for lack of memory, the way release() does.
+//  - A reload of a theme that passed is only a wait: the cause is the heap of
+//    this moment, not the theme. The settings stay as they are, the fetched
+//    values stay for the retry, and the load is tried again after
+//    LoadRetry::DelayMs (the screen says "Waiting for free memory").
+//  - Anything else is a refusal: the app is told to put the settings right
+//    (main.cpp), so no boot loads the theme again. The heap is free again
+//    before that call, which saves the settings. `loadedId_` and `attempted_`
+//    stay as they are, so the refused theme is not loaded again at the next
+//    frame.
+// Nothing here ends the program: the device goes on with the previous mode.
 __attribute__((noinline)) void ThemeMode::refuseForMemory() {
+  if (passedTheme_.reload()) {
+    dropPackage();
+    error_ = WaitingForMemory;
+    retry_.wait(millis());   // attempted_ is false again: the load starts when the delay is over
+    return;
+  }
   dataRequests_.cancel();
   dataRequests_.take();
   package_.reset();
@@ -163,16 +198,12 @@ __attribute__((noinline)) void ThemeMode::refuseForMemory() {
   dataCursor_ = 0;
   engine_.setValues({});
   engine_.setTheme(smalltv::Theme{}, millis());
-  // The screen says why in every case. The refusal is kept (GET /api/themes,
-  // /api/status) only when the settings change with it: the refusal of a
-  // reload of a theme that passed leaves them alone, and the theme is tried
-  // again at the next invalidate() or boot.
+  // The screen says why, and the refusal is kept (GET /api/themes,
+  // /api/status) until a new pick, an install or a delete of this theme.
   const char* const text = "not enough memory to run this theme";
   error_ = text;
-  if (!passedTheme_.reload()) {
-    refusal_ = text;
-    refusedId_ = loadedId_;
-  }
+  refusal_ = text;
+  refusedId_ = loadedId_;
   messageDrawn_ = false;
   keepData_ = false;
   pending_.drop();   // a refused theme is never saved
@@ -228,7 +259,8 @@ void ThemeMode::service(const Settings& s) {
     error_ = WaitingForMemory;
     messageDrawn_ = false;
   }
-  if (!attempted_ && loadFits) {
+  // A reload that the memory check refused waits for its delay (retry_).
+  if (!attempted_ && loadFits && retry_.ready(millis())) {
     attempted_ = true;
 #if defined(SMALLTV_FAMILY_ESP8266)
     // Is this a reload of a theme that passed? Said before any check can refuse it.
@@ -252,6 +284,7 @@ void ThemeMode::service(const Settings& s) {
     }
     if (!error.empty()) {
       error_ = error.c_str();
+      messageDrawn_ = false;   // a new text: draw it, whatever was on the screen before
       package_.reset();
       file_.reset();
       hasPrev_ = false;   // no theme, so nothing to refuse later
@@ -260,11 +293,20 @@ void ThemeMode::service(const Settings& s) {
     // Parsed, and nothing built yet: refuse a theme the engine would take the
     // heap under the Wi-Fi reserve with, before it does (ThemeMode::refusedBeforeBuild).
     else if (refusedBeforeBuild(theme)) {
-      // Dropped. The settings are put right and the message is drawn below.
+      // Dropped, and the settings are already put right (a refusal also
+      // invalidates the mode, which clears the error text). Nothing is drawn
+      // in this frame: the next one loads again from the corrected settings
+      // and draws the reason (or the previous mode takes the screen).
+      return;
     }
 #endif
     else {
       // After a release the same package loads again, so its sources match.
+      // The kept values are given to the engine just below, before its first
+      // update. So they are known at the first frame of a reload (unlike a
+      // first load, where the values come later), and the estimate before
+      // the build (ThemeFootprint.h) does not count them. The check after the
+      // load (checkMargin) covers that.
       if (!keepData_ || dataNextMs_.size() != theme.data.size()) {
         dataNextMs_.assign(theme.data.size(), 0);
         dataTries_.assign(theme.data.size(), 0);
@@ -280,7 +322,7 @@ void ThemeMode::service(const Settings& s) {
       // The texts of the layers are allocated by the first update() below; the
       // margin is checked after that, further down.
       fetchWatched_ = false;
-      marginWatch_.restart(millis());
+      marginWatch_.resume(millis());   // a watch that a release cut short goes on, else it starts
 #endif
     }
   }

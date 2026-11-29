@@ -26,6 +26,13 @@ class PendingSelection {
   // The theme was refused (memory): it is never saved.
   void drop() { id_.clear(); }
   bool pending() const { return !id_.empty(); }
+  // Is the live selection still the one the select request made: this pick,
+  // in theme mode? If the settings moved on by another path (a config save
+  // that changed the mode or the theme), what the select request remembered
+  // no longer applies.
+  bool stillSelected(const char* selectedNow, bool themeMode) const {
+    return !id_.empty() && themeMode && id_ == selectedNow;
+  }
   // Asked once per frame while a pick waits. `selectedNow` is the theme the
   // live settings name (a C string: nothing is copied, as this runs while the
   // heap is what is being watched), `loadPassed` whether it has loaded and

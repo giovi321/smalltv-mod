@@ -348,7 +348,13 @@ void appThemeRefused(smalltv::PassedTheme& history, bool hasPrev, uint8_t prevMo
 // unsaved, so a crash during the first load could not bring the theme back.
 // Called from the loop, with the theme released when the heap is short.
 void appThemeAccepted() {
-  saveSettings(g_settings);   // atomic: a failed save leaves the old file, and the old theme comes back at the next boot
+  // Atomic: a failed save leaves the old file, and the old theme comes back at
+  // the next boot. The select request has already answered 200, so the failure
+  // is told here: in the log, and in /api/themes and /api/status (themeError).
+  if (!saveSettings(g_settings)) {
+    Serial.println("[theme] could not save the selected theme");
+    g_themeMode.saveFailed();
+  }
 }
 #endif
 

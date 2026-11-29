@@ -7,7 +7,8 @@
 // (WifiReserve.h, WifiReserveFreeHeap) and the parser's block limit
 // (ThemeMode::ParseLargestBlock; the #132 measurement showed that the free
 // heap separates clean runs from crashes and the block does not, so the block
-// limit is the parser's own). Under them the ESP8266's Wi-Fi
+// limit is the parser's own, agreed on #132; it costs nothing and covers heap
+// that is free but split into small pieces). Under them the ESP8266's Wi-Fi
 // code can run out of memory inside the SDK and write through a null pointer:
 // a crash that no check in this firmware can catch. Two checks hold it:
 //
@@ -28,6 +29,10 @@
 // ShortInARow readings in a row, at least GapMs apart, are short. It watches
 // for SettleMs after a load, and again after fetched values changed the
 // texts. A running theme is never dropped because of a dip an hour later.
+//
+// A theme that is freed during its watch (a carousel page change, a request)
+// keeps the time it was watched, so a dwell shorter than SettleMs still ends
+// in a pass over several visits (interrupt(), resume()).
 #include <cstdint>
 
 namespace smalltv {
@@ -63,9 +68,42 @@ class MarginWatch {
   // A theme was loaded, or fetched values changed its texts.
   void restart(uint32_t now) {
     active_ = true;
+    paused_ = false;
+    carried_ = 0;
     haveLast_ = false;
     shorts_ = 0;
     start_ = now;
+  }
+  // The theme was freed (a request, a page change of the carousel) while it
+  // was watched. Its time on screen so far is kept, so that a carousel dwell
+  // shorter than SettleMs still adds up to a pass over several visits. A
+  // watch that is over has nothing to keep.
+  void interrupt(uint32_t now) {
+    if (!active_) return;
+    carried_ = uint32_t(now - start_);
+    if (carried_ > SettleMs) carried_ = SettleMs;
+    paused_ = true;
+  }
+  // The theme is loaded again. Goes on where interrupt() stopped; with no
+  // interrupted watch it is a restart (a reload of a theme that passed is
+  // watched in full again, as a first load is).
+  void resume(uint32_t now) {
+    if (!paused_) {
+      restart(now);
+      return;
+    }
+    paused_ = false;
+    active_ = true;
+    haveLast_ = false;
+    shorts_ = 0;
+    start_ = uint32_t(now - carried_);
+  }
+  // Another theme was selected, or this one left the screen for good: the
+  // time kept is not its to use.
+  void drop() {
+    active_ = false;
+    paused_ = false;
+    carried_ = 0;
   }
   bool active() const { return active_; }
   // One reading. True once: the moment the theme must be refused. After that
@@ -89,9 +127,9 @@ class MarginWatch {
   }
 
  private:
-  bool active_ = false, haveLast_ = false;
+  bool active_ = false, haveLast_ = false, paused_ = false;
   uint8_t shorts_ = 0;
-  uint32_t start_ = 0, last_ = 0;
+  uint32_t start_ = 0, last_ = 0, carried_ = 0;
 };
 
 }  // namespace smalltv
