@@ -37,15 +37,17 @@ The workflow saves no data for successful runs, so a poll every 10 seconds does 
 
 ## Home Assistant
 
-Home Assistant fetches the feed on a timer and writes it to a file in its `www` folder. Home Assistant serves that folder at `/local/` without a login. The SmallTV reads it at:
+Home Assistant's Downloader integration fetches the feed on a timer and writes it to a file in the `www` folder. Home Assistant serves that folder at `/local/` without a login. The SmallTV reads it at:
 
 ```
 http://<home-assistant-host>:8123/local/smalltv-radar.json
 ```
 
-A file cannot read the SmallTV's query, so you write the position and radius into the command. The steps are in the comments at the top of `home-assistant.yaml`: create `/config/www`, add the `shell_command`, add the automation, restart.
+A file cannot read the SmallTV's query, so you write the position and radius into the download URL. The steps are in the comments at the top of `home-assistant.yaml`, all in the UI: make sure `/config/www` exists, add the Downloader integration with `www` as its folder, and paste the automation. No YAML in `configuration.yaml` and no restart, unless you had to create the folder.
 
-This only works if the SmallTV can reach Home Assistant over plain HTTP. If Home Assistant serves HTTPS itself, use another relay.
+This only works if the SmallTV can reach Home Assistant over plain HTTP. If Home Assistant serves HTTPS itself, use another relay. A SmallTV on its own VLAN often can already, because it reaches the MQTT broker or Home Assistant for the [Home Assistant screens](/smalltv-mod/features/ha/).
+
+Home Assistant serves `/local/` files with a long cache lifetime. The SmallTV does not cache, but a browser you use to check the file may show an old copy: reload it without the cache.
 
 ## nginx or Apache
 
