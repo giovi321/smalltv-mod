@@ -879,10 +879,18 @@ static bool fetchFrame(const Settings& s, const String& host, uint8_t i) {
     src.close();
     // A frame is only kept whole: the decoder checks each of its writes,
     // and the size is checked once more after the close (a write the file
-    // system accepted but could not commit, LittleFS full).
-    if (ok && dst.size() != RAIN_FRAME_BYTES) { ok = false; shortFrame = true; }
+    // system accepted but could not commit, LittleFS full). It has to be
+    // read from a fresh handle: on the ESP32 an open file's size() asks
+    // stat(), which sees only what was synced, so before the close every
+    // frame looked short (#157).
     if (!ok && rainDecodeWriteFail()) shortFrame = true;
     dst.close();
+    if (ok) {
+      File chk = LittleFS.open(RAIN_PATH("/tmp.raw"), "r");
+      size_t got = chk ? chk.size() : 0;
+      if (chk) chk.close();
+      if (got != RAIN_FRAME_BYTES) { ok = false; shortFrame = true; }
+    }
   }
   S->decodeMs = millis() - t0;
   LittleFS.remove(RAIN_PATH("/tmp.png"));   // the tile is not needed any more: give its blocks back
