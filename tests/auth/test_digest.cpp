@@ -466,6 +466,13 @@ static void testChallenge() {
   CHECK(challenge(small, need + 1, kRealm, n.c_str(), true) == need, "exact fit");
   CHECK(challenge(small, need, kRealm, n.c_str(), true) == 0, "one byte short");
   CHECK(challenge(small, 0, kRealm, n.c_str(), true) == 0, "no room");
+  // The plain-text appender keeps room for the NUL itself. In challenge() a part
+  // always follows realm and nonce, so only a direct call sees a part that fills
+  // the buffer to the last byte.
+  char piece[4];
+  size_t used = 0;
+  CHECK(!append(piece, 3, &used, "abc") && used == 0, "a part that fills the buffer leaves no room for the NUL");
+  CHECK(append(piece, 4, &used, "abc") && used == 3, "a part with room for the NUL fits");
   CHECK(need < 128, "the 401 header stays small: %zu", need);
   // The nonce in the challenge is accepted when the client answers it.
   std::string h = join(fields(n, "GET", "/api/status", kPass));
