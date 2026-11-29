@@ -1143,32 +1143,39 @@ small pieces. Two checks keep a theme above it:
    one string for every text longer than 15 characters (`ThemeFootprint.h`; the
    strings grow in steps of 15, 30, 60, 120 characters, and the estimate takes
    the step, and the longest a `{WEEKDAY}` or `{MONTH}` can be). If the free
-   heap minus that is under the reserve, or the largest block is, the theme is
-   refused at once, before the heap goes down. The estimate is held to the
-   engine's own numbers by a host test.
-2. *After the first frame*, for a few seconds, and again once when the first
-   fetched values change the texts: the same reserve on the real heap. It
+   heap minus that is under the reserve (5,120 B), or the largest block is
+   under the parser's limit (1,536 B), the theme is refused at once, before
+   the heap goes down. The estimate is held to the engine's own numbers by a
+   host test. It does not count fetched values, so on a reload (which keeps
+   the values it fetched before) the second check is what covers them.
+2. *After the first frame*, for 8 seconds, and again once when the first
+   fetched values change the texts: the same two limits on the real heap. It
    catches what the estimate cannot know, such as a fetched value that makes a
-   text longer.
+   text longer. The 8 seconds are the time the theme is on screen: if a
+   carousel page change frees the theme before they are over (a dwell of 5 s,
+   say), the time so far is kept and the next visit goes on from there.
 
 A refused theme is dropped: the screen goes back to the previous mode, the
 settings no longer name the theme (no later boot tries it again), and
 `/api/status` carries `themeError` ("not enough memory to run this theme"),
-which the Status tab shows as a "Theme" line. The device does not restart. A
-theme that is running is never dropped later because a request used some heap.
-Choosing the theme again, installing or removing it clears the message.
-A theme that has passed the checks since the boot is a different case when a
-settings save, a web request or a carousel page change released it and it is
-loaded again at the next frame: if the heap of that moment is too short, the
-cause is that moment and not the theme. The screen shows the message, the
-settings stay as they are, and the theme is tried again at the next page change
-or boot.
+which the Status tab shows as a "Theme" line. The device does not restart.
+Choosing the theme again, or installing or removing that theme, clears the
+message; installing or removing another theme does not.
+
+A theme that has passed the checks since the boot is a different case. A
+settings save, a web request, an install or a carousel page change can free
+it, and it is loaded again at the next frame. If the heap of that moment is too
+short, the cause is that moment and not the theme: the screen shows "Waiting
+for free memory", the settings stay as they are, and the load is tried again
+every 5 seconds until it fits. Once a theme has passed, a dip of the heap later
+does not take it out of the settings, and installing or removing another theme
+does not make its next load count as a first one.
 `tools/make_oom_theme.py` writes test packages of any size, with an optional
 data source. Its default, 32 layers of 65 characters, is the size that crashed
-a plain 3.9.0 device. Since #139 and #141 gave the heap about 8.5 KB back, that
-package leaves about 8 KB and is let through; 32 layers of 128 characters is
-the package that the first check refuses (the numbers are in the pull request
-of this check).
+a plain 3.8.0 device (issue #132). Since #139 and #141 gave the heap about
+8.9 KB back, that package leaves about 8 KB and is let through; 32 layers of
+128 characters is the package that the first check refuses (the numbers are in
+the pull request of this check).
 
 **Choosing a theme is saved after it has loaded.** `POST /api/themes/select`
 changes the live selection at once (the screen, `/api/themes` and
