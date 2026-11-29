@@ -64,6 +64,11 @@ class RadarDeadlineClient : public NetClient {
   std::unique_ptr<WiFiClient> clone() const override {
     return std::unique_ptr<WiFiClient>(new RadarDeadlineClient(in_, start_, budget_));
   }
+  // HTTPClient sends the request line and headers with Stream::sendAll(),
+  // which writes only as much as availableForWrite() allows. Without this the
+  // wrapper answered for its own unconnected WiFiClient base, 0, so nothing
+  // was written and every poll ended in HTTPC_ERROR_SEND_HEADER_FAILED (-2).
+  int availableForWrite() override { return expired() ? 0 : in_.availableForWrite(); }
 #endif
   int available() override { return expired() ? 0 : in_.available(); }
   int peek() override { return expired() ? -1 : in_.peek(); }
