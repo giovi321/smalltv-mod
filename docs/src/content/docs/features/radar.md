@@ -50,7 +50,7 @@ GET https://opendata.adsb.fi/api/v3/lat/<lat>/lon/<lon>/dist/<nm>
 
 On the ESP8266, HTTPS is tight on RAM, and the deciding factor is the TLS record size the server uses. The device probes the server's Maximum Fragment Length support so its buffer can stay at 512 bytes; without MFLN it has to fall back to 4 KB, and if the server then sends a record larger than that, the read fails part-way through and the scope stays empty.
 
-adsb.fi moved behind Cloudflare in August 2026 and stopped negotiating MFLN. Since November 2026 adsb.lol does not negotiate it either (checked with `openssl s_client -maxfraglen 512` on 2026-11-23, [#140](https://github.com/giovi321/smalltv-mod/issues/140)). Both send records of up to 16 KB, which do not fit the 4 KB buffer, so **neither direct feed works on the ESP8266 today**. Use the [custom webhook](#custom-webhook-a-lan-proxy) instead: the proxy does the TLS handshake and the device fetches over plain HTTP.
+adsb.fi moved behind Cloudflare in August 2026 and stopped negotiating MFLN. Since November 2026 adsb.lol does not negotiate it either (checked with `openssl s_client -maxfraglen 512` on 2026-11-23, [#140](https://github.com/giovi321/smalltv-mod/issues/140)). Both send records of up to 16 KB, which do not fit the 4 KB buffer, so **neither direct feed works on the ESP8266 today**. Use a [relay](/smalltv-mod/features/radar-relay/) instead: it does the TLS handshake and the device fetches over plain HTTP. Ready-made setups cover n8n, Home Assistant, nginx, Apache and a Cloudflare Worker.
 
 When the probe finds no MFLN, the Radar line in the Status tab reads `server needs 16 KB TLS records` and the device sends no poll to that feed. It probes the feed again after an hour and after every settings save, so the direct feed comes back on its own if the server turns MFLN on again.
 
@@ -62,7 +62,7 @@ Start at the **Radar** line in the Status tab. Since 2.12.1 it reports what the 
 
 These stages have known causes on the ESP8266:
 
-- `server needs 16 KB TLS records`: the direct feed does not negotiate MFLN (see [Which direct feed to pick](#which-direct-feed-to-pick)). Switch the source to the webhook. Firmware before this stage existed shows `connect failed` with `http` -4 on every poll for the same cause.
+- `server needs 16 KB TLS records`: the direct feed does not negotiate MFLN (see [Which direct feed to pick](#which-direct-feed-to-pick)). Set up a [relay](/smalltv-mod/features/radar-relay/) and switch the source to the webhook. Firmware before this stage existed shows `connect failed` with `http` -4 on every poll for the same cause.
 
 - `skipped, low heap`: the radar refuses to start a TLS handshake unless a 16,000-byte contiguous block is free (shown in the Status tab next to Free heap). If you do not use Home Assistant screens, leave the broker host blank in the Home Assistant tab and restart (v3.5.0 or later), which gives back about 6.5 KB. Otherwise install `smalltv-mod-firmware-lean.bin`, which compiles out Home Assistant screens, the usage meter and theme clocks, or use the webhook below, which is plain HTTP and skips the check. See [Which release file to download](/smalltv-mod/reference/release-assets/). A LAN URL using plain HTTP skips this TLS check.
 - `no aircraft in feed` on every poll while flightradar shows a full sky: older firmware could misparse chunked responses as empty. Radar requests now use HTTP/1.1 and decode chunked bodies before parsing JSON.
@@ -75,7 +75,7 @@ These stages have known causes on the ESP8266:
 
 ### Custom webhook, a LAN proxy
 
-Point a small proxy (n8n, Node-RED, or a short script) at either feed, filter it down to the nearest few aircraft, and return a small JSON over plain HTTP on your LAN. Set the source to **Custom webhook**, give it the URL, and the device calls:
+Point a small proxy at either feed and return its JSON over plain HTTP. [Plane radar relay](/smalltv-mod/features/radar-relay/) has ready-made setups for n8n, Home Assistant, nginx, Apache and a Cloudflare Worker. Set the source to **Custom webhook**, give it the URL, and the device calls:
 
 ```
 GET <webhookUrl>?lat=<lat>&lon=<lon>&dist=<km>

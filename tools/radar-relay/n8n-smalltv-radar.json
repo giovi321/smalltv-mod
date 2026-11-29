@@ -1,0 +1,54 @@
+{
+  "name": "SmallTV radar relay",
+  "nodes": [
+    {
+      "id": "6f1b6a4e-2d0b-4c39-9a51-1f0c2b7d9a01",
+      "name": "SmallTV asks",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "5d2c8f3a-9b7e-4e61-8c2d-7a4b1e0f6c11",
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "smalltv-radar",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      },
+      "notes": "The SmallTV calls this with ?lat=<deg>&lon=<deg>&dist=<km> over plain HTTP."
+    },
+    {
+      "id": "8a3e5c1d-7f42-4b0e-b6d9-2e5f8c3a7b02",
+      "name": "Fetch adsb.fi",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 0],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://opendata.adsb.fi/api/v3/lat/{{ Number($json.query.lat).toFixed(4) }}/lon/{{ Number($json.query.lon).toFixed(4) }}/dist/{{ Math.min(250, Math.ceil(Number($json.query.dist) / 1.852) + 1) }}",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            { "name": "Accept", "value": "application/json" },
+            { "name": "User-Agent", "value": "smalltv-radar-relay" }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "notes": "The feed takes nautical miles; the device sends km. For adsb.lol use https://api.adsb.lol/v2/lat/.../lon/.../dist/..."
+    }
+  ],
+  "connections": {
+    "SmallTV asks": {
+      "main": [[{ "node": "Fetch adsb.fi", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false
+  }
+}
