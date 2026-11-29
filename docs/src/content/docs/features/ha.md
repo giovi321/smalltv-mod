@@ -37,7 +37,7 @@ The Status reply (`GET /api/status`) carries an `ha` field only in those cases: 
 | `smalltv/<hostname>/brightness` | device → broker | Panel brightness 0-100 as a plain integer, retained. Published on connect and on every change, including changes made in the web UI. |
 | `smalltv/<hostname>/brightness/set` | broker → device | Set brightness. Plain integer 0-100, not JSON. Values are clamped, and anything that is not a number is ignored. Publish without retain. |
 
-Always publish screen messages with the retain flag. Retain lets a screen survive a device reboot, and makes a screen published while the device was off appear when it comes back.
+Screen messages must be published with the retain flag. Retain lets a screen survive a device reboot, and makes a screen published while the device was off appear when it comes back.
 
 Publishing an empty retained payload to a screen topic deletes that slot from both the broker and the device.
 
@@ -136,7 +136,7 @@ Unknown fields are ignored, so you can add your own annotations. A malformed pri
 
 ### Custom bitmaps (MDI icons)
 
-The built-in icon set is small, but you can draw any Material Design Icons (MDI) icon as a bitmap. MDI ships as SVG paths and the device has no font or SVG rasteriser, so you convert the icon on your machine. The `tools/mdi_to_hex.py` script in the repository rasterises any MDI icon to the hex string the `bitmap` primitive expects:
+The built-in icon set is small, but you can draw any Material Design Icons (MDI) icon as a bitmap. MDI ships as SVG paths and the device cannot rasterise SVG (its only text font is the built-in 6×8 bitmap font), so you convert the icon on your machine. The `tools/mdi_to_hex.py` script in the repository rasterises any MDI icon to the hex string the `bitmap` primitive expects:
 
 ```bash
 python tools/mdi_to_hex.py window-open --size 24
@@ -267,7 +267,7 @@ Text always fits the panel. Each line gets a 232 px budget (a 4 px margin on eac
 
 Templates do not add triggers. List every entity your templates use in the `watched_entities` input, or that screen only refreshes on the one-minute safety timer. Slot names sort lexicographically and must be unique per device across every automation publishing to the same hostname. Import it like the window blueprint above; a filled-in example with one templated screen lives in [`examples/ha/screen_board_instance.md`](https://github.com/giovi321/smalltv-mod/blob/main/examples/ha/screen_board_instance.md).
 
-Each screen also takes a custom bitmap: a hex string from the MDI converter above, at 24, 32, or 48 px, pasted into a multiline field. A bitmap that is set wins over the icon template and the icon picker, and draws centred at the icon spot in the resolved foreground colour. A template variant of the field renders to a hex string and can switch bitmaps by state; when it renders non-empty it wins over the pasted bitmap, and the size picker still applies. A separate scale input (1 to 4, default 2) upscales the bitmap on the device, so a 24 px source at scale 2 draws 48 px while the payload stays small. The hex length must match the size picker (144 chars for 24 px, 256 for 32 px, 576 for 48 px) or the firmware silently skips the bitmap.
+Each screen also takes a custom bitmap: a hex string from the MDI converter above, at 24, 32, or 48 px (the blueprint's size picker does not offer 16 px), pasted into a multiline field. A bitmap that is set wins over the icon template and the icon picker, and draws centred at the icon spot in the resolved foreground colour. A template variant of the field renders to a hex string and can switch bitmaps by state; when it renders non-empty it wins over the pasted bitmap, and the size picker still applies. A separate scale input (1 to 4, default 2) upscales the bitmap on the device, so a 24 px source at scale 2 draws 48 px while the payload stays small. The hex length must match the size picker (144 chars for 24 px, 256 for 32 px, 576 for 48 px) or the firmware silently skips the bitmap.
 
 ## Two sensors on one screen
 

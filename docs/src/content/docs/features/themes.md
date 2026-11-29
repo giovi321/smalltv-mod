@@ -3,8 +3,8 @@ title: Theme clocks
 description: Create, install, and run declarative animated clock faces.
 ---
 
-Theme Engine V1 is available on every display target except the lean ESP8266
-image (`smalltv_lean`), which leaves it out to save heap. A theme holds data
+The theme engine is available on every display target except the lean ESP8266
+image (`smalltv_lean`), which leaves it out to keep the heap headroom that image exists to protect. A theme holds data
 and assets only, never executable code, so a new clock face needs only theme
 files and no firmware change.
 
@@ -177,7 +177,7 @@ This utility converts image pixels on your computer. The device reads RGB565
 assets directly; it does not decode PNG/GIF/TTF. The package stores the same
 manifest values, including logical source paths. A future compiler can replace
 the asset provider without changing those paths. GIF extraction and advanced
-compiler features are not implemented in V1. Images are stored compressed
+compiler features are not implemented. Images are stored compressed
 (STI2, see [Device package format](#device-package-format)) only in a theme
 with `"spec": 2`, and only such a theme can carry its own
 [fonts](#fonts-in-the-package), which the packer compiles from TrueType files.
@@ -239,7 +239,7 @@ fetch, and keeps its old values: on the ESP8266, 2 KiB holds the usual
 weather replies, but not a source with eight fields and long paths, or a field
 that names a long string or a list. The reply's root must be a JSON object or
 a list: anything else (`"x"`, `42`, an error page) is refused and the source
-keeps its old values, where it used to succeed with every field showing `--`.
+keeps its old values. Firmware before v3.8.0 accepted such a reply, with every field showing `--`.
 `/api/status` reports `fetchRefused` (fetches refused for memory since boot,
 on every board) and `fetchLast` (`ok`, `refused` or `failed`) once a fetch has
 ended.
@@ -334,7 +334,7 @@ Anchors position the complete text cell rectangle:
 | Center | `center-left` | `center` | `center-right` |
 | Bottom | `bottom-left` | `bottom-center` | `bottom-right` |
 
-V1 uses the built-in ASCII bitmap font. `size` is the exact cell height in pixels,
+A text layer without `font` uses the built-in ASCII bitmap font. `size` is the exact cell height in pixels,
 8 to 96; cell width is `ceil(size × 6 / 8)`. No wrapping or multiline text. Sizes
 8, 16, 24, etc. give uniform pixel scaling. Text is transparent over lower layers.
 Month and weekday names are English in a `"spec": 1` theme; the device's configured
@@ -485,7 +485,7 @@ all of it. That gives the worn look of chalk on a board. It only ever lowers
 coverage inside the glyph's ink box, so no glyph moves or changes its advance
 or the line height. The whole step uses integers only, so the same settings
 give the same bytes on every computer and Python version. Without `grain` the
-font is unchanged. A bad value is refused
+font is byte for byte the one the packer built before the key existed. A bad value is refused
 with the field named, for example `fonts/clock.json: grain.density: expected an
 integer from 1 to 100`.
 
@@ -1047,13 +1047,13 @@ fields) and every capability above:
 * `level-caption`: status text whose `color` is bound to the same numeric
   `status.level` field through color stops instead of a numeric mapping
 
-Every layer also has static fallback geometry and colors, so the theme draws a
+Every layer also has valid static fallback geometry and colors, so the theme draws a
 correct first frame before any fetch completes. Rebuild and
 preview it with the `--data` workflow documented above.
 
 ## Limits and storage
 
-| Item | V1 limit |
+| Item | Limit |
 | --- | --- |
 | Manifest | 16 KiB, nesting depth 8 |
 | Layers | 32 on release images (a build can set another limit, 1 to 255, with `-DTHEME_MAX_LAYERS=<n>`, see below) |
