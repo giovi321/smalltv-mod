@@ -575,6 +575,16 @@ static void testNoPickMeansNoSave() {
   g_themeMode.applyAccepted(cfg);
   CHECK(saves == 0);
 }
+// A device with no theme set (the settings name none) makes no save at boot:
+// the loop top has nothing to save when nothing was picked. (A flag that
+// started set would save at the first loop, as "" is the loaded theme too.)
+static void testNoThemeMeansNoSaveAtBoot() {
+  reset(MODE_STOCKS, "");
+  frames(1000);
+  CHECK(saves == 0);
+  g_themeMode.applyAccepted(cfg);
+  CHECK(saves == 0);
+}
 // The save of the accept is the last thing the theme's frame makes possible:
 // the failure is still said, from the loop top.
 static void testAFailedAcceptSaveIsSaidFromTheLoopTop() {
@@ -693,6 +703,7 @@ int main() {
   testAServiceCallDoesNotSaveTheAcceptedPick();
   testTheAcceptedPickIsSavedAtTheNextLoopTop();
   testNoPickMeansNoSave();
+  testNoThemeMeansNoSaveAtBoot();
   testAFailedAcceptSaveIsSaidFromTheLoopTop();
   testTheSaveOfAPickFreesTheThemeWhenTheHeapIsShort();
   testASelectBetweenTheAcceptAndTheFixIsNotSaved();
