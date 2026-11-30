@@ -479,6 +479,23 @@ static void testASelectBetweenARefusalAndItsFixKeepsThePrevious() {
   CHECK(saves == 1);                           // one fix: for heavy2, not two
   CHECK(cfg.themeId == Heavy);                    // the previous selection of the new pick came back
 }
+// The fix of a refusal runs once. A user who sets the same theme again by a
+// config save (not a select, so the refusal text is still there) gets a load,
+// not a second fix that takes it out of the settings again.
+static void testTheFixRunsOnce() {
+  reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  frames(500);
+  CHECK(cfg.themeId == "" && saves == 1);
+  plenty();
+  cfg.themeId = Heavy;                            // a config save names it again
+  cfg.mode = MODE_THEME;
+  appInvalidate();
+  frames(1000);
+  CHECK(cfg.themeId == Heavy);
+  CHECK(saves == 1);
+  CHECK(g_gfx.rows > 0);
+}
 static void testASelectRefusalPutsThePreviousModeBack() {
   reset(MODE_STOCKS, "");
   selectTheme(Heavy);
@@ -517,6 +534,7 @@ int main() {
   testTheNetRefusesAFirstLoad();
   testAServiceCallDoesNotSaveTheSettings();
   testASelectBetweenARefusalAndItsFixKeepsThePrevious();
+  testTheFixRunsOnce();
   testASelectRefusalPutsThePreviousModeBack();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
