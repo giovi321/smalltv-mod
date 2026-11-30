@@ -106,7 +106,7 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  const ck=body(dh,'static inline Result check(');
  assert.ok(/checkResponse\(crypto, header, headerLen,/.test(ck)&&/nonceValid\(crypto, key, nowMs,/.test(ck),'check() calls the two siblings in turn');
  assert.ok(!/\bFields\b|parseHeader/.test(ck),'check() holds no parsed fields while the HMAC runs');
- assert.ok(/static_assert\(kKeyLen <= 64,/.test(dh),'the key must fit one SHA-256 block (it is not hashed)');
+ assert.ok(/static_assert\(kKeyLen == 32,/.test(dh),'hmac16Sha256 hard-codes a 32-byte key: any other length must not compile');
  const hm=body(dh,'static inline void hmac16Sha256(');
  assert.ok(/0x36/.test(hm)&&/0x5c/.test(hm),'the two HMAC pads');
 }
@@ -148,10 +148,51 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  const dl=body(cw,'static int __attribute__((noinline)) digestLogin() {');
  assert.ok(!/"[A-Za-z]/.test(dl.replace(/F\("Authorization"\)/,'').replace(/\/\/.*$/gm,'')),'digestLogin holds no plain text literal');
 }
-// 3. The firmware upload callback runs before the final handler: same rule.
+// 3. The firmware upload callback runs before the final handler: same rule (the
+// password alone decides whether a login is needed). The login is checked ONCE,
+// at UPLOAD_FILE_START, and latched for the rest of the request (UploadLatch.h),
+// as the theme upload does: a nonce that runs out during a long upload must not
+// cut it off (review of #166). The final handler uses the latched result.
 {
  const b=body(portal,'static void handleUpdateUpload() {');
- assert.ok(/if \(S->auth\.pass\.length\(\) &&\s*!loginValid\(nullptr\)\)/.test(b),'upload callback: password alone, then the login');
+ const d=body(portal,'static void handleUpdateDone() {');
+ assert.ok(/#include "UploadLatch\.h"/.test(portal),'WebPortal.cpp includes UploadLatch.h');
+ assert.ok(/^static UploadLatch g_updateLatch;$/m.test(portal),'one latch for the firmware upload');
+ const start=b.indexOf('if (up.status == UPLOAD_FILE_START) {');
+ const latch=b.indexOf('g_updateLatch.start(guardAllowed() && (!S->auth.pass.length() || loginValid(nullptr)));');
+ const gate=b.indexOf('if (!g_updateLatch.allows()) {');
+ assert.ok(start>=0&&latch>start,'the START branch decides the latch: guard, then the password alone, then the login');
+ assert.equal((b.match(/loginValid\(/g)||[]).length,1,'the upload callback asks for the login in one place only (not on every chunk)');
+ assert.equal((b.match(/guardAllowed\(/g)||[]).length,1,'the upload callback asks the guard in one place only');
+ assert.ok(gate>latch,'the gate on the latched result comes after the START decision');
+ assert.ok(/if \(up\.status != UPLOAD_FILE_START\) Update\.end\(\);\s*return;/.test(b.slice(gate)),'a closed latch aborts a begun update and writes nothing');
+ const abort=b.indexOf('if (up.status == UPLOAD_FILE_ABORTED) g_updateLatch.abort();');
+ assert.ok(abort>=0&&abort<gate,'an aborted upload closes the latch before the gate');
+ assert.ok(gate<b.indexOf('Update.begin(')&&gate<b.indexOf('Update.write('),'the gate is before the first write to flash');
+ assert.ok(d.slice('static void handleUpdateDone() {'.length).trimStart().startsWith('if (!g_updateLatch.finish() && !requireAuth()) return;'),
+  'the final handler takes the latched result once, and asks for the login itself only when there is none');
+}
+// 3b. The key is drawn again whenever millis() wraps (49.7 days), so a sniffed
+// header cannot open the device again 2^32 ms later (review of #166). The loop
+// asks the watch before it serves a request; boot and wrap use the same draw.
+{
+ const dh=fs.readFileSync(path.join(root,'DigestAuth.h'),'utf8');
+ assert.ok(/struct WrapWatch \{/.test(dh),'the pure wrap watch is in DigestAuth.h');
+ assert.ok(/^static digestauth::WrapWatch g_wrapWatch;$/m.test(portal),'one watch on the device');
+ const dk=body(portal,'static void drawDigestKey() {');
+ assert.ok(/g_digestKey\[i\] = ESP\.random\(\);/.test(dk),'the key comes from the hardware RNG');
+ assert.equal((portal.match(/ESP\.random\(\)/g)||[]).length,1,'ESP.random() is called in drawDigestKey only');
+ const bg=body(portal,'void webPortalBegin(Settings& settings) {');
+ assert.ok(/#if defined\(SMALLTV_FAMILY_ESP8266\)\n[^#]*drawDigestKey\(\);/.test(bg),'the key is drawn at boot, ESP8266 only');
+ const lp=body(portal,'void webPortalLoop() {');
+ const tick=lp.indexOf('if (g_wrapWatch.wrapped(millis())) drawDigestKey();');
+ assert.ok(tick>=0,'the loop draws a new key when the clock wraps');
+ assert.ok(tick<lp.indexOf('server.handleClient();'),'the wrap is seen before the next request is served');
+ assert.ok(/#if defined\(SMALLTV_FAMILY_ESP8266\)\n  if \(g_wrapWatch/.test(lp),'ESP8266 only (the ESP32 build has no key of ours)');
+}
+// 3c. The PR's own texts do not point at a script that is not in the repository.
+for(const f of files){
+ assert.ok(!/dg45-stack|scripts\/dg\d+/.test(fs.readFileSync(f,'utf8')),f+' names a helper script that is not in the repository');
 }
 // 4. The theme upload.
 {

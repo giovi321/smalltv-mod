@@ -544,6 +544,104 @@ static void testFlashText() {
   CHECK(!isDigestScheme("Digesx a=b", 10) && !isDigestScheme("Digest", 6), "the scheme must be whole and followed by a blank");
 }
 
+// ---- the 49.7-day replay (review of smalltv-mod#166) ------------------------
+//
+// The nonce carries millis() as 32 bits, so its stamp comes round again after
+// 2^32 ms. With one key for the whole boot, a header sniffed at time t would
+// open the device again at t + 2^32 ms. The fix: the key is drawn again when
+// millis() wraps (WrapWatch tells when). This is a small model of the device: a
+// clock in 64 bits, the 32 low bits are what millis() shows, and a "loop" that
+// asks the watch every 30 s and draws a new key when it says "wrapped".
+
+static void testWrapWatch() {
+  WrapWatch w;
+  CHECK(!w.wrapped(0), "the first look at 0 is no wrap");
+  CHECK(!w.wrapped(5), "time moving on is no wrap");
+  CHECK(!w.wrapped(5), "time standing still is no wrap");
+  CHECK(!w.wrapped(0xFFFFFFFFu), "the top of the range is no wrap");
+  CHECK(w.wrapped(3), "after the top, a smaller number is a wrap");
+  CHECK(!w.wrapped(4), "and only once");
+  WrapWatch v;
+  CHECK(!v.wrapped(0x80000000u), "a late first look");
+  CHECK(v.wrapped(0x7FFFFFFFu), "a smaller number is a wrap, whatever it is");
+}
+
+struct Device {
+  uint8_t key[kKeyLen];
+  WrapWatch watch;
+  uint64_t clock = 0;   // ms since boot, 64 bits: the model's own truth
+  int draws = 0;
+  void drawKey() {      // a new random key: here, one that no earlier one equals
+    draws++;
+    for (size_t i = 0; i < kKeyLen; i++) key[i] = (uint8_t)(draws * 37 + i * 11 + 5);
+  }
+  Device() { drawKey(); }   // the draw at boot
+  uint32_t now() const { return (uint32_t)clock; }
+  // The main loop: time passes, and the watch is asked every 30 s.
+  void advanceTo(uint64_t to) {
+    while (clock < to) {
+      clock = (to - clock > 30000) ? clock + 30000 : to;
+      if (watch.wrapped(now())) drawKey();
+    }
+  }
+};
+
+static void testReplayAfterTheClockWraps() {
+  Device d;
+  d.advanceTo(600000);   // 10 minutes after boot
+  std::string nonce = nonceAt(d.key, d.now());
+  std::string captured = join(fields(nonce, "GET", "/api/status", kPass));   // what a sniffer sees
+  CHECK(run(captured, d.now(), d.key) == Ok, "the header opens the device at once");
+  CHECK(run(captured, d.now() + 60000, d.key) == Ok, "and a minute later (replay inside the 5 minutes: known, in the PR text)");
+
+  // Control: the problem is real. The same key 2^32 ms later has the same stamp.
+  uint8_t sameKey[kKeyLen];
+  memcpy(sameKey, d.key, kKeyLen);
+  CHECK(run(captured, (uint32_t)(d.clock + 4294967296ULL), sameKey) == Ok,
+        "control: with the boot's key kept, the old header opens the device again 2^32 ms later");
+
+  // The model: the key is drawn again at the wrap, so the same moment refuses it.
+  d.advanceTo(d.clock + 4294967296ULL);
+  CHECK(d.now() == 600000u, "the model's clock shows the same 32 bits again: %u", (unsigned)d.now());
+  CHECK(d.draws == 2, "one new key after one wrap, %d draws", d.draws);
+  CHECK(run(captured, d.now(), d.key) == Stale, "the old header is refused 2^32 ms later (right password: stale, not Ok)");
+  CHECK(run(captured, d.now() + 1, d.key) == Stale, "and one ms later");
+  CHECK(run(join(fields(nonce, "GET", "/api/status", "test-pass-02")), d.now(), d.key) == Bad, "a wrong password is still Bad");
+  // The client's retry after stale=true works at once, on the new key.
+  std::string fresh = nonceAt(d.key, d.now());
+  CHECK(run(join(fields(fresh, "GET", "/api/status", kPass)), d.now(), d.key) == Ok, "a fresh nonce works after the wrap");
+
+  // Two wraps later (99 days after boot): the first header is still refused.
+  d.advanceTo(d.clock + 4294967296ULL);
+  CHECK(d.draws == 3, "a second wrap, a third key: %d", d.draws);
+  CHECK(d.now() == 600000u, "same 32 bits again");
+  CHECK(run(captured, d.now(), d.key) == Stale, "refused after two wraps");
+  CHECK(run(join(fields(fresh, "GET", "/api/status", kPass)), d.now(), d.key) == Stale, "a header of the second epoch is refused too");
+}
+
+static void testNormalLifeAcrossTheWrap() {
+  Device d;
+  d.advanceTo(4294967296ULL - 100000);   // 100 s before millis() wraps
+  CHECK(d.draws == 1, "no wrap yet");
+  std::string before = nonceAt(d.key, d.now());
+  CHECK(run(join(fields(before, "GET", "/api/status", kPass)), d.now(), d.key) == Ok, "a client logged in just before the wrap");
+  d.advanceTo(4294967296ULL - 1);
+  CHECK(d.draws == 1, "the last ms before the wrap draws nothing");
+  CHECK(run(join(fields(before, "GET", "/api/status", kPass)), d.now(), d.key) == Ok, "still fine at the last ms");
+  d.advanceTo(4294967296ULL + 50000);
+  CHECK(d.draws == 2, "the wrap draws one new key");
+  // That client's nonce is from the old key: stale=true, the browser retries by itself, no password box.
+  CHECK(run(join(fields(before, "GET", "/api/status", kPass)), d.now(), d.key) == Stale, "its nonce is stale after the wrap");
+  CHECK(run(join(fields(before, "GET", "/api/status", "test-pass-02")), d.now(), d.key) == Bad, "and a wrong password is still Bad");
+  std::string retry = nonceAt(d.key, d.now());
+  CHECK(run(join(fields(retry, "GET", "/api/status", kPass)), d.now(), d.key) == Ok, "the retry with the 401's new nonce");
+  // The new nonce lives its full 5 minutes across no further wrap, and expires on time.
+  CHECK(run(join(fields(retry, "GET", "/api/status", kPass)), d.now() + kNonceLifeMs - 1, d.key) == Ok, "fresh nonce, last ms of its life");
+  CHECK(run(join(fields(retry, "GET", "/api/status", kPass)), d.now() + kNonceLifeMs, d.key) == Stale, "and then it is stale");
+  // A nonce made right after the wrap and used a little later (small stamps) is fine.
+  CHECK(d.draws == 2, "still one wrap");
+}
+
 static void testCompare() {
   CHECK(ctEqual("abcdef", "abcdef", 6), "equal");
   CHECK(!ctEqual("abcdef", "abcdeg", 6), "last differs");
@@ -567,6 +665,9 @@ int main() {
   testChallenge();
   testCompare();
   testFlashText();
+  testWrapWatch();
+  testReplayAfterTheClockWraps();
+  testNormalLifeAcrossTheWrap();
   printf("digest tests: %d checks, %d failed\n", g_checks, g_failed);
   if (g_failed) return 1;
   printf("digest tests: all passed\n");
