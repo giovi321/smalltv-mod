@@ -474,6 +474,13 @@ static void handlePostConfig() {
 
 static void handleScan() {
   if (!requireAuth()) return;
+  // A scan keeps the radio's results and the reply's document in the heap at
+  // once; beside a running theme that can run the ESP8266 out of memory. It
+  // has no body, so the handler frees the theme itself, after the password
+  // check: a client without the password cannot blank the screen. The theme
+  // keeps running when the heap has room (the request limits of appRelease()),
+  // and reloads on its next frame.
+  appRelease();
   int n = WiFi.scanNetworks();
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
