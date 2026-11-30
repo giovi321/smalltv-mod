@@ -464,6 +464,21 @@ static void testAServiceCallDoesNotSaveTheSettings() {
   CHECK(cfg.themeId == Heavy);                    // nothing changed yet
   CHECK(screen.empty());                          // and nothing drawn in this frame
 }
+// A select that comes between a refusal and its fix: the fix has nothing to
+// do, and what the select remembered (the previous selection) stays for the
+// new pick, whose own refusal then puts it back.
+static void testASelectBetweenARefusalAndItsFixKeepsThePrevious() {
+  install("heavy2", 32, 128);
+  reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  g_millis += 100;
+  g_themeMode.service(cfg);                       // the refusal, fix not applied yet
+  selectTheme("heavy2");                          // remembers THEME + "heavy"
+  frames(200);                                    // frame 1: the fix finds the selection moved on, heavy2 is refused; frame 2: its fix
+  plenty();                                       // the previous theme may load now
+  CHECK(saves == 1);                           // one fix: for heavy2, not two
+  CHECK(cfg.themeId == Heavy);                    // the previous selection of the new pick came back
+}
 static void testASelectRefusalPutsThePreviousModeBack() {
   reset(MODE_STOCKS, "");
   selectTheme(Heavy);
@@ -501,6 +516,7 @@ int main() {
   testTheNetRefusesAReloadAsAWait();
   testTheNetRefusesAFirstLoad();
   testAServiceCallDoesNotSaveTheSettings();
+  testASelectBetweenARefusalAndItsFixKeepsThePrevious();
   testASelectRefusalPutsThePreviousModeBack();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
