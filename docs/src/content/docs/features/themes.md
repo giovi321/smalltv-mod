@@ -1155,21 +1155,35 @@ small pieces. Two checks keep a theme above it:
    carousel page change frees the theme before they are over (a dwell of 5 s,
    say), the time so far is kept and the next visit goes on from there.
 
-A refused theme is dropped: the screen goes back to the previous mode, the
-settings no longer name the theme (no later boot tries it again), and
-`/api/status` carries `themeError` ("not enough memory to run this theme"),
-which the Status tab shows as a "Theme" line. The device does not restart.
-Choosing the theme again, or installing or removing that theme, clears the
-message; installing or removing another theme does not.
+A refused theme is dropped, and the settings no longer name it (no later boot
+tries it again). `/api/status` carries `themeError` ("not enough memory to run
+this theme"), which the Status tab shows as a "Theme" line. The device does not
+restart. What the screen shows depends on how the theme was chosen:
+
+- After a select in the web UI, the screen goes back to the mode it had before
+  the select (and to the theme that was set before, if there was one).
+- At boot, or when nothing is remembered (the settings were changed another way
+  since the select), the mode stays, the theme ID is cleared and the screen
+  shows the reason.
+- In the carousel the theme's tick is removed.
+
+The settings are put right at the top of the next loop, not inside the theme's
+frame. Choosing any theme clears the message, and so does installing or
+removing the refused theme; installing or removing another theme does not.
 
 A theme that has passed the checks since the boot is a different case. A
 settings save, a web request, an install or a carousel page change can free
 it, and it is loaded again at the next frame. If the heap of that moment is too
 short, the cause is that moment and not the theme: the screen shows "Waiting
 for free memory", the settings stay as they are, and the load is tried again
-every 5 seconds until it fits. Once a theme has passed, a dip of the heap later
-does not take it out of the settings, and installing or removing another theme
-does not make its next load count as a first one.
+every 5 seconds until it fits. The same holds when a reload is short of heap
+after its first frame. Installing or removing another theme does not make its
+next load count as a first one.
+
+The exception is a first load (a boot, or a new pick, as opposed to a reload
+after the theme was freed). Its second check, after the first fetched values
+change the texts, is a refusal like the first one: it takes the theme out of
+the settings, also when the pick had already been saved.
 `tools/make_oom_theme.py` writes test packages of any size, with an optional
 data source. Its default, 32 layers of 65 characters, is the size that crashed
 a plain 3.8.0 device (issue #132). Since #139 and #141 gave the heap about
@@ -1184,7 +1198,10 @@ theme has loaded and passed the memory check (a few seconds on the ESP8266, the
 first drawn frame on the other boards). A theme that crashes the device while it
 loads therefore does not come back at the next boot. Two things follow: a
 restart in those first seconds brings back the old theme, and a settings save
-made in them (for another setting) saves the new theme with it.
+made in them (for another setting) saves the new theme with it. The save runs
+at the top of the next loop, not inside the theme's frame. If it fails, the
+theme goes on running and the Status tab says that the setting was not saved
+(the old setting comes back at the next restart).
 
 The engine holds a bounded entry index and layer state in RAM. Compositing uses
 row buffers, not a 115,200-byte framebuffer. Static scenes produce no display
