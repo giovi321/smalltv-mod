@@ -173,6 +173,19 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(d.slice('static void handleUpdateDone() {'.length).replace(/\/\/.*$/gm,'').trimStart().startsWith('if (!g_updateLatch.finish() && !requireAuth()) return;'),
   'the final handler takes the latched result once, and asks for the login itself only when there is none');
 }
+// 3a. A latch never outlives its request: the core can drop a request after a
+// finished upload part with neither ABORTED nor the final handler (a read
+// timeout in the next form field, Parsing-impl.h: return false, CLIENT_MUST_STOP).
+// One request runs inside one handleClient() call, so the loop closes the latch
+// before every call, and that is the only place that serves requests.
+{
+ const lp=body(portal,'void webPortalLoop() {').replace(/^\s*\/\/.*\n/gm,'');
+ const close=lp.indexOf('g_updateLatch.abort();');
+ const serve=lp.indexOf('server.handleClient();');
+ assert.ok(close>=0&&serve>close,'the loop closes the upload latch before server.handleClient()');
+ assert.ok(!/#if/.test(lp.slice(close,serve)),'the close is not inside a conditional');
+ assert.equal((portal.match(/server\.handleClient\(\)/g)||[]).length,1,'requests are served in one place only');
+}
 // 3b. The key is drawn again whenever millis() wraps (49.7 days), so a sniffed
 // header cannot open the device again 2^32 ms later (review of #166). The loop
 // asks the watch before it serves a request; boot and wrap use the same draw.

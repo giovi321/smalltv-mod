@@ -74,7 +74,27 @@ static void testNewUploadDecidesAgain() {
   CHECK(l.allows(), "and a good one opens it");
 }
 
+// The core can drop a request after a finished upload part without calling the
+// callback with ABORTED and without running the final handler (a read timeout
+// in the next form field: Parsing-impl.h returns false, CLIENT_MUST_STOP). The
+// latch is then still open. One request runs inside one handleClient() call, so
+// the loop closes the latch before every call: nothing outlives its request.
+static void testDroppedRequestDoesNotOpenTheNext() {
+  UploadLatch l;
+  l.start(true);                 // request 1: START, chunks, END ...
+  CHECK(l.allows(), "request 1 is let through");
+  // ... then the core stops the client: no finish(), no abort().
+  l.abort();                     // the loop, before the next handleClient()
+  // request 2: a POST with no upload of its own reaches the final handler.
+  CHECK(!l.finish(), "request 2 must log in by itself");
+  // Normal case: the close before a request does not hurt the request itself.
+  l.abort();
+  l.start(true);
+  CHECK(l.allows() && l.finish(), "a request after the close still latches and finishes");
+}
+
 int main() {
+  testDroppedRequestDoesNotOpenTheNext();
   testStartsClosed();
   testGoodLoginHoldsForTheWholeUpload();
   testRefusedLoginStaysRefused();
