@@ -983,6 +983,13 @@ void webPortalLoop() {
   // header sniffed earlier would open the device again.
   if (g_wrapWatch.wrapped(millis())) drawDigestKey();
 #endif
+  // A latch never outlives its request. One request (the upload callbacks and the
+  // final handler) runs inside one handleClient() call, but the core can drop a
+  // request after a finished upload part without ABORTED and without the final
+  // handler (Parsing-impl.h: a read timeout in the next form field returns false,
+  // CLIENT_MUST_STOP). The latch would stay open and let the next POST /update
+  // through without a login. So it is closed before every call.
+  g_updateLatch.abort();
   server.handleClient();
 
 #if FW_GITHUB_UPDATE
