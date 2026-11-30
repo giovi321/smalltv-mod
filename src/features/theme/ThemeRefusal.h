@@ -99,7 +99,14 @@ class LoadRetry {
     waiting_ = true;
   }
   void cancel() { waiting_ = false; }
-  bool ready(uint32_t now) const { return !waiting_ || int32_t(now - until_) >= 0; }
+  // True when no wait is on, or its delay is over. The first time the delay is
+  // found over, the wait ends: `now - until_` read as a signed number turns
+  // negative again 2^31 ms (24.8 days) later, and a wait that stayed set would
+  // then block every later load for as long. The caller loads when this is true.
+  bool ready(uint32_t now) {
+    if (waiting_ && int32_t(now - until_) >= 0) waiting_ = false;
+    return !waiting_;
+  }
 
  private:
   bool waiting_ = false;

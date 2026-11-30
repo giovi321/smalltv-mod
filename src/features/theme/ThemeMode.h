@@ -92,7 +92,9 @@ class ThemeMode : public DisplayMode {
   }
   // The load of the picked theme passed, but the save of the setting failed
   // (appThemeAccepted in main.cpp): say so in /api/themes and /api/status. The
-  // old setting stays in flash, and comes back at the next boot.
+  // old setting stays in flash, and comes back at the next boot. The theme
+  // runs, so the web UI words this text apart from a refusal (webui.html,
+  // themeNote); it matches on this exact text.
   void saveFailed() {
     refusal_ = "could not save the selected theme";
     refusedId_ = "";
@@ -102,6 +104,13 @@ class ThemeMode : public DisplayMode {
   // during the first load does not bring the theme back at the next boot
   // (ThemeSelection.h).
   void saveAfterLoad(const String& id) { pending_.pick(id.c_str()); }
+  // main.cpp's loop() calls this at the top, before the active mode's
+  // service(), on every board. When the pick has loaded and passed, service()
+  // only asks for the save (acceptSelection): the save is deep (about 2.2 KB of
+  // stack through LittleFS), so it does not run under service()'s frame. Here
+  // it runs once, if the live selection is still that theme and no newer pick
+  // waits (a request may have run in between).
+  void applyAccepted(const Settings& s);
 #if defined(SMALLTV_FAMILY_ESP8266)
   // main.cpp's loop() calls this before the active mode's service(). A refusal
   // inside service() only drops the theme and asks for the settings fix here:
@@ -146,6 +155,7 @@ class ThemeMode : public DisplayMode {
   // Set by release(): the next load of the same theme keeps the data state.
   bool keepData_ = false;
   bool attempted_ = false, messageDrawn_ = false;
+  bool acceptPending_ = false;   // a pick passed: applyAccepted() saves it
 };
 extern ThemeMode g_themeMode;
 #endif

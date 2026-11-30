@@ -69,6 +69,7 @@ void ThemeMode::unload() {
   loadedId_ = "";
   attempted_ = messageDrawn_ = keepData_ = false;
   error_ = "";
+  retry_.cancel();   // a wait belongs to the theme that was loaded, not to the next one
 #if defined(SMALLTV_FAMILY_ESP8266)
   marginWatch_.drop();   // the time kept for a released theme is not the next theme's
 #endif
@@ -305,10 +306,11 @@ void ThemeMode::service(const Settings& s) {
     // Parsed, and nothing built yet: refuse a theme the engine would take the
     // heap under the Wi-Fi reserve with, before it does (ThemeMode::refusedBeforeBuild).
     else if (refusedBeforeBuild(theme)) {
-      // Dropped, and the settings are already put right (a refusal also
-      // invalidates the mode, which clears the error text). Nothing is drawn
-      // in this frame: the next one loads again from the corrected settings
-      // and draws the reason (or the previous mode takes the screen).
+      // Dropped. The settings are put right at the top of the next loop
+      // (applyRefusal), which also invalidates the mode and clears the error
+      // text. Nothing is drawn in this frame: the frame after that loads again
+      // from the corrected settings and draws the reason (or the previous
+      // mode takes the screen).
       return;
     }
 #endif
@@ -369,9 +371,11 @@ void ThemeMode::service(const Settings& s) {
   } else acceptSelection(s);
 }
 // The theme was drawn. If the select request picked it and did not save the
-// setting (ThemeSelection.h), this is where it is saved: on the ESP8266 when the
-// watch of the margin is over (the theme passed), on the other boards after
-// the first good frame. A refused theme never gets here.
+// setting (ThemeSelection.h), the save is due: on the ESP8266 when the watch of
+// the margin is over (the theme passed), on the other boards after the first
+// good frame. It is not made here: the save is deep (about 2.2 KB of stack
+// through LittleFS) and this runs under service()'s frame. This only asks for
+// it; applyAccepted() makes it from the loop top. A refused theme never gets here.
 __attribute__((noinline)) void ThemeMode::acceptSelection(const Settings& s) {
   if (!pending_.pending()) return;
 #if defined(SMALLTV_FAMILY_ESP8266)
@@ -380,6 +384,19 @@ __attribute__((noinline)) void ThemeMode::acceptSelection(const Settings& s) {
   const bool passed = true;
 #endif
   if (!pending_.accept(s.themeId.c_str(), passed)) return;
+  acceptPending_ = true;
+}
+// The save of an accepted pick (main.cpp, appThemeAccepted), once, from the top
+// of the loop, before service(). A request can run between the accept and here,
+// so the pick is checked again. The save is skipped when
+//  - the live settings no longer name the theme that is loaded: another select
+//    or a config save moved on. A select has its own pick, saved after its own
+//    pass; a config save has already written the live settings;
+//  - a newer pick waits (the same theme chosen again): it is saved after its pass.
+__attribute__((noinline)) void ThemeMode::applyAccepted(const Settings& s) {
+  if (!acceptPending_) return;
+  acceptPending_ = false;
+  if (s.themeId != loadedId_ || pending_.pending()) return;
   // The save builds the settings as JSON, which needs heap a theme close to the
   // reserve does not leave: free the theme first, as a web request does. It
   // loads again at the next frame, with the data it had.

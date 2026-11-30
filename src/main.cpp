@@ -527,6 +527,19 @@ void loop() {
   clockService(g_settings);
   appApplyBrightness();
 
+#if WITH_THEME
+  // The settings saves that ThemeMode::service() only asks for, made here at
+  // the top of the loop, not under service()'s frame (a save is deep: LittleFS).
+  // Above the notification block on purpose: an overlay must not delay them.
+#if defined(SMALLTV_FAMILY_ESP8266)
+  // A theme that was refused for lack of memory (service() only dropped it):
+  // put the settings right and save them.
+  g_themeMode.applyRefusal(g_settings);
+#endif
+  // A picked theme that loaded and passed: save the pick.
+  g_themeMode.applyAccepted(g_settings);
+#endif
+
   // On expiry the carousel dwell is credited back the time it was hidden, so it
   // resumes on the same feature with the same remaining slice. heldMs() spans
   // the whole run rather than the last request in it, so a queue that chained
@@ -558,12 +571,6 @@ void loop() {
   const bool restore = false;
 #endif
 
-#if WITH_THEME && defined(SMALLTV_FAMILY_ESP8266)
-  // A theme that was refused for lack of memory (ThemeMode::service() only
-  // dropped it): put the settings right and save them here, at the top of the
-  // loop, not under service()'s frame (the save is deep: LittleFS).
-  g_themeMode.applyRefusal(g_settings);
-#endif
   DisplayMode* m = activeMode(g_settings);
   if (m) {
     if (restore) m->wake(g_settings);
