@@ -590,6 +590,25 @@ static void testAFailedAcceptSaveIsSaidFromTheLoopTop() {
   CHECK(g_themeMode.error() == g_themeMode.refusal());
   CHECK(cfg.themeId == Light);
 }
+// The save builds the settings as JSON and needs heap: when the heap is short
+// at that moment the theme is freed first, as for a web request, and loads
+// again when there is room.
+static void testTheSaveOfAPickFreesTheThemeWhenTheHeapIsShort() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  serviceOnly(12000);
+  ESP.freeHeap = 5000;                            // under ParseFreeHeap: a request would free the theme
+  ESP.maxBlock = 2000;
+  g_themeMode.applyAccepted(cfg);
+  CHECK(saves == 1);
+  const unsigned rows = g_gfx.rows;
+  serviceOnly(300);
+  CHECK(g_gfx.rows == rows);                      // freed: nothing drawn from the theme
+  CHECK(lastText() == Waiting);                   // and it says so
+  plenty();
+  serviceOnly(300);
+  CHECK(g_gfx.rows > rows);                       // loaded again, no delay (a release is not a refusal)
+}
 // The ordering caveat: a web request runs between the accept (end of the
 // frame) and the loop top. A select of another theme there must not have the
 // fix save the new, unloaded pick.
@@ -675,6 +694,7 @@ int main() {
   testTheAcceptedPickIsSavedAtTheNextLoopTop();
   testNoPickMeansNoSave();
   testAFailedAcceptSaveIsSaidFromTheLoopTop();
+  testTheSaveOfAPickFreesTheThemeWhenTheHeapIsShort();
   testASelectBetweenTheAcceptAndTheFixIsNotSaved();
   testTheSameThemeSelectedAgainWaitsForItsOwnPass();
   testAConfigChangeBetweenTheAcceptAndTheFixEndsIt();

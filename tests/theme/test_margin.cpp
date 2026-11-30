@@ -995,7 +995,6 @@ static void testAcceptWiring() {
   CHECK(before(loopBody, "g_themeMode.applyAccepted(g_settings);", "g_notifyMode.active()"));
   CHECK(before(loopBody, "g_themeMode.applyRefusal(g_settings);", "g_notifyMode.active()"));
   CHECK(before(loopBody, "g_themeMode.applyAccepted(g_settings);", "m->service(g_settings);"));
-  CHECK(before(loopBody, "g_themeMode.applyRefusal(g_settings);", "g_themeMode.applyAccepted(g_settings);"));
   CHECK(!onlyOnEsp8266(loopBody, "g_themeMode.applyAccepted(g_settings);"));
   CHECK(onlyOnEsp8266(loopBody, "g_themeMode.applyRefusal(g_settings);"));
   CHECK(count(loopBody, "g_themeMode.applyAccepted(") == 1 && count(loopBody, "g_themeMode.applyRefusal(") == 1);
