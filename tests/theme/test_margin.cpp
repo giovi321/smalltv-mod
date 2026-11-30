@@ -550,6 +550,31 @@ static void testLoadRetryWaitsForItsDelay() {
   CHECK(r.ready(5001));
   CHECK(LoadRetry::DelayMs >= 1000 && LoadRetry::DelayMs <= 30000);   // not a busy loop, not minutes
 }
+// Review of #147 (second round), point 1: once the delay is over the wait is
+// over for good. The comparison `int32_t(now - until_) >= 0` turns false again
+// 2^31 ms (24.8 days) after `until_`; a wait that stays set would then block
+// every later load for 24.8 days.
+static void testLoadRetryIsOverForGood() {
+  LoadRetry r;
+  r.wait(1000);
+  const uint32_t due = 1000 + LoadRetry::DelayMs;
+  CHECK(r.ready(due));                                  // the retry fires
+  CHECK(r.ready(due + 0x7fffffffu));                    // the last millisecond before the flip
+  CHECK(r.ready(due + 0x80000000u));                    // 2^31 ms later: still ready
+  CHECK(r.ready(due + 0x80000000u + 100000u));
+  CHECK(r.ready(due + 0xffffffffu));
+  r.wait(due + 0x80000000u);                            // a new wait works as the first did
+  CHECK(!r.ready(due + 0x80000000u + 1));
+  CHECK(r.ready(due + 0x80000000u + LoadRetry::DelayMs));
+}
+// A ready() that is asked before the delay is over does not end the wait.
+static void testLoadRetryAskedEarlyStillWaits() {
+  LoadRetry r;
+  r.wait(1000);
+  CHECK(!r.ready(2000));
+  CHECK(!r.ready(1000 + LoadRetry::DelayMs - 1));
+  CHECK(r.ready(1000 + LoadRetry::DelayMs));
+}
 static void testLoadRetryAcrossTheClockWrap() {
   LoadRetry r;
   r.wait(0xffffffffu - 1000);
@@ -1013,6 +1038,8 @@ static void testReloadWiring() {
   CHECK(invalidate.find("retry_.cancel();") != std::string::npos);
   // The time kept for a released theme goes when another theme is selected.
   CHECK(body(mode, "void ThemeMode::unload()").find("marginWatch_.drop();") != std::string::npos);
+  // A wait does not outlive the load state it belongs to (review of #147, round 2).
+  CHECK(body(mode, "void ThemeMode::unload()").find("retry_.cancel();") != std::string::npos);
   // The pass outlives unload() (carousel and mode switches unload the theme).
   const std::string unload = body(mode, "void ThemeMode::unload()");
   CHECK(!unload.empty() && unload.find("passedTheme_") == std::string::npos);
@@ -1166,6 +1193,8 @@ int main() {
   testForgetActsOnlyOnTheThemeThatPassed();
   testLoadRetryWaitsForItsDelay();
   testLoadRetryAcrossTheClockWrap();
+  testLoadRetryIsOverForGood();
+  testLoadRetryAskedEarlyStillWaits();
   testWatchContinuesAfterARelease();
   testWatchContinuesAcrossSeveralReleases();
   testWatchResumeAfterAPassIsAFreshWatch();

@@ -496,6 +496,56 @@ static void testTheFixRunsOnce() {
   CHECK(saves == 1);
   CHECK(g_gfx.rows > 0);
 }
+// Review of #147, round 2, point 1: the retry fired long ago. 2^31 ms (24.8
+// days) later the delay's comparison would turn negative again; a later release
+// (a carousel page change, a request) must still let the theme load.
+static void testALaterReloadStillLoadsAfter24Days() {
+  reset(MODE_THEME, Heavy);
+  frames(9000);                                   // passes
+  g_themeMode.release(UINT32_MAX);
+  noRoomFor(Heavy);
+  frames(500);                                    // a wait begins
+  CHECK(lastText() == Waiting);
+  roomFor(Heavy);
+  frames(6000);                                   // the retry fired: the theme runs again
+  CHECK(g_themeMode.error().length() == 0);
+  g_millis += 0x80000000u;                        // 24.8 days later
+  g_themeMode.release(UINT32_MAX);                // a carousel page change frees it
+  const unsigned rows = g_gfx.rows;
+  frames(1000);
+  CHECK(g_gfx.rows > rows);                       // it is loaded and drawn again
+  CHECK(g_themeMode.error().length() == 0);
+  CHECK(lastText() != "");                        // not a blank THEMES screen
+  CHECK(cfg.themeId == Heavy && saves == 0);
+}
+// A theme change that reaches service() by the settings (no invalidate()) goes
+// through unload(): the wait of the old theme is not the new theme's.
+static void testAThemeChangeEndsTheWaitOfTheOldTheme() {
+  install(Other, 1, 5);
+  reset(MODE_THEME, Heavy);
+  frames(9000);
+  g_themeMode.release(UINT32_MAX);
+  noRoomFor(Heavy);
+  frames(500);                                    // Heavy waits
+  CHECK(lastText() == Waiting);
+  plenty();
+  cfg.themeId = Other;                            // the settings name another theme
+  const unsigned rows = g_gfx.rows;
+  frames(300);                                    // far inside the 5 s delay
+  CHECK(g_gfx.rows > rows);                       // the other theme loads at once
+}
+// Review of #147, round 2, point 2: the save of a picked theme is not made
+// under service(); service() only asks for it.
+static void testAServiceCallDoesNotSaveTheAcceptedPick() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  for (unsigned t = 0; t < 12000; t += 100) {     // service() alone, as many frames as it takes to pass
+    g_millis += 100;
+    g_themeMode.service(cfg);
+  }
+  CHECK(saves == 0);
+  CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);   // the theme runs
+}
 static void testASelectRefusalPutsThePreviousModeBack() {
   reset(MODE_STOCKS, "");
   selectTheme(Heavy);
@@ -536,6 +586,9 @@ int main() {
   testASelectBetweenARefusalAndItsFixKeepsThePrevious();
   testTheFixRunsOnce();
   testASelectRefusalPutsThePreviousModeBack();
+  testALaterReloadStillLoadsAfter24Days();
+  testAThemeChangeEndsTheWaitOfTheOldTheme();
+  testAServiceCallDoesNotSaveTheAcceptedPick();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
     return 1;
