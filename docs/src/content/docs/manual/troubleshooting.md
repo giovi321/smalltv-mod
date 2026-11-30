@@ -93,7 +93,11 @@ If the device cannot reach any saved network (after a house move, for example), 
 
 ## The settings page asks for the password again
 
-**ESP8266 boards, firmware after v3.14.1:** any number of browsers, phones and scripts can stay logged in at the same time. The device does not remember who is logged in. Each login challenge is signed with a key the device makes at every start, and it is good for 5 minutes. When a challenge has run out, or the device has restarted since, the device answers with `stale=true`: the browser (or `curl --digest`) then retries with the same password on its own and no password box appears. If the box does appear, or a script gets a 401, the user name or the password is wrong. A login with the wrong password is never told that it was "almost" right.
+**ESP8266 boards, firmware from v3.14.2:** any number of browsers, phones and scripts can stay logged in at the same time. The device does not remember who is logged in. Each login challenge is signed with a key the device makes at every start (and again every 49.7 days, when the device's clock starts over), and it is good for 5 minutes. When a challenge has run out, or the device has restarted since, the device answers with `stale=true`: the browser (or `curl --digest`) then retries with the same password on its own and no password box appears. If the box does appear, or a script gets a 401, the user name or the password is wrong. A login with the wrong password is never told that it was "almost" right.
+
+Two things on those boards can keep a correct login out:
+- A reverse proxy that rewrites the path (for example `/smalltv/api/status` outside and `/api/status` on the device) is refused. The login is made for the path the client asked for, and the device checks it against the path it sees. Let the proxy keep the same path on both sides, or use the device's own address.
+- A user name with a backslash (`\`) cannot log in. Firefox escapes the backslash in the login, and the device refuses a login that holds one. Use a user name without it.
 
 **ESP32 boards, and ESP8266 firmware up to v3.14.1:** only one browser, phone or script stays logged in at a time. The web server library keeps a single login challenge for the whole server, and every new login prompt replaces it. When a second client opens the page or calls the API, the first one is asked for the password again. Two clients that log in at the same moment can keep pushing each other out.
 
