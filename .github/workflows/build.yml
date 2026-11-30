@@ -239,6 +239,11 @@ jobs:
       - name: Test firmware upload memory check
         run: sh tests/update/run.sh
 
+      # The Wi-Fi scan frees the running theme in its handler, after the
+      # password check: a check on WebPortal.cpp.
+      - name: Test release of the theme before a scan
+        run: sh tests/release/run.sh
+
       # Build options for forks (src/BuildInfo.h): the version suffix, and the
       # GitHub update left out. The label and the switch built both ways, the
       # update-off OtaUpdate.cpp, the page, the wiring, and the env checks.
