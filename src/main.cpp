@@ -558,6 +558,12 @@ void loop() {
   const bool restore = false;
 #endif
 
+#if WITH_THEME && defined(SMALLTV_FAMILY_ESP8266)
+  // A theme that was refused for lack of memory (ThemeMode::service() only
+  // dropped it): put the settings right and save them here, at the top of the
+  // loop, not under service()'s frame (the save is deep: LittleFS).
+  g_themeMode.applyRefusal(g_settings);
+#endif
   DisplayMode* m = activeMode(g_settings);
   if (m) {
     if (restore) m->wake(g_settings);

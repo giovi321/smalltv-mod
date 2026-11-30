@@ -840,8 +840,11 @@ static void testModeWiring() {
   CHECK(refuse.find("engine_.setValues({});") != std::string::npos);
   CHECK(refuse.find("engine_.setTheme(smalltv::Theme{}, millis());") != std::string::npos);
   CHECK(refuse.find("refusal_ = ") != std::string::npos);
-  CHECK(refuse.find("appThemeRefused(") != std::string::npos);
-  CHECK(before(refuse, "engine_.setTheme(smalltv::Theme{}, millis());", "appThemeRefused("));   // the heap is free again for the save
+  // The settings fix is not run in here: it is deep (the save, LittleFS), and
+  // service() already holds the biggest frame of the loop. It is asked for,
+  // and applyRefusal() does it from the loop top.
+  CHECK(refuse.find("appThemeRefused(") == std::string::npos);
+  CHECK(before(refuse, "engine_.setTheme(smalltv::Theme{}, millis());", "refusalPending_ = true;"));   // the heap is free again for the save
   CHECK(refuse.find("restart") == std::string::npos && refuse.find("Restart") == std::string::npos);
   CHECK(check.find("restart") == std::string::npos && check.find("Restart") == std::string::npos);
   CHECK(mode.find("ESP.restart") == std::string::npos);
@@ -940,7 +943,7 @@ static void testAcceptWiring() {
   // A refusal ends the wait: the refused theme is never saved.
   const std::string refuse = body(mode, "ThemeMode::refuseForMemory(");
   CHECK(refuse.find("pending_.drop();") != std::string::npos);
-  CHECK(before(refuse, "pending_.drop();", "appThemeRefused("));
+  CHECK(before(refuse, "pending_.drop();", "refusalPending_ = true;"));
   // The app's hook saves the settings, on every board.
   const std::string app = slurp("src/main.cpp");
   const std::string hook = body(app, "void appThemeAccepted(");
@@ -968,7 +971,8 @@ static void testReloadWiring() {
   // history and its rule answers "nothing to save"; and no refusal text is kept
   // (it would stay in /api/themes after the theme loads again).
   const std::string refuse = body(mode, "ThemeMode::refuseForMemory(");
-  CHECK(refuse.find("appThemeRefused(passedTheme_, hasPrev_, prevMode_, prevId_, refusedId_);") != std::string::npos);
+  const std::string apply = body(mode, "ThemeMode::applyRefusal(");
+  CHECK(apply.find("appThemeRefused(passedTheme_, hasPrev_, prevMode_, prevId_, refusedId_);") != std::string::npos);
   CHECK(mode.find("extern void appThemeRefused(smalltv::PassedTheme& history, ") != std::string::npos);
   // The refusal of a reload is a wait (review of #147, point 1): the theme
   // is freed like release() does, the data state stays, and the load is tried
@@ -978,14 +982,29 @@ static void testReloadWiring() {
   CHECK(before(refuse, "if (passedTheme_.reload()) {", "dataValues_.clear();"));   // the values stay for the retry
   CHECK(before(refuse, "if (passedTheme_.reload()) {", "refusal_ = text;"));
   CHECK(before(refuse, "if (passedTheme_.reload()) {", "refusedId_ = loadedId_;"));
-  CHECK(before(refuse, "if (passedTheme_.reload()) {", "appThemeRefused("));
+  CHECK(before(refuse, "if (passedTheme_.reload()) {", "refusalPending_ = true;"));
   CHECK(before(refuse, "retry_.wait(millis());", "refusal_ = text;"));
   CHECK(before(refuse, "error_ = WaitingForMemory;", "refusal_ = text;"));
   CHECK(before(refuse, "dropPackage();", "refusal_ = text;"));   // what release() frees; it also makes attempted_ false
-  CHECK(before(refuse, "refusedId_ = loadedId_;", "appThemeRefused("));
+  CHECK(before(refuse, "refusedId_ = loadedId_;", "refusalPending_ = true;"));
   // The screen says why in the refusal (error_), so the message is drawn.
-  CHECK(before(refuse, "messageDrawn_ = false;", "appThemeRefused("));
-  CHECK(before(refuse, "pending_.drop();", "appThemeRefused("));
+  CHECK(before(refuse, "messageDrawn_ = false;", "refusalPending_ = true;"));
+  CHECK(before(refuse, "pending_.drop();", "refusalPending_ = true;"));
+  // The hook runs at the loop top (applyRefusal), once, for the theme that is
+  // still selected; the previous selection is spent with it.
+  CHECK(apply.find("refusalPending_ = false;") != std::string::npos);
+  CHECK(before(apply, "if (!refusalPending_) return;", "appThemeRefused("));
+  CHECK(before(apply, "s.themeId != refusedId_", "appThemeRefused("));
+  CHECK(before(apply, "appThemeRefused(", "hasPrev_ = false;"));
+  const size_t applyDef = mode.find("ThemeMode::applyRefusal(");
+  CHECK(applyDef != std::string::npos && mode.rfind("__attribute__((noinline))", applyDef) != std::string::npos
+        && applyDef - mode.rfind("__attribute__((noinline))", applyDef) < 60);
+  CHECK(onlyOnEsp8266(mode, "ThemeMode::applyRefusal("));
+  const std::string loopBody = body(slurp("src/main.cpp"), "void loop()");
+  CHECK(before(loopBody, "g_themeMode.applyRefusal(g_settings);", "m->service(g_settings);"));
+  CHECK(loopBody.rfind("DisplayMode* m = activeMode(g_settings);") > loopBody.find("g_themeMode.applyRefusal(g_settings);"));
+  CHECK(head.find("void applyRefusal(const Settings& s);") != std::string::npos);
+  CHECK(head.find("bool refusalPending_ = false;") != std::string::npos);
   // The load waits for its delay; a new load and a settings change end it.
   CHECK(head.find("smalltv::LoadRetry retry_;") != std::string::npos);
   CHECK(service.find("retry_.ready(millis())") != std::string::npos);

@@ -146,6 +146,7 @@ static void reset(uint8_t mode, const char* themeId) {
 static void frames(unsigned ms) {
   for (unsigned t = 0; t < ms; t += 100) {
     g_millis += 100;
+    g_themeMode.applyRefusal(cfg);   // main.cpp's loop(): the settings fix of a refusal, at the loop top
     g_themeMode.service(cfg);
   }
 }

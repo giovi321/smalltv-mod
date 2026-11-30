@@ -207,6 +207,18 @@ __attribute__((noinline)) void ThemeMode::refuseForMemory() {
   messageDrawn_ = false;
   keepData_ = false;
   pending_.drop();   // a refused theme is never saved
+  refusalPending_ = true;   // applyRefusal() puts the settings right from the loop top
+}
+// The settings fix of a refusal (main.cpp, appThemeRefused: the settings are
+// put right, saved, and the modes invalidated). Called once per loop, before
+// service(), so the save does not run under service()'s frame. If the
+// selection moved on since the refusal (a select or a config save in the
+// same loop), there is nothing to fix and the previous selection kept in
+// hasPrev_ belongs to the new pick.
+__attribute__((noinline)) void ThemeMode::applyRefusal(const Settings& s) {
+  if (!refusalPending_) return;
+  refusalPending_ = false;
+  if (s.themeId != refusedId_) return;
   appThemeRefused(passedTheme_, hasPrev_, prevMode_, prevId_, refusedId_);
   hasPrev_ = false;
 }

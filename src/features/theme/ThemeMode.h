@@ -102,6 +102,13 @@ class ThemeMode : public DisplayMode {
   // during the first load does not bring the theme back at the next boot
   // (ThemeSelection.h).
   void saveAfterLoad(const String& id) { pending_.pick(id.c_str()); }
+#if defined(SMALLTV_FAMILY_ESP8266)
+  // main.cpp's loop() calls this before the active mode's service(). A refusal
+  // inside service() only drops the theme and asks for the settings fix here:
+  // the fix saves the settings (about 2.2 KB of stack through LittleFS), and
+  // doing that under service()'s own 496 B frame put the chain at about 3.1 KB.
+  void applyRefusal(const Settings& s);
+#endif
  private:
   void unload();
   void refreshData();
@@ -113,6 +120,7 @@ class ThemeMode : public DisplayMode {
   void refuseForMemory();
   smalltv::MarginWatch marginWatch_;
   bool fetchWatched_ = false;   // the first fetched values of this load restarted the watch
+  bool refusalPending_ = false;   // a refusal waits for applyRefusal()
 #endif
   smalltv::PendingSelection pending_;
   // Which theme passed its memory check since the boot: a refusal of its
