@@ -451,6 +451,18 @@ static void testTheNetRefusesAFirstLoad() {
   CHECK(saves == 1);
   CHECK(g_themeMode.refusal() == Refused);
 }
+// Review of #147, point 5: the settings save is deep (about 2.2 KB of stack
+// through LittleFS), so a refusal does not run it inside service(): service()
+// only drops the theme, and the fix is applied from the loop top.
+static void testAServiceCallDoesNotSaveTheSettings() {
+  reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  g_millis += 100;
+  g_themeMode.service(cfg);                       // one frame: the refusal
+  CHECK(saves == 0);
+  CHECK(cfg.themeId == Heavy);                    // nothing changed yet
+  CHECK(screen.empty());                          // and nothing drawn in this frame
+}
 static void testASelectRefusalPutsThePreviousModeBack() {
   reset(MODE_STOCKS, "");
   selectTheme(Heavy);
@@ -487,6 +499,7 @@ int main() {
   testAPickOfTheRunningThemeIsAFirstLoad();
   testTheNetRefusesAReloadAsAWait();
   testTheNetRefusesAFirstLoad();
+  testAServiceCallDoesNotSaveTheSettings();
   testASelectRefusalPutsThePreviousModeBack();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
