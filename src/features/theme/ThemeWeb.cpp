@@ -14,6 +14,7 @@ WebServerClass* server;
 Settings* settings;
 bool (*auth)();
 bool (*allowed)();   // Host/Origin guard, for the upload callback
+bool (*loginOk)();   // the login check, without a reply, for the upload callback
 File upload;
 String uploadError;
 bool uploadAllowed = false, uploadEnded = false;
@@ -155,7 +156,7 @@ void receiveUpload() {
     uploadError = "";
     uploaded = 0;
     uploadEnded = false;
-    uploadAllowed = allowed() && (!settings->auth.pass.length() || server->authenticate(settings->auth.user.c_str(), settings->auth.pass.c_str()));
+    uploadAllowed = allowed() && (!settings->auth.pass.length() || loginOk());
     if (!uploadAllowed) return;
     if (!up.filename.endsWith(".stheme")) {
       uploadError = "Expected a .stheme file";
@@ -551,11 +552,13 @@ void deleteTheme() {
 // theme install/select/delete get identical protection without duplicating it.
 // `requestAllowed` is the CSRF / DNS-rebinding check without the 403 reply: the
 // upload callback runs before finishUpload() and must refuse to stage the body.
-void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool (*requestAllowed)()) {
+// `loginValid` is the login check without the 401 reply, for the same reason.
+void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)()) {
   server = &web;
   settings = &s;
   auth = requireAuth;
   allowed = requestAllowed;
+  loginOk = loginValid;
   web.on("/api/themes", HTTP_GET, listThemes);
   web.on("/api/themes/install", HTTP_POST, finishUpload, receiveUpload);
   web.on("/api/themes/select", HTTP_POST, selectTheme);

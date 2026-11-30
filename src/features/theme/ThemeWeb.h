@@ -3,5 +3,5 @@
 #if WITH_THEME
 #include "Platform.h"
 #include "Settings.h"
-void themeWebBegin(WebServerClass& server, Settings& settings, bool (*requireAuth)(), bool (*requestAllowed)());
+void themeWebBegin(WebServerClass& server, Settings& settings, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)());
 #endif
