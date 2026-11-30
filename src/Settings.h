@@ -82,6 +82,7 @@ struct ClockSettings {
   uint16_t nightStartMin; // minutes since local midnight (0..1439)
   uint16_t nightEndMin;
   uint8_t  nightLevel;    // 0..100, 0 = backlight off
+  bool     nightWarm;     // warm tint while night mode is active (WarmGamma.h)
   // Device-wide location (0,0 = not set). The sun schedule and, by default,
   // the radar use it.
   float    lat, lon;

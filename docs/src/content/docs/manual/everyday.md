@@ -69,7 +69,7 @@ Brightness is in the Display tab, at 90 percent out of the box. If your unit has
 
 The "Colour" card below it fixes colours that look off. These devices do not all have the same panel, so one unit can look warmer or greener than another on the same firmware. Pull a channel down with the Red, Green and Blue sliders until it looks right, and press "Reset to 100%" to go back to the untouched image. Two rarer faults have their own controls in the same card: "Colour order" fixes red and blue coming out swapped, and "Invert the panel" fixes a screen that looks like a photographic negative. Colour changes show on the screen as soon as you save, so adjust with the device in front of you.
 
-The "Clock & night mode" card can dim the screen, or switch the backlight off, between two times you choose. Pick your timezone from the list first: the device has no clock of its own, gets the time from the internet, and needs to know which timezone your times are in. Daylight saving is handled automatically. Through the night the device stays online and reachable with the screen dark or dimmed.
+The "Clock & night mode" card can dim the screen, or switch the backlight off, between two times you choose. Pick your timezone from the list first: the device has no clock of its own, gets the time from the internet, and needs to know which timezone your times are in. Daylight saving is handled automatically. Through the night the device stays online and reachable with the screen dark or dimmed. On the ESP8266 boards the same card can also make the colours warmer for the night, with less blue.
 
 Two behaviours are intended:
 

@@ -168,6 +168,8 @@ static void handleGetConfig() {
 #else
   feat["wireguard"] = false;
 #endif
+  // Warm night tint: compiled only for the panels it has run on (board header).
+  feat["warm"] = (bool)HAS_WARM_GAMMA;
   // Physical button: only present in some boards, so the UI hides its card otherwise.
 #ifdef BTN_PIN
   feat["button"] = true;

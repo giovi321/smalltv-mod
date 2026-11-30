@@ -55,7 +55,7 @@ Open-source firmware for the GeekMagic SmallTV, a desk cube with a 1.54" colour 
 - [Home Assistant screens](https://giovi321.github.io/smalltv-mod/features/ha/): a JSON draw list published over MQTT becomes a full screen
 - [Theme clocks](https://giovi321.github.io/smalltv-mod/features/themes/): installable `.stheme` clock faces, designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/)
 - [Notifications](https://giovi321.github.io/smalltv-mod/features/notify/): one HTTP request puts a message on the screen for a few seconds
-- [Sunrise and sunset brightness](https://giovi321.github.io/smalltv-mod/features/sun/), a night schedule, an optional web password, and a [WireGuard tunnel](https://giovi321.github.io/smalltv-mod/features/wireguard/) on the ESP32 boards
+- [Sunrise and sunset brightness](https://giovi321.github.io/smalltv-mod/features/sun/), a night schedule (with an optional warm tint), an optional web password, and a [WireGuard tunnel](https://giovi321.github.io/smalltv-mod/features/wireguard/) on the ESP32 boards
 
 Not every image has every feature. The lean ESP8266 image, for example, leaves out Home Assistant screens, the usage meter and theme clocks for more heap. See [Which release file to download](https://giovi321.github.io/smalltv-mod/reference/release-assets/).
 
