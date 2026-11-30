@@ -396,6 +396,19 @@ __attribute__((noinline)) static void statusTls(smalltv::PieceWriter<128>& out) 
   const TlsGateStats& g = tlsGateStats();
   smalltv::writeStatusTls(out, g.free, g.block, g.skipped);
 }
+#if defined(SMALLTV_ESP8266)
+// The heap readings (lows since boot; heap and block at the last install's
+// validation); a sibling for the same reason as statusFetch. Reads only.
+__attribute__((noinline)) static void statusReadings(smalltv::PieceWriter<128>& out) {
+  uint16_t heap, blk;
+  platformLows(heap, blk);
+  smalltv::writeStatusLows(out, heap, blk);
+#if WITH_THEME
+  themeUploadReading(heap, blk);
+  smalltv::writeStatusUpload(out, heap, blk);
+#endif
+}
+#endif
 static void handleStatus() {
   if (!requireAuth()) return;
   const String ssid = netSSID(), ip = netIP();
@@ -455,6 +468,9 @@ static void handleStatus() {
   statusFetch(out);
 #endif
   statusTls(out);
+#if defined(SMALLTV_ESP8266)
+  statusReadings(out);
+#endif
 #if WITH_TICKER
   smalltv::writeStatusTickers(out, stocksCount(), statusTicker);
 #endif

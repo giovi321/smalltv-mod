@@ -77,6 +77,10 @@ static void lowsTick(void*) {
   else s_lows.sampleHeap(ESP.getFreeHeap());
 }
 void platformCrashLowsReset() { s_lows.reset(); }
+void platformLows(uint16_t& heap, uint16_t& blk) {
+  heap = uint16_t(s_lows.heap());
+  blk = uint16_t(s_lows.block());
+}
 
 static bool crashLoad(CrashRtc& r) {
   if (!ESP.rtcUserMemoryRead(CRASH_RTC_WORD, reinterpret_cast<uint32_t*>(&r), sizeof(r))) return false;
