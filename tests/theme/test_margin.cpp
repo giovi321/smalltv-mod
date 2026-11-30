@@ -960,11 +960,48 @@ static void testAcceptWiring() {
   // other boards have no watch, a drawn frame is the pass.
   CHECK(accept.find("!marginWatch_.active()") != std::string::npos);
   CHECK(onlyOnEsp8266(mode, "!marginWatch_.active();"));
+  CHECK(accept.find("restart") == std::string::npos && accept.find("Restart") == std::string::npos);
+  // Review of #147, round 2, point 2: the save is not made here, under
+  // service()'s frame (the save is about 2.2 KB deep through LittleFS). The
+  // frame only asks for it; applyAccepted() makes it from the loop top.
+  CHECK(accept.find("appThemeAccepted(") == std::string::npos);
+  CHECK(accept.find("release(") == std::string::npos);
+  CHECK(accept.find("saveSettings") == std::string::npos);
+  CHECK(before(accept, "pending_.accept(", "acceptPending_ = true;"));
+  CHECK(service.find("appThemeAccepted(") == std::string::npos);
+  const std::string head = slurp("src/features/theme/ThemeMode.h");
+  CHECK(head.find("bool acceptPending_ = false;") != std::string::npos);
+  CHECK(head.find("void applyAccepted(const Settings& s);") != std::string::npos);
+  const std::string apply = body(mode, "ThemeMode::applyAccepted(");
+  CHECK(!apply.empty());
+  const size_t applyDef = mode.find("ThemeMode::applyAccepted(");
+  CHECK(mode.rfind("__attribute__((noinline))", applyDef) != std::string::npos && applyDef - mode.rfind("__attribute__((noinline))", applyDef) < 60);
+  CHECK(!onlyOnEsp8266(mode, "ThemeMode::applyAccepted("));   // every board saves a picked theme
+  // Once, and only for the theme that is still selected and has no newer pick:
+  // a request between the accept and the loop top may have chosen again, or a
+  // config save may have moved the screen on (that save wrote the settings).
+  CHECK(before(apply, "if (!acceptPending_) return;", "acceptPending_ = false;"));
+  CHECK(before(apply, "acceptPending_ = false;", "s.themeId != loadedId_"));
+  CHECK(before(apply, "s.themeId != loadedId_", "appThemeAccepted();"));
+  CHECK(before(apply, "pending_.pending()", "appThemeAccepted();"));
   // A save needs heap that a theme next to the reserve does not leave: the
   // theme is released first, as a request does, and loads again afterwards.
-  CHECK(before(accept, "release(ParseFreeHeap, ParseLargestBlock);", "appThemeAccepted();"));
-  CHECK(before(accept, "pending_.accept(", "release("));
-  CHECK(accept.find("restart") == std::string::npos && accept.find("Restart") == std::string::npos);
+  CHECK(before(apply, "release(ParseFreeHeap, ParseLargestBlock);", "appThemeAccepted();"));
+  CHECK(before(apply, "s.themeId != loadedId_", "release("));
+  // The loop calls it, on every board, with the refusal's fix, above the
+  // notification block (an overlay must not delay either fix) and before the
+  // mode's service().
+  const std::string loopBody = body(slurp("src/main.cpp"), "void loop()");
+  CHECK(before(loopBody, "g_themeMode.applyAccepted(g_settings);", "g_notifyMode.active()"));
+  CHECK(before(loopBody, "g_themeMode.applyRefusal(g_settings);", "g_notifyMode.active()"));
+  CHECK(before(loopBody, "g_themeMode.applyAccepted(g_settings);", "m->service(g_settings);"));
+  CHECK(before(loopBody, "g_themeMode.applyRefusal(g_settings);", "g_themeMode.applyAccepted(g_settings);"));
+  CHECK(!onlyOnEsp8266(loopBody, "g_themeMode.applyAccepted(g_settings);"));
+  CHECK(onlyOnEsp8266(loopBody, "g_themeMode.applyRefusal(g_settings);"));
+  CHECK(count(loopBody, "g_themeMode.applyAccepted(") == 1 && count(loopBody, "g_themeMode.applyRefusal(") == 1);
+  // After the early returns of the safe mode and the setup mode (no theme runs there).
+  CHECK(before(loopBody, "if (g_safeMode)", "g_themeMode.applyAccepted(g_settings);"));
+  CHECK(before(loopBody, "if (netMode() == NET_AP)", "g_themeMode.applyAccepted(g_settings);"));
   // A refusal ends the wait: the refused theme is never saved.
   const std::string refuse = body(mode, "ThemeMode::refuseForMemory(");
   CHECK(refuse.find("pending_.drop();") != std::string::npos);
@@ -1140,6 +1177,35 @@ static void testAppWiring() {
   CHECK(mode.find("extern void appThemeRefused(") != std::string::npos);
 }
 
+// Review of #147, round 2, point 4: three sentences of the page said more than
+// the code does. The text is read with its line breaks folded to spaces.
+static std::string folded(std::string s) {
+  for (char& c : s) if (c == '\n' || c == '\r') c = ' ';
+  std::string out;
+  for (char c : s) if (!(c == ' ' && !out.empty() && out.back() == ' ')) out += c;
+  return out;
+}
+static void testDocsSayWhatTheCodeDoes() {
+  const std::string doc = folded(slurp("docs/src/content/docs/features/themes.md"));
+  CHECK(!doc.empty());
+  // The previous mode comes back only after a select.
+  CHECK(doc.find("the screen goes back to the previous mode, the settings no longer name the theme") == std::string::npos);
+  CHECK(doc.find("After a select in the web UI, the screen goes back to the mode it had before the select") != std::string::npos);
+  CHECK(doc.find("At boot, or when nothing is remembered") != std::string::npos);
+  CHECK(doc.find("the mode stays, the theme ID is cleared and the screen shows the reason") != std::string::npos);
+  CHECK(doc.find("In the carousel the theme's tick is removed") != std::string::npos);
+  // A dip later is a wait after a reload; the first load's second check refuses.
+  CHECK(doc.find("Once a theme has passed, a dip of the heap later does not take it out of the settings") == std::string::npos);
+  CHECK(doc.find("The exception is a first load") != std::string::npos);
+  CHECK(doc.find("is a refusal like the first one: it takes the theme out of the settings, also when the pick had already been saved") != std::string::npos);
+  // Any theme chosen clears the message.
+  CHECK(doc.find("Choosing the theme again") == std::string::npos);
+  CHECK(doc.find("Choosing any theme clears the message") != std::string::npos);
+  // The accept save (points 2 and 5).
+  CHECK(doc.find("The save runs at the top of the next loop, not inside the theme's frame") != std::string::npos);
+  CHECK(doc.find("the Status tab says that the setting was not saved") != std::string::npos);
+}
+
 static void testStatusWiring() {
   const std::string portal = slurp("src/WebPortal.cpp");
   const std::string status = body(portal, "void handleStatus()");
@@ -1152,6 +1218,17 @@ static void testStatusWiring() {
   CHECK(before(status, "const String& themeRefusal = g_themeMode.refusal();", "d.themeError = themeRefusal.c_str();"));
   const std::string json = slurp("src/StatusJson.h");
   CHECK(json.find("themeError") != std::string::npos);
+  // The field also carries the failed save of a picked theme (round 2, point 5):
+  // its comment says so, it is not "only for refusals".
+  const size_t fieldAt = json.find("const char* themeError");
+  CHECK(fieldAt != std::string::npos);
+  const std::string fieldLine = json.substr(fieldAt, json.find('\n', fieldAt) - fieldAt);
+  CHECK(fieldLine.find("save") != std::string::npos);
+  // The stale comment in service() (round 2, point 3): the settings are put
+  // right at the top of the next loop, not already.
+  const std::string svc = body(slurp("src/features/theme/ThemeMode.cpp"), "void ThemeMode::service(");
+  CHECK(svc.find("already put right") == std::string::npos);
+  CHECK(svc.find("top of the next loop") != std::string::npos);
   // The text the maintainer asked for.
   const std::string mode = slurp("src/features/theme/ThemeMode.cpp");
   CHECK(mode.find("not enough memory to run this theme") != std::string::npos);
@@ -1217,6 +1294,7 @@ int main() {
   testRefusalReturnWiring();
   testSmallPointsWiring();
   testAppWiring();
+  testDocsSayWhatTheCodeDoes();
   testStatusWiring();
   if (failures) {
     std::printf("margin tests: %d failure(s)\n", failures);

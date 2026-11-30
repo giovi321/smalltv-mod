@@ -147,6 +147,14 @@ static void frames(unsigned ms) {
   for (unsigned t = 0; t < ms; t += 100) {
     g_millis += 100;
     g_themeMode.applyRefusal(cfg);   // main.cpp's loop(): the settings fix of a refusal, at the loop top
+    g_themeMode.applyAccepted(cfg);  // and the save of a picked theme that passed
+    g_themeMode.service(cfg);
+  }
+}
+// service() alone, with no loop top: what the frames do between two loop tops.
+static void serviceOnly(unsigned ms) {
+  for (unsigned t = 0; t < ms; t += 100) {
+    g_millis += 100;
     g_themeMode.service(cfg);
   }
 }
@@ -546,6 +554,81 @@ static void testAServiceCallDoesNotSaveTheAcceptedPick() {
   CHECK(saves == 0);
   CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);   // the theme runs
 }
+// ... and the save happens once, at the next loop top.
+static void testTheAcceptedPickIsSavedAtTheNextLoopTop() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  serviceOnly(12000);                             // the pick passed inside service(): only a request was made
+  CHECK(saves == 0);
+  g_themeMode.applyAccepted(cfg);                 // the loop top
+  CHECK(saves == 1);
+  g_themeMode.applyAccepted(cfg);                 // asked again: nothing is left to save
+  frames(2000);
+  CHECK(saves == 1);
+  CHECK(cfg.themeId == Light && cfg.mode == MODE_THEME);
+  CHECK(g_themeMode.refusal() == "");
+}
+// A loop top with nothing picked does nothing.
+static void testNoPickMeansNoSave() {
+  reset(MODE_THEME, Light);
+  frames(12000);
+  g_themeMode.applyAccepted(cfg);
+  CHECK(saves == 0);
+}
+// The save of the accept is the last thing the theme's frame makes possible:
+// the failure is still said, from the loop top.
+static void testAFailedAcceptSaveIsSaidFromTheLoopTop() {
+  reset(MODE_STOCKS, "");
+  saveWorks = false;
+  selectTheme(Light);
+  serviceOnly(12000);
+  CHECK(g_themeMode.refusal() == "");             // nothing tried yet
+  g_themeMode.applyAccepted(cfg);
+  saveWorks = true;
+  CHECK(saves == 1);
+  CHECK(g_themeMode.refusal() != "");
+  CHECK(g_themeMode.error() == g_themeMode.refusal());
+  CHECK(cfg.themeId == Light);
+}
+// The ordering caveat: a web request runs between the accept (end of the
+// frame) and the loop top. A select of another theme there must not have the
+// fix save the new, unloaded pick.
+static void testASelectBetweenTheAcceptAndTheFixIsNotSaved() {
+  install(Other, 1, 5);
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  serviceOnly(12000);                             // Light accepted, the fix is due at the next loop top
+  selectTheme(Other);                             // a request comes first
+  g_themeMode.applyAccepted(cfg);
+  CHECK(saves == 0);                              // the live settings now name Other, which has not loaded
+  frames(12000);
+  CHECK(saves == 1);                              // Other passes and is saved on its own
+  CHECK(cfg.themeId == Other);
+}
+// The same theme selected again in that gap is a new pick with its own pass.
+static void testTheSameThemeSelectedAgainWaitsForItsOwnPass() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  serviceOnly(12000);
+  selectTheme(Light);
+  g_themeMode.applyAccepted(cfg);
+  CHECK(saves == 0);
+  frames(12000);
+  CHECK(saves == 1);
+}
+// A config save in that gap that takes the theme off the screen: that save
+// wrote the settings, and the fix has nothing to add.
+static void testAConfigChangeBetweenTheAcceptAndTheFixEndsIt() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  serviceOnly(12000);
+  cfg.mode = MODE_USAGE;                          // the user saved another mode
+  appInvalidate();
+  g_themeMode.applyAccepted(cfg);
+  CHECK(saves == 0);
+  frames(12000);
+  CHECK(saves == 0);
+}
 static void testASelectRefusalPutsThePreviousModeBack() {
   reset(MODE_STOCKS, "");
   selectTheme(Heavy);
@@ -589,6 +672,12 @@ int main() {
   testALaterReloadStillLoadsAfter24Days();
   testAThemeChangeEndsTheWaitOfTheOldTheme();
   testAServiceCallDoesNotSaveTheAcceptedPick();
+  testTheAcceptedPickIsSavedAtTheNextLoopTop();
+  testNoPickMeansNoSave();
+  testAFailedAcceptSaveIsSaidFromTheLoopTop();
+  testASelectBetweenTheAcceptAndTheFixIsNotSaved();
+  testTheSameThemeSelectedAgainWaitsForItsOwnPass();
+  testAConfigChangeBetweenTheAcceptAndTheFixEndsIt();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
     return 1;
