@@ -167,9 +167,10 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(gate>latch,'the gate on the latched result comes after the START decision');
  assert.ok(/if \(up\.status != UPLOAD_FILE_START\) Update\.end\(\);\s*return;/.test(b.slice(gate)),'a closed latch aborts a begun update and writes nothing');
  const abort=b.indexOf('if (up.status == UPLOAD_FILE_ABORTED) g_updateLatch.abort();');
- assert.ok(abort>=0&&abort<gate,'an aborted upload closes the latch before the gate');
+ assert.ok(abort>gate&&abort>b.indexOf('Update.end();',b.indexOf('UPLOAD_FILE_ABORTED')),'an aborted upload closes the latch after the abort of the update');
+ assert.ok(abort<b.indexOf('yield();'),'the abort is closed before the callback returns');
  assert.ok(gate<b.indexOf('Update.begin(')&&gate<b.indexOf('Update.write('),'the gate is before the first write to flash');
- assert.ok(d.slice('static void handleUpdateDone() {'.length).trimStart().startsWith('if (!g_updateLatch.finish() && !requireAuth()) return;'),
+ assert.ok(d.slice('static void handleUpdateDone() {'.length).replace(/\/\/.*$/gm,'').trimStart().startsWith('if (!g_updateLatch.finish() && !requireAuth()) return;'),
   'the final handler takes the latched result once, and asks for the login itself only when there is none');
 }
 // 3b. The key is drawn again whenever millis() wraps (49.7 days), so a sniffed
@@ -180,11 +181,12 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.ok(/struct WrapWatch \{/.test(dh),'the pure wrap watch is in DigestAuth.h');
  assert.ok(/^static digestauth::WrapWatch g_wrapWatch;$/m.test(portal),'one watch on the device');
  const dk=body(portal,'static void drawDigestKey() {');
- assert.ok(/g_digestKey\[i\] = ESP\.random\(\);/.test(dk),'the key comes from the hardware RNG');
+ assert.ok(/for \(size_t i = 0; i < sizeof g_digestKey \/ sizeof g_digestKey\[0\]; i\+\+\) g_digestKey\[i\] = ESP\.random\(\);/.test(dk),
+  'every word of the key comes from the hardware RNG');
  assert.equal((portal.match(/ESP\.random\(\)/g)||[]).length,1,'ESP.random() is called in drawDigestKey only');
  const bg=body(portal,'void webPortalBegin(Settings& settings) {');
  assert.ok(/#if defined\(SMALLTV_FAMILY_ESP8266\)\n[^#]*drawDigestKey\(\);/.test(bg),'the key is drawn at boot, ESP8266 only');
- const lp=body(portal,'void webPortalLoop() {');
+ const lp=body(portal,'void webPortalLoop() {').replace(/^\s*\/\/.*\n/gm,'');
  const tick=lp.indexOf('if (g_wrapWatch.wrapped(millis())) drawDigestKey();');
  assert.ok(tick>=0,'the loop draws a new key when the clock wraps');
  assert.ok(tick<lp.indexOf('server.handleClient();'),'the wrap is seen before the next request is served');

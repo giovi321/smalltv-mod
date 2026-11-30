@@ -2,6 +2,7 @@
 #include "Platform.h"
 #include "WebGuard.h"
 #include "DigestAuth.h"
+#include "UploadLatch.h"
 #include "UpdateBuffer.h"
 #if defined(SMALLTV_FAMILY_ESP8266)
 #include <MD5Builder.h>
@@ -122,11 +123,18 @@ static bool guardRequest() {
 // On the ESP8266 the Digest check is ours (DigestAuth.h), not the library's: the
 // library keeps ONE nonce for the whole server and replaces it on every 401, so a
 // second client logs the first one out (esp8266/Arduino#9349). Ours signs the
-// nonce with a key drawn from the hardware RNG at boot and keeps nothing, so any
-// number of clients stay logged in. A Basic login still goes to the library's
-// check, and the ESP32 builds keep the library's Digest too (its core has the fix).
+// nonce with a key drawn from the hardware RNG at boot (and again whenever
+// millis() wraps, every 49.7 days) and keeps nothing, so any number of clients
+// stay logged in. A Basic login still goes to the library's check, and the ESP32
+// builds keep the library's Digest too (its core has the fix).
 #if defined(SMALLTV_FAMILY_ESP8266)
-static uint32_t g_digestKey[digestauth::kKeyLen / 4];   // random per boot, never saved
+static uint32_t g_digestKey[digestauth::kKeyLen / 4];   // random per boot and per millis() wrap, never saved
+static digestauth::WrapWatch g_wrapWatch;
+
+// The hardware RNG is a real one while the radio is on, which it is here.
+static void drawDigestKey() {
+  for (size_t i = 0; i < sizeof g_digestKey / sizeof g_digestKey[0]; i++) g_digestKey[i] = ESP.random();
+}
 
 static void digestMd5Hex(const digestauth::Piece* parts, size_t count, char out[33]) {
   MD5Builder md5;
@@ -170,8 +178,9 @@ static digestauth::PStr methodName(HTTPMethod m) {
 
 // The stack is tight (TRAPS T12), so each step below is a sibling that returns
 // before the next one starts (T13), and none holds a String or a big buffer
-// while a deeper call runs. scripts/dg45-stack.sh holds requireAuth's deepest
-// chain to 1,000 B.
+// while a deeper call runs. The deepest chain from requireAuth() (frames from
+// -fstack-usage, added up along the direct calls of the linked image) stays
+// under 1,000 B.
 
 // -1: the request has no Digest header (the library's check decides). Else the
 // digestauth::Result of checking it. The Authorization String is read here, in a
@@ -822,8 +831,15 @@ static uint32_t g_refusedFree = 0;
 static uint32_t g_refusedBlock = 0;
 #endif
 
+// The firmware upload's guard and login, decided once at UPLOAD_FILE_START
+// (see UploadLatch.h) and used by every chunk and by the final handler.
+static UploadLatch g_updateLatch;
+
 static void handleUpdateDone() {
-  if (!requireAuth()) return;
+  // An upload's own check at its start stands for the whole request: its Digest
+  // nonce may have run out while the image streamed in, and that must not make
+  // a finished upload fail. A request with no upload of its own logs in here.
+  if (!g_updateLatch.finish() && !requireAuth()) return;
 #if defined(SMALLTV_FAMILY_ESP8266)
   if (g_updateRefused) {
     g_updateRefused = false;
@@ -843,14 +859,16 @@ static void handleUpdateDone() {
 // The upload callback runs while the body streams in, ahead of
 // handleUpdateDone, so the password has to be checked here too: guarding only
 // the final handler would let an unauthenticated POST write a whole image to
-// flash and merely lose the 200 at the end.
+// flash and merely lose the 200 at the end. The guard and the login are checked
+// once, at UPLOAD_FILE_START, and latched for the request: the headers cannot
+// change while the body streams in, and a Digest nonce that runs out during a
+// long upload must not cut it off.
 static void handleUpdateUpload() {
   HTTPUpload& up = server.upload();
-  if (!guardAllowed()) {
-    if (up.status != UPLOAD_FILE_START) Update.end();
-    return;
+  if (up.status == UPLOAD_FILE_START) {
+    g_updateLatch.start(guardAllowed() && (!S->auth.pass.length() || loginValid(nullptr)));
   }
-  if (S->auth.pass.length() && !loginValid(nullptr)) {
+  if (!g_updateLatch.allows()) {
     if (up.status != UPLOAD_FILE_START) Update.end();
     return;
   }
@@ -884,6 +902,9 @@ static void handleUpdateUpload() {
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     Update.end();
   }
+  // An abort closes the latch (the final handler does not run): nothing stays
+  // open for the next request.
+  if (up.status == UPLOAD_FILE_ABORTED) g_updateLatch.abort();
   yield();
 }
 
@@ -902,9 +923,9 @@ static void handleNotFound() {
 void webPortalBegin(Settings& settings) {
   S = &settings;
 #if defined(SMALLTV_FAMILY_ESP8266)
-  // The Digest nonce key: fresh at every boot, kept in RAM only. The hardware RNG
-  // is a real one while the radio is on, which it is here.
-  for (size_t i = 0; i < sizeof g_digestKey / sizeof g_digestKey[0]; i++) g_digestKey[i] = ESP.random();
+  // The Digest nonce key: fresh at every boot (and at every millis() wrap, in
+  // webPortalLoop), kept in RAM only.
+  drawDigestKey();
 #endif
 
   // If the last boot ran a queued GitHub update and failed, surface why
@@ -956,6 +977,12 @@ void webPortalBegin(Settings& settings) {
 }
 
 void webPortalLoop() {
+#if defined(SMALLTV_FAMILY_ESP8266)
+  // A new Digest key when millis() wraps (49.7 days), before the next request is
+  // served: the nonce's time stamp repeats after a wrap, and with the old key a
+  // header sniffed earlier would open the device again.
+  if (g_wrapWatch.wrapped(millis())) drawDigestKey();
+#endif
   server.handleClient();
 
 #if FW_GITHUB_UPDATE

@@ -9,13 +9,16 @@
 //   nonce = <8 hex: millis() when it was made> <32 hex: HMAC-SHA256 of those 4
 //           bytes, first 16 bytes>
 //
-// The HMAC key is 32 random bytes drawn once at boot (never saved). Any number
-// of clients can hold a nonce at the same time, and a new 401 changes nothing
-// for the others. A nonce is refused when its tag is wrong (made before the last
-// reboot, or edited) or when it is older than kNonceLifeMs. In that case, if the
-// password in the request is right, the answer is "stale": the caller sends a
-// new 401 with stale=true and the browser retries without asking again. A wrong
-// password never gets stale=true.
+// The HMAC key is 32 random bytes drawn at boot (never saved) and drawn again
+// whenever millis() wraps, every 2^32 ms (49.7 days; see WrapWatch). Without the
+// second draw the 32-bit time stamp would come round again with the same key,
+// and a request header sniffed on the LAN would open the device again 49.7 days
+// later. Any number of clients can hold a nonce at the same time, and a new 401
+// changes nothing for the others. A nonce is refused when its tag is wrong (made
+// before the last reboot or the last wrap, or edited) or when it is older than
+// kNonceLifeMs. In that case, if the password in the request is right, the
+// answer is "stale": the caller sends a new 401 with stale=true and the browser
+// retries without asking again. A wrong password never gets stale=true.
 //
 // Pure functions on C strings and plain numbers: no Arduino types, no heap, no
 // clock, no random source. The caller passes the key, the time and a crypto
@@ -24,9 +27,10 @@
 // any time. WebPortal.cpp is the only caller.
 //
 // The policy is a template parameter, not a table of function pointers, on
-// purpose: the ESP8266's loop stack is small, and the stack tools
-// (scripts/dg45-stack.sh) follow direct calls only. A call through a pointer
-// would hide the deepest frames (TRAPS T81).
+// purpose: the ESP8266's loop stack is small, and a stack check that adds up
+// the frames of one call chain (from -fstack-usage and the call graph of the
+// linked image) follows direct calls only. A call through a pointer would hide
+// the deepest frames.
 //
 // The stack: the big work is split into sibling functions that are marked
 // noinline (checkResponse, checkNonce), and check() calls them one after the
@@ -40,7 +44,9 @@
 //
 // What this does not do: it does not count "nc", so a captured request can be
 // replayed until its nonce runs out (5 minutes). Digest over plain HTTP keeps
-// the password off the wire, not the session.
+// the password off the wire, not the session. A header cannot be replayed after
+// that: not at the same time stamp 49.7 days later either (the key changes at
+// the wrap), and not after a reboot (a new key).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -51,8 +57,10 @@
 
 namespace digestauth {
 
-constexpr size_t   kKeyLen      = 32;                 // HMAC key, random per boot
-static_assert(kKeyLen <= 64, "hmac16Sha256 uses the key as it is: it must fit one SHA-256 block");
+constexpr size_t   kKeyLen      = 32;                 // HMAC key, random per boot and per millis() wrap
+// hmac16Sha256() builds each 64-byte pad block from 32 key bytes and 32 pad bytes. Another length
+// would give a wrong HMAC without any error, so it must not compile.
+static_assert(kKeyLen == 32, "kKeyLen must be 32: hmac16Sha256 reads and pads exactly 32 key bytes");
 constexpr size_t   kNonceLen    = 40;                // 8 hex time stamp + 32 hex tag
 constexpr uint32_t kNonceLifeMs = 5UL * 60UL * 1000UL;
 constexpr size_t   kMaxHeader   = 768;                // longer Authorization values are refused unread
@@ -224,9 +232,25 @@ static inline void makeNonce(const C& crypto, const uint8_t* key, uint32_t nowMs
   out[kNonceLen] = 0;
 }
 
-// True when the nonce is ours (right tag for this boot's key) and younger than
-// kNonceLifeMs. The age is a difference of unsigned millis(), so it stays right
-// across the 49-day wrap, and a time stamp from the future counts as expired.
+// Tells when millis() has wrapped (it counts 2^32 ms, 49.7 days, and starts again
+// at 0). The caller then draws a NEW key: the time stamp in a nonce repeats after
+// a wrap, and with the old key a header captured earlier would be valid again.
+// Ask it often, at least once per 49 days: the device's main loop asks on every
+// pass. A header from before the wrap then gets stale=true (right password) and
+// the browser retries by itself.
+struct WrapWatch {
+  uint32_t last = 0;
+  bool wrapped(uint32_t nowMs) {
+    bool w = nowMs < last;
+    last = nowMs;
+    return w;
+  }
+};
+
+// True when the nonce is ours (right tag for the current key) and younger than
+// kNonceLifeMs. The age is a difference of unsigned millis(), so it is right
+// near a wrap (the key changes there, so such a nonce is refused as stale
+// anyway), and a time stamp from the future counts as expired.
 template <class C>
 DIGESTAUTH_NOINLINE static bool nonceValid(const C& crypto, const uint8_t* key, uint32_t nowMs, const char* nonce, size_t n) {
   if (n != kNonceLen) return false;
@@ -271,8 +295,9 @@ static inline Piece* fieldFor(Fields* f, const char* key, size_t n, size_t* cap)
 
 // Reads `Digest key=value, key="value", ...` into views of the header text.
 // Strict on purpose: a quoted value may not hold a backslash or a control
-// character, a known key may not repeat, and every known value has a length
-// cap, so a hostile header is refused instead of read around. Unknown keys
+// character (so a user name with a backslash cannot log in: Firefox escapes it
+// as \\ in the header), a known key may not repeat, and every known value has a
+// length cap, so a hostile header is refused instead of read around. Unknown keys
 // (algorithm, opaque, ...) are skipped.
 static inline bool parseHeader(const char* h, size_t n, Fields* f) {
   memset(f, 0, sizeof *f);
@@ -347,7 +372,11 @@ static inline void response(const C& crypto, const char* user, const char* realm
 // expects. The password must not be empty (the caller tests that first).
 //
 // The "uri" in the header must be the request path, with or without a "?query":
-// the hash covers that uri, so a response is only good for the page it was made for.
+// the hash covers that uri, so a response is only good for the page it was made
+// for. That covers the path only: the query is not compared with the request's
+// own (the hash covers whatever query the client sent). A reverse proxy that
+// rewrites the path (/smalltv/api/status outside, /api/status on the device) is
+// refused, because the client's uri then differs from the path the device sees.
 //
 // Two siblings do the work, one after the other (TRAPS T13): checkResponse()
 // (reads the header, the header rules and the MD5 response, no HMAC below it)
