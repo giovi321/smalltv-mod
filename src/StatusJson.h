@@ -46,7 +46,7 @@ struct StatusData {
   const char* tz = "";
   const char* sun = "";         // today's sunrise-sunset; left out when empty
   const char* ha = "";          // why Home Assistant is not as set: memory, safe or reboot; left out when empty
-  const char* themeError = "";  // why a theme was refused (not enough memory); left out when empty
+  const char* themeError = "";  // why a theme was refused (not enough memory), or that the save of a picked theme failed (the theme runs); left out when empty
   bool connected = false, synced = false, night = false, nightHeld = false, clockFresh = false;
   int rssi = 0;
   int bl = 0;                   // backlight level now, 0..255

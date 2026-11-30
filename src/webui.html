@@ -947,9 +947,12 @@ function haNote(c){
 }
 // A theme the device refused for lack of memory (the "themeError" field of
 // /api/status). The text comes from the device and goes into innerHTML, so
-// markup characters are dropped.
+// markup characters are dropped. The same field also says that the save of a
+// picked theme failed: the theme runs then, so it gets its own wording (the
+// device text is ThemeMode::saveFailed() in ThemeMode.h).
 function themeNote(e){
  if(!e)return '';
+ if(e==='could not save the selected theme')return 'The selected theme runs, but the setting was not saved. After a restart the earlier setting comes back.';
  return 'Not run: '+String(e).replace(/[<>&"]/g,'');
 }
 function showStatus(s){
