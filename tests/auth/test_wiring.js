@@ -184,6 +184,8 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  const serve=lp.indexOf('server.handleClient();');
  assert.ok(close>=0&&serve>close,'the loop closes the upload latch before server.handleClient()');
  assert.ok(!/#if/.test(lp.slice(close,serve)),'the close is not inside a conditional');
+ const before=lp.slice(0,close);
+ assert.equal((before.match(/^#if/gm)||[]).length,(before.match(/^#endif/gm)||[]).length,'every conditional before the close is already closed (the close is on every board)');
  assert.equal((portal.match(/server\.handleClient\(\)/g)||[]).length,1,'requests are served in one place only');
 }
 // 3b. The key is drawn again whenever millis() wraps (49.7 days), so a sniffed
