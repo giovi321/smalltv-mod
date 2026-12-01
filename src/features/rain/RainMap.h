@@ -7,7 +7,8 @@
 // 2-bit layer of the screen (14.4 KB: sea, land, coast, border), which the
 // rain blit blends under the echoes and the plane radar draws as its
 // background. Without a file, or outside its box, the screens look as
-// before. ESP32 boards only: the ESP8266 has no heap for the build.
+// before. The SmallTV Pro (8 MB) only: the ESP8266 has no heap for the
+// build, and the 4 MB ESP32 boards' OTA slots have no flash to spare for it.
 //
 // The rain layer uses the frame's own projection (rainProject): a frame is
 // a Mercator crop of a zoom-7 tile centred on the rounded home position, so
@@ -19,10 +20,10 @@
 #include "RainMapPack.h"
 
 #ifndef RAIN_MAP_SUPPORTED   // the host tests and the simulator set it to 1
-#if defined(SMALLTV_FAMILY_ESP8266)
-#define RAIN_MAP_SUPPORTED 0
-#else
+#if defined(SMALLTV_ESP32_PRO)
 #define RAIN_MAP_SUPPORTED 1
+#else
+#define RAIN_MAP_SUPPORTED 0
 #endif
 #endif
 

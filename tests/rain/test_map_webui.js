@@ -1,6 +1,7 @@
-// The Rain tab's map builder (webui.html, "rainmap begin" .. "rainmap end"):
-// the box, the clip, the simplification and the RMP2 file it uploads, which
-// src/features/rain/RainMapPack.h reads. Runs the page's own code.
+// The Rain tab's map builder (src/rainmap.js, which the device serves at
+// /rainmap.js) and its controls in webui.html ("rainmap begin" .. "rainmap
+// end"): the box, the clip, the simplification and the RMP2 file it uploads,
+// which src/features/rain/RainMapPack.h reads. Runs the page's own code.
 // With RAIN_MAP_DATA set to a folder holding the three Natural Earth geojson
 // files, it also builds a real map (tools: not needed in CI).
 const assert=require('node:assert/strict');
@@ -11,6 +12,8 @@ const html=fs.readFileSync(process.env.WEBUI_HTML||'src/webui.html','utf8');
 const between=(a,b)=>{const i=html.indexOf(a),k=html.indexOf(b,i);assert.ok(i>=0&&k>i,'page text not found: '+a);return html.slice(i,k)};
 const ctx={Math,Uint8Array,ArrayBuffer,DataView,Date};
 vm.createContext(ctx);
+const builder=fs.readFileSync(process.env.RAINMAP_JS||'src/rainmap.js','utf8');
+vm.runInContext(builder,ctx);
 vm.runInContext(between('// rainmap begin','// rainmap end'),ctx);
 
 const HLAT=48.39,HLON=-4.49;   // Brest, the docs' example
@@ -142,9 +145,34 @@ if(process.env.RAIN_MAP_DATA){
 
 // The Natural Earth downloads carry no Referer (the device's address).
 {
- const block=between('// rainmap begin','// rainmap end');
- const calls=block.match(/fetch\([^;]*/g)||[];
+ const calls=builder.match(/fetch\([^;]*/g)||[];
  assert.ok(calls.length>=1,'the downloads');
  for(const c of calls)assert.ok(c.includes("referrerPolicy:'no-referrer'"),'no Referer: '+c.slice(0,60));
 }
-console.log('rain map page tests passed');
+
+// The page itself does not carry the builder: the button loads it from the
+// device first, once, and a failed load says so and can be tried again.
+(async()=>{
+ const block=between('// rainmap begin','// rainmap end');
+ assert.ok(!/function rmBuild|RM_NE|fetch\(/.test(block),'the builder is not in the page');
+ assert.ok(html.includes('onclick="rmStart()"'),'the button loads the builder');
+ const added=[],els={rainMapStatus:{textContent:''}},tick=()=>new Promise(r=>setImmediate(r));
+ const doc={createElement:()=>({remove(){this.gone=true}}),head:{appendChild:s=>added.push(s)}};
+ const c2={Promise,document:doc,$:id=>els[id],toast:()=>{}};
+ vm.createContext(c2);
+ vm.runInContext(block,c2);
+ let built=0;c2.rmBuild=()=>{built++};
+ c2.rmStart();
+ assert.equal(added.length,1);assert.equal(added[0].src,'/rainmap.js');
+ added[0].onerror();await tick();
+ assert.match(els.rainMapStatus.textContent,/Cannot load the map builder/);
+ assert.ok(added[0].gone,'the failed script is removed');
+ assert.equal(built,0);
+ c2.rmStart();
+ assert.equal(added.length,2,'tried again after a failure');
+ added[1].onload();await tick();
+ assert.equal(built,1,'built once loaded');
+ c2.rmStart();await tick();
+ assert.equal(added.length,2,'loaded once');assert.equal(built,2);
+ console.log('rain map page tests passed');
+})().catch(e=>{console.error(e);process.exit(1)});

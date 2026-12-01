@@ -1,12 +1,18 @@
 #include "RainMapWeb.h"
 #include "config.h"
 #if !defined(WITH_RAIN) || WITH_RAIN   // compiled out with -D WITH_RAIN=0
-#include <LittleFS.h>
 #include "RainMap.h"
+#endif
+// Only a board with the map has these routes; the others answer GET
+// /api/rain/map with {"supported":false} from WebPortal, and carry nothing
+// else of the map.
+#if (!defined(WITH_RAIN) || WITH_RAIN) && RAIN_MAP_SUPPORTED
+#include <LittleFS.h>
 #include "UploadLatch.h"
+#include "rainmap_js.h"   // generated from src/rainmap.js by tools/gzip_webui.py
 
 static const Settings* S = nullptr;
-static RainMapWebHooks H = {nullptr, nullptr, nullptr};
+static RainMapWebHooks H = {nullptr, nullptr, nullptr, nullptr};
 
 // One upload at a time (the web server runs one request at a time).
 static UploadLatch g_latch;          // the login, checked at the start
@@ -37,8 +43,7 @@ void rainMapWebUpload(const RainMapUploadPart& part) {
       g_latch.start(H.uploadAllowed());
       if (!g_latch.allows()) return;   // the final handler asks for the login
       LittleFS.remove(rainMapStagingPath());
-      if (!RAIN_MAP_SUPPORTED) { stageFail("The map needs an ESP32 board"); return; }
-      // Room for the largest file, both layers and the reserve, before a byte
+          // Room for the largest file, both layers and the reserve, before a byte
       // is written: the rain frames make way if they hold it.
       if (!rainMapUploadRoom()) { stageFail("Not enough storage for the map"); return; }
       g_file = LittleFS.open(rainMapStagingPath(), "w");
@@ -68,7 +73,7 @@ void rainMapWebUpload(const RainMapUploadPart& part) {
 
 static void sendInfo(int code) {
   JsonDocument doc;
-  doc["supported"] = (bool)RAIN_MAP_SUPPORTED;
+  doc["supported"] = true;
   smalltv::RainPackInfo info;
   size_t bytes = 0;
   const bool have = rainMapInfo(info, bytes);
@@ -130,4 +135,9 @@ void rainMapWebDelete() {
   sendInfo(200);
 }
 
-#endif  // WITH_RAIN
+void rainMapWebScript() {
+  if (!H.requireAuth()) return;
+  H.sendGzip("text/javascript", RAINMAP_JS_GZ, RAINMAP_JS_GZ_LEN);
+}
+
+#endif  // WITH_RAIN && RAIN_MAP_SUPPORTED

@@ -28,6 +28,8 @@ struct RainMapWebHooks {
   // A final handler: the guard and the login; false when it has answered.
   bool (*requireAuth)();
   void (*sendJson)(JsonDocument& doc, int code);
+  // A gzipped body from flash, with Content-Encoding: gzip.
+  void (*sendGzip)(const char* type, const uint8_t* data, size_t len);
 };
 
 void rainMapWebBegin(const Settings& s, const RainMapWebHooks& hooks);
@@ -35,3 +37,9 @@ void rainMapWebUpload(const RainMapUploadPart& part);   // POST /api/rain/map, t
 void rainMapWebPost();                                  // POST /api/rain/map, the final handler
 void rainMapWebGet();                                   // GET /api/rain/map
 void rainMapWebDelete();                                // DELETE /api/rain/map
+// GET /rainmap.js: the page's map builder (src/rainmap.js).
+//
+// All of these exist only where RAIN_MAP_SUPPORTED (RainMap.h): elsewhere
+// WebPortal registers GET /api/rain/map alone, answering {"supported":false},
+// and the page hides the map.
+void rainMapWebScript();

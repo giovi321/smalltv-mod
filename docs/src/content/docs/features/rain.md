@@ -10,7 +10,7 @@ Switch **Display → Mode** to **Rain** (or tick **Rain** in the carousel list, 
 - range rings and a crosshair
 - the radar field in RainViewer's own *Universal Blue* colours: light echoes in grey-brown, rain from light to dark blue, then yellow, orange, red and magenta as it gets heavier, and snow in cyan to blue
 - nearby cities as hollow red diamonds, and a green dot for your position
-- on the ESP32 boards, once you download it, a map under the rain: land, sea, coastlines and borders (see [Map under the radar](#map-under-the-radar))
+- on the SmallTV Pro, once you download it, a map under the rain: land, sea, coastlines and borders (see [Map under the radar](#map-under-the-radar))
 - a timeline at the bottom spanning the last 2 hours
 
 The frames loop as an animation between refreshes, and the whole set refreshes every 15 minutes (10-minute radar steps).
@@ -55,7 +55,7 @@ On Large the headers and city names stay at 16 px. The built-in font scales only
 
 ## Map under the radar
 
-On the ESP32 boards the rain can sit on a map: land and sea in dark tones, coastlines and lake shores as thin lines, and country borders dashed. The plane radar shows the same map (see [Plane radar](/smalltv-mod/features/radar/#display-options)). The map is not built into the firmware, so it works anywhere:
+On the SmallTV Pro the rain can sit on a map: land and sea in dark tones, coastlines and lake shores as thin lines, and country borders dashed. The plane radar shows the same map (see [Plane radar](/smalltv-mod/features/radar/#display-options)). The map is not built into the firmware, so it works anywhere:
 
 1. Set and save the radar location (and, for the plane radar, its location and range)
 2. In the **Rain** tab press **Download map for the radar location**
@@ -64,7 +64,7 @@ Your browser downloads three files of [Natural Earth](https://www.naturalearthda
 
 The device checks the whole file before it keeps it, then draws each screen's map once, in that screen's own projection, and redraws it only when the location or range changes (about 0.2 s). Without a map, or when the map does not cover a screen, that screen looks as before. After a factory reset, a new location or a larger plane radar range, press the button again. **Remove map** deletes it, and the **Map under the radar** boxes in the Rain and Radar tabs hide it without deleting it.
 
-The ESP8266 boards have no heap to draw the map, so the button is hidden there.
+The map needs the SmallTV Pro: the ESP8266 boards have no heap to draw it, and the 4 MB ESP32 boards have no flash to spare for it in their update slot, so the button is hidden there. The page fetches the map builder from the device (`/rainmap.js`) when you press the button, so the boards without the map do not carry it.
 
 ## How it works
 

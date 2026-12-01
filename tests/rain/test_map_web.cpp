@@ -58,7 +58,14 @@ static void sendJson(JsonDocument& doc, int code) {
   g_code = code; g_body.clear(); g_answers++;
   serializeJson(doc, g_body);
 }
-static void resetAnswer() { g_code = 0; g_body.clear(); g_answers = 0; }
+static std::string g_type;     // sendGzip: the content type and body
+static const uint8_t* g_gz = nullptr;
+static size_t g_gzLen = 0;
+static void sendGzip(const char* type, const uint8_t* data, size_t len) {
+  g_code = 200; g_body.clear(); g_answers++;
+  g_type = type; g_gz = data; g_gzLen = len;
+}
+static void resetAnswer() { g_code = 0; g_body.clear(); g_answers = 0; g_type.clear(); g_gz = nullptr; g_gzLen = 0; }
 
 static bool has(const char* needle) { return g_body.find(needle) != std::string::npos; }
 
@@ -119,7 +126,7 @@ int main() {
   s.radar.useDevice = true;
   s.radar.rangeKm = 25;
   s.radar.showMap = true;
-  rainMapWebBegin(s, {uploadAllowed, requireAuth, sendJson});
+  rainMapWebBegin(s, {uploadAllowed, requireAuth, sendJson, sendGzip});
 
   // No login: GET, DELETE and an upload all ask for it; nothing is written.
   g_login = false;
@@ -212,6 +219,15 @@ int main() {
   CHECK(g_code == 200 && has("\"present\":false"), "DELETE: no map");
   CHECK(!LittleFS.exists(rainMapPackPath()) && !LittleFS.exists(rainMapPath()) && !LittleFS.exists(radarMapPath()),
         "DELETE removes the file and the layers");
+
+  // The page's map builder: behind the login, gzipped JavaScript.
+  g_login = false;
+  resetAnswer(); rainMapWebScript();
+  CHECK(g_code == 401 && !g_gz, "builder without a login: 401");
+  g_login = true;
+  resetAnswer(); rainMapWebScript();
+  CHECK(g_code == 200 && g_answers == 1 && g_type == "text/javascript", "builder: served as JavaScript");
+  CHECK(g_gz && g_gzLen > 1000 && g_gz[0] == 0x1f && g_gz[1] == 0x8b, "builder: a gzip body");
 
   printf("%d checks, %d failed\n", g_checks, g_fail);
   return g_fail ? 1 : 0;
