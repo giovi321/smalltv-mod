@@ -142,6 +142,7 @@ static void reset(uint8_t mode, const char* themeId) {
   cfg.mode = mode;
   cfg.themeId = themeId;
   plenty();
+  g_themeMode.begin(cfg);   // main.cpp's setup(): the settings held at boot
 }
 static void frames(unsigned ms) {
   for (unsigned t = 0; t < ms; t += 100) {
@@ -450,8 +451,96 @@ static void testTheNetRefusesAReloadAsAWait() {
   frames(10000);
   CHECK(g_gfx.rows > rows);                       // and it runs again
 }
+// A first load in this boot (a select) can be refused by the check after the
+// load, and the previous mode comes back.
 static void testTheNetRefusesAFirstLoad() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Heavy);
+  roomFor(Heavy);
+  heapFallsInTheFrame = true;
+  frames(1000);
+  heapFallsInTheFrame = false;
+  CHECK(cfg.themeId == "");
+  CHECK(cfg.mode == MODE_STOCKS);
+  CHECK(saves == 1);
+  CHECK(g_themeMode.refusal() == Refused);
+}
+// Review of #147, round 3: a theme the settings held at boot (it passed and
+// was saved in an earlier boot) is treated like a reload.
+// - Refused by the check before the build: the settings are put right.
+static void testASavedThemeRefusedBeforeTheBuildAtBootIsCleared() {
   reset(MODE_THEME, Heavy);
+  noRoomFor(Heavy);
+  frames(1000);
+  CHECK(cfg.themeId == "");
+  CHECK(saves == 1);
+  CHECK(g_themeMode.refusal() == Refused);
+  CHECK(lastText() == Refused);
+  frames(10000);                                  // and it does not come back
+  CHECK(g_gfx.rows == 0);
+  CHECK(cfg.themeId == "");
+}
+// - Refused by the watch in the first seconds: a wait, and it comes back.
+static void testASavedThemeRefusedByTheWatchAtBootWaitsAndComesBack() {
+  reset(MODE_THEME, Heavy);
+  cfg.carouselTheme = true;
+  roomFor(Heavy);
+  heapFallsInTheFrame = true;
+  frames(1000);                                   // loads, then the heap falls: 3 short readings
+  heapFallsInTheFrame = false;
+  CHECK(cfg.themeId == Heavy && cfg.carouselTheme);
+  CHECK(saves == 0);
+  CHECK(g_themeMode.refusal() == "");
+  CHECK(lastText() == Waiting);
+  roomFor(Heavy);
+  const unsigned rows = g_gfx.rows;
+  frames(300);
+  CHECK(g_gfx.rows == rows);                      // the delay first
+  frames(10000);
+  CHECK(g_gfx.rows > rows);                       // then the theme runs
+  CHECK(g_themeMode.error().length() == 0);
+  CHECK(cfg.themeId == Heavy && saves == 0);
+}
+// The case of the 1-of-8 run: the dip comes about 6 s after the boot.
+static void testADipSixSecondsAfterBootIsAWait() {
+  reset(MODE_THEME, Heavy);
+  roomFor(Heavy);
+  frames(6000);
+  CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);
+  heapFallsInTheFrame = true;
+  frames(500);
+  heapFallsInTheFrame = false;
+  CHECK(cfg.themeId == Heavy);
+  CHECK(saves == 0);
+  CHECK(g_themeMode.refusal() == "");
+  roomFor(Heavy);
+  const unsigned rows = g_gfx.rows;
+  frames(10000);
+  CHECK(g_gfx.rows > rows);
+  CHECK(cfg.themeId == Heavy && saves == 0);
+}
+// The retry of a theme the watch refused at boot is a reload: a short heap
+// before the build is a wait again, not a refusal.
+static void testTheRetryAfterABootWaitIsAReload() {
+  reset(MODE_THEME, Heavy);
+  roomFor(Heavy);
+  heapFallsInTheFrame = true;
+  frames(1000);
+  heapFallsInTheFrame = false;
+  noRoomFor(Heavy);                               // the delay is over, and the heap is still short
+  frames(7000);
+  CHECK(cfg.themeId == Heavy);
+  CHECK(saves == 0);
+  CHECK(g_themeMode.refusal() == "");
+  roomFor(Heavy);
+  const unsigned rows = g_gfx.rows;
+  frames(10000);
+  CHECK(g_gfx.rows > rows);
+}
+// Choosing the boot theme again (a select) is a first load of this boot.
+static void testAPickOfTheBootThemeIsAFirstLoad() {
+  reset(MODE_THEME, Heavy);
+  selectTheme(Heavy);
   roomFor(Heavy);
   heapFallsInTheFrame = true;
   frames(1000);
@@ -459,6 +548,32 @@ static void testTheNetRefusesAFirstLoad() {
   CHECK(cfg.themeId == "");
   CHECK(saves == 1);
   CHECK(g_themeMode.refusal() == Refused);
+}
+// A theme picked in this boot is not the boot theme, also when the settings
+// held another one.
+static void testAnotherThemeThanTheBootThemeIsAFirstLoad() {
+  reset(MODE_THEME, Light);
+  selectTheme(Heavy);
+  roomFor(Heavy);
+  heapFallsInTheFrame = true;
+  frames(1000);
+  heapFallsInTheFrame = false;
+  CHECK(cfg.themeId == Light);                    // the previous theme came back
+  CHECK(saves == 1);
+  CHECK(g_themeMode.refusal() == Refused);
+}
+// unload() ends a pending accept: a config save that clears the theme (the
+// settings then name "", and so does the unloaded mode) must not turn the
+// pending save into one for the empty selection.
+static void testUnloadEndsAPendingAccept() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  serviceOnly(12000);                             // accepted: the save is due at the next loop top
+  cfg.themeId = "";
+  cfg.mode = MODE_STOCKS;
+  appInvalidate();                                // unloads
+  g_themeMode.applyAccepted(cfg);
+  CHECK(saves == 0);
 }
 // Review of #147, point 5: the settings save is deep (about 2.2 KB of stack
 // through LittleFS), so a refusal does not run it inside service(): service()
@@ -694,6 +809,13 @@ int main() {
   testAPickOfTheRunningThemeIsAFirstLoad();
   testTheNetRefusesAReloadAsAWait();
   testTheNetRefusesAFirstLoad();
+  testASavedThemeRefusedBeforeTheBuildAtBootIsCleared();
+  testASavedThemeRefusedByTheWatchAtBootWaitsAndComesBack();
+  testADipSixSecondsAfterBootIsAWait();
+  testTheRetryAfterABootWaitIsAReload();
+  testAPickOfTheBootThemeIsAFirstLoad();
+  testAnotherThemeThanTheBootThemeIsAFirstLoad();
+  testUnloadEndsAPendingAccept();
   testAServiceCallDoesNotSaveTheSettings();
   testASelectBetweenARefusalAndItsFixKeepsThePrevious();
   testTheFixRunsOnce();

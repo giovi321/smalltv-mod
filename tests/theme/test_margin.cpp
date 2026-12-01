@@ -534,6 +534,51 @@ static void testForgetActsOnlyOnTheThemeThatPassed() {
   h.loadStarts("big");
   CHECK(!h.reload());
 }
+// Review of #147, round 3: the theme the settings held at boot. A refusal
+// before the build clears it; a refusal by a watch is a wait, as for a reload.
+static void testTheBootThemeWaitsOnAWatchRefusalOnly() {
+  PassedTheme h;
+  h.heldAtBoot("big");
+  h.loadStarts("big");
+  CHECK(!h.reload());                        // it has not passed yet in this boot
+  CHECK(!h.waitsOnRefusal("big", true));     // before the build: a refusal
+  CHECK(h.waitsOnRefusal("big", false));     // by a watch: a wait
+  CHECK(!h.waitsOnRefusal("other", false));  // another theme: a first load
+  CHECK(!h.waitsOnRefusal("", false));
+  Selection s = sel("big", kTheme, false);
+  CHECK(h.refused(s, false, 0, "", "big", kTheme));   // the refusal before the build still clears it
+  CHECK(s.themeId == "");
+}
+static void testNoBootThemeMeansNoWait() {
+  PassedTheme h;
+  h.loadStarts("big");
+  CHECK(!h.waitsOnRefusal("big", false));
+  h.heldAtBoot("");                          // nothing set at boot
+  CHECK(!h.waitsOnRefusal("", false));
+  CHECK(!h.waitsOnRefusal("big", false));
+}
+// A pick, an install or a delete of the theme makes its next load a first load.
+static void testAPickEndsTheBootTheme() {
+  PassedTheme h;
+  h.heldAtBoot("big");
+  h.forget("other");
+  CHECK(h.waitsOnRefusal("big", false));     // another theme: no effect
+  h.forget("big");
+  CHECK(!h.waitsOnRefusal("big", false));
+}
+// A reload (the theme passed) waits at both places; a first load at neither.
+static void testAReloadWaitsAtBothPlaces() {
+  PassedTheme h;
+  h.loadStarts("big");
+  h.passed("big");
+  h.loadStarts("big");
+  CHECK(h.waitsOnRefusal("big", true));
+  CHECK(h.waitsOnRefusal("big", false));
+  h.forget("big");
+  h.loadStarts("big");
+  CHECK(!h.waitsOnRefusal("big", true));
+  CHECK(!h.waitsOnRefusal("big", false));
+}
 
 // Review of #147, point 1: a refused reload is a wait with a retry after a delay.
 static void testLoadRetryWaitsForItsDelay() {
@@ -912,7 +957,8 @@ static void testBuildWiring() {
   CHECK(check.find("WifiReserveFreeHeap") != std::string::npos && check.find("ParseLargestBlock") != std::string::npos);
   // A refusal drops the parsed theme first (the settings save needs the heap),
   // then goes the way of the check after the load.
-  CHECK(before(check, "dropTheme(theme);", "refuseForMemory();"));
+  // Before the build: a theme of the boot is still refused (round 3).
+  CHECK(before(check, "dropTheme(theme);", "refuseForMemory(true);"));
   CHECK(check.find("restart") == std::string::npos && check.find("Restart") == std::string::npos);
   // The check after the load stays as the net for what the estimate misses.
   CHECK(before(service, "engine_.update(", "checkMargin("));
@@ -1039,11 +1085,26 @@ static void testReloadWiring() {
   // is freed like release() does, the data state stays, and the load is tried
   // again after a delay; no refusal, no settings change, and nothing of the
   // first-load refusal below runs.
-  CHECK(refuse.find("if (passedTheme_.reload()) {") != std::string::npos);
-  CHECK(before(refuse, "if (passedTheme_.reload()) {", "dataValues_.clear();"));   // the values stay for the retry
-  CHECK(before(refuse, "if (passedTheme_.reload()) {", "refusal_ = text;"));
-  CHECK(before(refuse, "if (passedTheme_.reload()) {", "refusedId_ = loadedId_;"));
-  CHECK(before(refuse, "if (passedTheme_.reload()) {", "refusalPending_ = true;"));
+  // Round 3: it is also a wait for the theme the settings held at boot, when
+  // the watch (not the check before the build) refuses it. PassedTheme says which.
+  const std::string waitIf = "if (passedTheme_.waitsOnRefusal(loadedId_.c_str(), beforeBuild)) {";
+  CHECK(refuse.find(waitIf) != std::string::npos);
+  CHECK(mode.find("void ThemeMode::refuseForMemory(bool beforeBuild)") != std::string::npos);
+  CHECK(head.find("void refuseForMemory(bool beforeBuild);") != std::string::npos);
+  CHECK(before(refuse, waitIf, "dataValues_.clear();"));   // the values stay for the retry
+  CHECK(before(refuse, waitIf, "refusal_ = text;"));
+  CHECK(before(refuse, waitIf, "refusedId_ = loadedId_;"));
+  CHECK(before(refuse, waitIf, "refusalPending_ = true;"));
+  // The retry of that wait is a reload: a short heap before the build is a wait again.
+  CHECK(before(refuse, "passedTheme_.passed(loadedId_.c_str());", "retry_.wait(millis());"));
+  CHECK(before(refuse, waitIf, "passedTheme_.passed(loadedId_.c_str());"));
+  // The watch's refusal says it is not before the build; setup() says what the settings held.
+  CHECK(check.find("refuseForMemory(false);") != std::string::npos);
+  const std::string begin = body(mode, "void ThemeMode::begin(");
+  CHECK(begin.find("passedTheme_.heldAtBoot(s.themeId.c_str());") != std::string::npos);
+  CHECK(mode.find("void ThemeMode::begin(const Settings& s)") != std::string::npos);
+  // unload() ends a pending accept (the loop top must not save for a theme that is gone).
+  CHECK(body(mode, "void ThemeMode::unload()").find("acceptPending_ = false;") != std::string::npos);
   CHECK(before(refuse, "retry_.wait(millis());", "refusal_ = text;"));
   CHECK(before(refuse, "error_ = WaitingForMemory;", "refusal_ = text;"));
   CHECK(before(refuse, "dropPackage();", "refusal_ = text;"));   // what release() frees; it also makes attempted_ false
@@ -1195,7 +1256,7 @@ static void testDocsSayWhatTheCodeDoes() {
   CHECK(doc.find("In the carousel the theme's tick is removed") != std::string::npos);
   // A dip later is a wait after a reload; the first load's second check refuses.
   CHECK(doc.find("Once a theme has passed, a dip of the heap later does not take it out of the settings") == std::string::npos);
-  CHECK(doc.find("The exception is a first load") != std::string::npos);
+  CHECK(doc.find("The exception is a first load") == std::string::npos);   // round 3: a boot is not one any more
   CHECK(doc.find("is a refusal like the first one: it takes the theme out of the settings, also when the pick had already been saved") != std::string::npos);
   // Any theme chosen clears the message.
   CHECK(doc.find("Choosing the theme again") == std::string::npos);
@@ -1203,6 +1264,16 @@ static void testDocsSayWhatTheCodeDoes() {
   // The accept save (points 2 and 5).
   CHECK(doc.find("The save runs at the top of the next loop, not inside the theme's frame") != std::string::npos);
   CHECK(doc.find("the Status tab says that the setting was not saved") != std::string::npos);
+  // Round 3: the theme the settings held at boot is treated like a reload at
+  // the watch, and like a first load at the check before the build.
+  CHECK(doc.find("A theme that the settings already held at boot") != std::string::npos);
+  CHECK(doc.find("refused by the check before the build, the settings are put right as for any first load") != std::string::npos);
+  CHECK(doc.find("refused by the watch after the load, or by the check after the first fetched values, it waits like a reload") != std::string::npos);
+  CHECK(doc.find("A first load in the same boot (a select or an install, as opposed to a reload")!= std::string::npos);
+  // The new paragraph is closed by a blank line: otherwise the next text
+  // renders inside it (found in the review of round 3).
+  const std::string raw = slurp("docs/src/content/docs/features/themes.md");
+  CHECK(raw.find("\n\n`tools/make_oom_theme.py` writes test packages") != std::string::npos);
 }
 
 static void testStatusWiring() {
@@ -1267,6 +1338,10 @@ int main() {
   testAReloadIsOfTheSameThemeOnly();
   testNewPickOrReinstallMakesItAFirstLoad();
   testForgetActsOnlyOnTheThemeThatPassed();
+  testTheBootThemeWaitsOnAWatchRefusalOnly();
+  testNoBootThemeMeansNoWait();
+  testAPickEndsTheBootTheme();
+  testAReloadWaitsAtBothPlaces();
   testLoadRetryWaitsForItsDelay();
   testLoadRetryAcrossTheClockWrap();
   testLoadRetryIsOverForGood();
