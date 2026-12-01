@@ -136,6 +136,13 @@ static int verdictCase(const char* path, bool running, size_t limit) {
   DeleteVerdict v = deleteVerdict(running, source, id);
   counting = false;
   printf("verdict=%d failedMalloc=%zu\n", static_cast<int>(v), failedMalloc);
+  if (v == DeleteVerdict::Remove && !running) {   // say why, for the reader of a failure
+    live = 0;
+    counting = true;
+    InstalledTheme again = inspectInstalledTheme(source, id);
+    counting = false;
+    printf("error='%s'\n", again.error.c_str());
+  }
   return static_cast<int>(v);
 }
 
@@ -233,6 +240,45 @@ static void testDelete(const char* self) {
   }
 }
 
+// A package that is valid must never be removed because the heap was short.
+// It is not running here, so it is read; the heap is cut a little at a time
+// from "enough" down to "far too little".
+static void testCouldNotCheck(const char* self) {
+  for (const char* pkg : {"32x65", "26x128", "32x12"}) {
+    const std::string path = package(pkg);
+    std::string out;
+    const size_t needs = loadsFrom(self, path);
+    CHECK(needs > 2048 && needs < 16384, "%s: the load needs %zu B, not a sensible number", pkg, needs);
+    size_t clean = 0, removed = 0;
+    // From 512 B: even a heap far below what a device has must not turn a
+    // valid package into a removable one. (Aborts and crashes inside
+    // ArduinoJson itself, seen below about 2 KB, are not a verdict.)
+    for (size_t c = 512; c < needs; c += 64) {
+      int v = runChild(self, path.c_str(), false, c, out);
+      if (v == 2) ++clean;
+      if (v == 1) {
+        ++removed;
+        CHECK(false, "%s at %zu B: a valid package would be removed: %s", pkg, c, out.c_str());
+      }
+    }
+    // The sweep must reach the clean "false" case at least once, or it proves nothing.
+    CHECK(clean > 0, "%s: no cap gave CouldNotCheck", pkg);
+    (void)removed;
+    // At the cap that fits, it is kept, not "could not check".
+    int fits = runChild(self, path.c_str(), false, needs, out);
+    CHECK(fits == 0, "%s at %zu B: %s %s", pkg, needs, verdictName(fits), out.c_str());
+  }
+  // The device's own cases: not running, heap short, never Remove.
+  std::string out;
+  int v = runChild(self, package("32x65").c_str(), false, 8000, out);
+  CHECK(v == 2, "32x65 at 8000 B: %s %s", verdictName(v), out.c_str());
+  v = runChild(self, package("26x128").c_str(), false, 7208, out);
+  CHECK(v == 2, "26x128 at 7208 B: %s %s", verdictName(v), out.c_str());
+  // A package that really is invalid, with all the heap, is still removable.
+  v = runChild(self, "-", false, 1u << 24, out);
+  CHECK(v == 1, "an invalid package: %s %s", verdictName(v), out.c_str());
+}
+
 // The device code that the host cannot run: what the two handlers do about the
 // running theme before they read a package.
 static void testWiring() {
@@ -249,6 +295,9 @@ static void testWiring() {
   CHECK(del.find("g_themeMode.release();") == std::string::npos, "delete still releases at the default floor");
   CHECK(before(del, "g_themeMode.runs(", "g_themeMode.release(UINT32_MAX)"), "release comes before the question");
   CHECK(before(del, "g_themeMode.release(UINT32_MAX)", "smalltv::deleteVerdict("), "release comes after the verdict");
+  // A package that could not be checked is not removed, and the answer says why.
+  CHECK(before(del, "DeleteVerdict::CouldNotCheck", "reply(503,"), "delete has no 503 for CouldNotCheck");
+  CHECK(before(del, "reply(503,", "settings->themeId = \"\";"), "the 503 comes after the id is cleared");
   const std::string list = body(web, "void listThemes()");
   CHECK(!list.empty(), "listThemes() not found");
   // Once, before the first package the index does not cover.
@@ -276,6 +325,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   testDelete(argv[0]);
+  testCouldNotCheck(argv[0]);
   testWiring();
   if (failures) { printf("test_load_oom: %d FAILED\n", failures); return 1; }
   printf("test_load_oom: all checks passed\n");

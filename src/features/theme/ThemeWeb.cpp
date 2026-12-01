@@ -546,8 +546,13 @@ void deleteTheme() {
       g_themeMode.release(UINT32_MAX);
       file.open(path);
     }
-    if (smalltv::deleteVerdict(running, file, id.c_str()) == smalltv::DeleteVerdict::Keep) {
+    const smalltv::DeleteVerdict verdict = smalltv::deleteVerdict(running, file, id.c_str());
+    if (verdict == smalltv::DeleteVerdict::Keep) {
       reply(409, "Switch away from theme mode or untick it in the carousel before removing this theme");
+      return;
+    }
+    if (verdict == smalltv::DeleteVerdict::CouldNotCheck) {
+      reply(503, "Not enough memory to check this theme; nothing was removed. Try again.");
       return;
     }
   }

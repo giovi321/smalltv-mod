@@ -16,7 +16,14 @@ struct InstalledTheme {
   std::string id, name, author, version, error;
   uint32_t bytes = 0;
   bool valid = false;
+  // The package could not be read for lack of memory, so `valid` says nothing
+  // about it (UP26).
+  bool unchecked = false;
 };
+// ArduinoJson names a failed allocation "NoMemory"; the loader puts its text
+// in the error ("theme.json: NoMemory at byte N"). Any other text is a
+// finding about the package itself.
+inline bool isMemoryError(const std::string& error) { return error.find("NoMemory") != std::string::npos; }
 // Identity always comes from the installed filename, even when the manifest is
 // unreadable or has a conflicting ID. Such packages remain visible/removable.
 inline InstalledTheme inspectInstalledTheme(Source& source, const std::string& id) {
@@ -29,7 +36,10 @@ inline InstalledTheme inspectInstalledTheme(Source& source, const std::string& i
   }
   Package package(source);
   Theme theme;
-  if (!package.load(theme, entry.error)) return entry;
+  if (!package.load(theme, entry.error)) {
+    entry.unchecked = isMemoryError(entry.error);
+    return entry;
+  }
   if (theme.id != id) {
     entry.error = "Theme ID does not match installed filename";
     return entry;
@@ -47,11 +57,14 @@ inline InstalledTheme inspectInstalledTheme(Source& source, const std::string& i
 enum class DeleteVerdict { Keep, Remove, CouldNotCheck };
 // The theme that runs is kept without a look at the package: it loaded, and
 // reading it again next to its own copy is what ran out of memory (UP26).
-// Otherwise the package is read: one that loads is kept, one that does not is
+// Otherwise the package is read: one that loads is kept, one that fails for
+// lack of memory could not be checked, and only one that is found invalid is
 // removable.
 inline DeleteVerdict deleteVerdict(bool running, Source& source, const std::string& id) {
   if (running) return DeleteVerdict::Keep;
-  return inspectInstalledTheme(source, id).valid ? DeleteVerdict::Keep : DeleteVerdict::Remove;
+  const InstalledTheme info = inspectInstalledTheme(source, id);
+  if (info.valid) return DeleteVerdict::Keep;
+  return info.unchecked ? DeleteVerdict::CouldNotCheck : DeleteVerdict::Remove;
 }
 // Every install already runs the full validator, so it also records the
 // listing fields in one index file for all installed themes; GET /api/themes
