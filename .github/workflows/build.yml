@@ -266,6 +266,11 @@ jobs:
       - name: Test backlight plan and wiring
         run: sh tests/backlight/run.sh
 
+      # The touch button (ESP32 boards): press detection, native, and a check
+      # that main.cpp reads the pad from its own task, not the loop (#167).
+      - name: Test touch button
+        run: sh tests/button/run.sh
+
       # One app image per target (web-UI OTA + GitHub self-update), the merged
       # factory images for first-time USB flashing of the ESP32 boards, and the
       # minimal loader used to install onto a SmallTV-ultra. Two boards get a

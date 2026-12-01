@@ -21,6 +21,9 @@
 #include "Clock.h"
 #include "SunTimes.h"
 #include "WgClient.h"
+#ifdef BTN_PIN
+#include "ButtonDebounce.h"
+#endif
 #if WITH_THEME
 #include "features/theme/ThemeMode.h"
 #include "features/theme/ThemeRefusal.h"
@@ -252,49 +255,41 @@ static void buttonAction(uint8_t act) {
   }
 }
 
-static void buttonService() {
-  static bool     inited   = false;
-  static uint16_t thrDown  = 0;       // press  when median < thrDown
-  static uint16_t thrUp    = 0;       // release when median > thrUp (hysteresis band)
-  static uint8_t  sensSeen = 0;       // sensitivity the thresholds were computed for
-  static bool     stable   = false;   // confirmed (debounced) button state
-  static uint8_t  run      = 0;       // consecutive samples disagreeing with 'stable'
-  static uint32_t downAt   = 0;
+// The pad is sampled by a task of its own, every BTN_SAMPLE_MS, whatever the
+// loop is doing: sampled once per loop pass, a pass that waited seconds on
+// the network (a rain radar refresh, #167) swallowed any tap made meanwhile.
+// The task only reads the pad and debounces (ButtonDebounce.h); each press
+// it completes is queued, and the loop runs its action on its next pass.
+#ifndef ARDUINO_ARCH_ESP32
+#error "The touch button's sampling task needs an ESP32 (FreeRTOS, touchRead)"
+#endif
+static QueueHandle_t    g_btnQueue = nullptr;
+static volatile uint8_t g_btnSens  = DEFAULT_BTN_SENS;   // the setting, for the task
 
-  // Calibrate (or recalibrate when the web UI changes the sensitivity).
-  if (!inited || sensSeen != g_settings.button.sensitivity) {
-    uint32_t sum = 0;
-    for (int i = 0; i < 16; i++) { sum += touchRead(BTN_PIN); delay(2); }
-    uint16_t baseline = sum / 16;
-    uint8_t s = g_settings.button.sensitivity;
-    thrDown = (uint16_t)((uint32_t)baseline * s / 100);
-    uint8_t up = s + 5; if (up > 99) up = 99;            // ~5 % hysteresis band
-    thrUp = (uint16_t)((uint32_t)baseline * up / 100);
-    sensSeen = s;
-    inited = true;
+static void buttonTask(void*) {
+  smalltv::ButtonDebounce db(BTN_CONFIRM, BTN_LONG_MS);
+  TickType_t last = xTaskGetTickCount();
+  for (;;) {
+    const uint8_t press = db.sample(touchRead(BTN_PIN), millis(), g_btnSens);
+    if (press != smalltv::BUTTON_NONE) xQueueSend(g_btnQueue, &press, 0);   // queue full: dropped
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(BTN_SAMPLE_MS));
   }
+}
 
-  // ESP32 touchRead() emits isolated low-going glitch samples; a median of three
-  // reads rejects any single spike, so a lone glitch can no longer be seen as a
-  // press. Hysteresis then keeps the state from chattering near the threshold.
-  uint16_t a = touchRead(BTN_PIN);
-  uint16_t b = touchRead(BTN_PIN);
-  uint16_t c = touchRead(BTN_PIN);
-  uint16_t m = a > b ? (b > c ? b : (a > c ? c : a))
-                     : (a > c ? a : (b > c ? c : b));
-
-  bool wantDown = stable ? (m < thrUp) : (m < thrDown);
-  if (wantDown == stable) { run = 0; return; }
-
-  // Integrator debounce: require BTN_CONFIRM consecutive agreeing samples before
-  // flipping the confirmed state, so a short burst of noise is ignored too.
-  if (++run < BTN_CONFIRM) return;
-  run = 0;
-  stable = wantDown;
-  if (stable) { downAt = millis(); return; }   // press start: decide on release
-  uint32_t held = millis() - downAt;
-  buttonAction(held >= BTN_LONG_MS ? g_settings.button.longAction
-                                   : g_settings.button.shortAction);
+static void buttonService() {
+  static bool started = false;
+  g_btnSens = g_settings.button.sensitivity;   // a change makes the task calibrate again
+  if (!started) {
+    if (!g_btnQueue) g_btnQueue = xQueueCreate(BTN_QUEUE_LEN, sizeof(uint8_t));
+    // Above the loop's priority, on its core: a busy pass cannot starve it.
+    started = g_btnQueue && xTaskCreatePinnedToCore(buttonTask, "button", BTN_TASK_STACK, nullptr,
+                                                    BTN_TASK_PRIO, nullptr, ARDUINO_RUNNING_CORE) == pdPASS;
+    if (!started) return;   // tried again on the next pass
+  }
+  uint8_t press;
+  while (xQueueReceive(g_btnQueue, &press, 0) == pdTRUE)
+    buttonAction(press == smalltv::BUTTON_LONG ? g_settings.button.longAction
+                                               : g_settings.button.shortAction);
 }
 #endif
 
