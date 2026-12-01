@@ -296,6 +296,8 @@ static void testWiring() {
   CHECK(before(del, "g_themeMode.runs(", "g_themeMode.release(UINT32_MAX)"), "release comes before the question");
   CHECK(before(del, "g_themeMode.release(UINT32_MAX)", "smalltv::deleteVerdict("), "release comes after the verdict");
   // A package that could not be checked is not removed, and the answer says why.
+  CHECK(before(del, "verdict == smalltv::DeleteVerdict::Keep", "reply(409,"), "409 is not tied to Keep");
+  CHECK(before(del, "reply(409,", "DeleteVerdict::CouldNotCheck"), "the 409 comes after");
   CHECK(before(del, "DeleteVerdict::CouldNotCheck", "reply(503,"), "delete has no 503 for CouldNotCheck");
   CHECK(before(del, "reply(503,", "settings->themeId = \"\";"), "the 503 comes after the id is cleared");
   const std::string list = body(web, "void listThemes()");
