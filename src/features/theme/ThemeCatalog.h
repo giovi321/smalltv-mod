@@ -45,9 +45,12 @@ inline InstalledTheme inspectInstalledTheme(Source& source, const std::string& i
 // CouldNotCheck: the package could not be read for lack of memory, so nobody
 // knows whether it is valid; it stays.
 enum class DeleteVerdict { Keep, Remove, CouldNotCheck };
-// Today's rule: only a package that loads is kept.
+// The theme that runs is kept without a look at the package: it loaded, and
+// reading it again next to its own copy is what ran out of memory (UP26).
+// Otherwise the package is read: one that loads is kept, one that does not is
+// removable.
 inline DeleteVerdict deleteVerdict(bool running, Source& source, const std::string& id) {
-  (void)running;
+  if (running) return DeleteVerdict::Keep;
   return inspectInstalledTheme(source, id).valid ? DeleteVerdict::Keep : DeleteVerdict::Remove;
 }
 // Every install already runs the full validator, so it also records the
