@@ -79,7 +79,12 @@ void rainMapWebUpload(const RainMapUploadPart& part) {
   }
 }
 
-static void sendInfo(int code) {
+// What an upload's builds came to: a layer that could not be drawn (no
+// heap, no room) leaves its screen without the map until a later build,
+// RAIN_MAP_RETRY_MS on, succeeds. The page tells the user so.
+struct Built { bool rain, radar; };
+
+static void sendInfo(int code, const Built* built = nullptr) {
   JsonDocument doc;
   doc["supported"] = true;
   smalltv::RainPackInfo info;
@@ -100,6 +105,12 @@ static void sendInfo(int code) {
   }
   doc["buildMs"] = rainMapBuildMs();
   doc["radarBuildMs"] = radarMapBuildMs();
+  if (built) {
+    doc["rainBuilt"] = built->rain;
+    doc["radarBuilt"] = built->radar;
+    if (const char* e = rainMapBuildError()) doc["rainError"] = e;
+    if (const char* e = radarMapBuildError()) doc["radarError"] = e;
+  }
   H.sendJson(doc, code);
 }
 
@@ -126,10 +137,12 @@ void rainMapWebPost() {
     return;
   }
   // Both layers now, while install made room for them (the rain frames
-  // fill the rest later). A screen the map does not cover builds nothing.
-  rainMapReady(*S);
-  radarMapReady(*S);
-  sendInfo(200);
+  // fill the rest later). A screen the map does not cover builds nothing
+  // (not built, no error). The map stays installed when a build fails.
+  Built built;
+  built.rain = rainMapReady(*S);
+  built.radar = radarMapReady(*S);
+  sendInfo(200, &built);
 }
 
 void rainMapWebGet() {

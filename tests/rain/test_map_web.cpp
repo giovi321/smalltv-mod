@@ -18,6 +18,7 @@
 #include "RainMap.h"
 #include "RainMapWeb.h"
 #include "RainPng.h"
+#include "alloc_fail.h"
 
 // The shims' globals (tests/rain/shim), as test_frameset.cpp has them.
 uint32_t g_fakeMillis = 1000;
@@ -156,6 +157,41 @@ int main() {
   CHECK(has("\"radarInside\":true"), "it covers the plane radar");
   CHECK(installedId() == 21 && !LittleFS.exists(rainMapStagingPath()), "the map is in place, the staging file gone");
   CHECK(LittleFS.exists(rainMapPath()) && LittleFS.exists(radarMapPath()), "both layers drawn right after the install");
+  CHECK(has("\"rainBuilt\":true") && has("\"radarBuilt\":true") && !has("Error\""), "the reply says both were drawn");
+
+  // A layer that cannot be drawn: the map is installed (200) and kept, and
+  // the reply says which layer failed and why, rather than a plain success.
+  const size_t layerBytes = (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT;
+  const auto noHeap = island(31);
+  g_allocFailSize = layerBytes;   // no heap for either layer
+  post(&noHeap);
+  g_allocFailSize = 0;
+  CHECK(g_code == 200 && installedId() == 31, "no heap for the layers: the map is still installed");
+  CHECK(has("\"rainBuilt\":false") && has("\"radarBuilt\":false"), "no heap: the reply says neither was drawn");
+  CHECK(has("\"rainError\":\"Not enough memory to draw the map\"") &&
+        has("\"radarError\":\"Not enough memory to draw the map\""), "no heap: and why");
+  CHECK(!LittleFS.exists(rainMapPath()) && !LittleFS.exists(radarMapPath()), "no heap: no layers");
+
+  // Out of room for the plane radar's layer only.
+  const auto noRoom = island(32);
+  g_fs.shortAfter = 10;
+  g_fs.shortName = "radarmap.bin";
+  post(&noRoom);
+  g_fs.shortAfter = -1;
+  CHECK(g_code == 200 && installedId() == 32 && has("\"rainBuilt\":true") && !has("rainError"),
+        "no room for the radar layer: the rain layer is drawn");
+  CHECK(has("\"radarBuilt\":false") && has("\"radarError\":\"Not enough storage to draw the map\""),
+        "no room for the radar layer: said so");
+
+  // A screen the map does not cover is not an error: nothing to draw.
+  s.radar.rangeKm = 400;
+  const auto wide = island(33);
+  post(&wide);
+  CHECK(g_code == 200 && has("\"rainBuilt\":true") && has("\"radarBuilt\":false") && !has("Error\""),
+        "a radar outside the map: not drawn, and no error");
+  s.radar.rangeKm = 25;
+  post(&good);
+  CHECK(g_code == 200 && installedId() == 21 && has("\"radarBuilt\":true"), "back to the first map");
 
   // Too large: refused while it streams in; the old map stays.
   auto huge = island(22);

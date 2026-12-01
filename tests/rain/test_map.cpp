@@ -4,12 +4,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <vector>
 #include "LittleFS.h"
 #include "ESP8266HTTPClient.h"
 #include "Settings.h"
 #include "RainMap.h"
 #include "RainPng.h"
+#include "alloc_fail.h"
 
 using namespace smalltv;
 
@@ -303,6 +305,7 @@ static void testBuildBackoff(Settings& s) {
   CHECK(rainMapInstall() == nullptr, "installed for the backoff");
   g_fs.capacity = g_fs.used() + 1000;   // the 14.4 KB layer cannot be written
   CHECK(!rainMapReady(s) && !LittleFS.exists(rainMapPath()), "a build with no room fails and leaves nothing");
+  CHECK(rainMapBuildError() && strstr(rainMapBuildError(), "storage"), "no room: said so");
   g_fs.capacity = 0;
   CHECK(!rainMapReady(s) && !LittleFS.exists(rainMapPath()), "not tried again right away");
   g_fakeMillis += RAIN_MAP_RETRY_MS / 2;
@@ -320,6 +323,171 @@ static void testBuildBackoff(Settings& s) {
   s.rain.rangeKm = 50;
   rainMapRemove();
 }
+
+// The build's heap: the points take 4 bytes each (int16_t in 1/16 pixel,
+// not two floats), and a block it cannot have fails the build, says why,
+// and leaves no layer.
+static void testBuildHeap(Settings& s) {
+  // An island with 1000 points: a block of 4000 bytes, not 8000.
+  Ring isl = square(RAIN_PACK_LAND, HLAT, HLON, 0.15);
+  for (int i = 0; i < 996; i++) isl.pts.push_back({HLAT + 0.15 - 0.3 * (i + 1) / 997.0, HLON - 0.15});
+  const auto file = pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {isl});
+  stage(file);
+  CHECK(rainMapInstall() == nullptr, "1000-point island installed");
+  std::vector<size_t> sizes;
+  g_allocLog = &sizes;
+  CHECK(rainMapReady(s) && rainMapBuildError() == nullptr, "built, no error");
+  g_allocLog = nullptr;
+  bool four = false, eight = false;
+  for (size_t n : sizes) { four |= n == 4000; eight |= n == 8000; }
+  CHECK(four && !eight, "the points block is 4 bytes a point");
+  const auto raster = readFile(rainMapPath());
+  RainProj p;
+  rainProjInit(p, s);
+  float hx, hy;
+  rainProject(p, (float)HLAT, (float)HLON, hx, hy);
+  CHECK(raster.size() > 0 && cls(raster, (int)hx, (int)hy) == RMAP_LAND, "the island is land");
+
+  // No heap for the points: no layer, and the reason.
+  rainMapRemove();
+  stage(file);
+  CHECK(rainMapInstall() == nullptr, "installed again");
+  g_allocFailSize = 4000;
+  CHECK(!rainMapReady(s) && !LittleFS.exists(rainMapPath()), "no heap for the points: no layer");
+  const char* why = rainMapBuildError();
+  CHECK(why && strstr(why, "memory"), "no heap for the points: said so");
+  g_allocFailSize = 0;
+  g_fakeMillis += RAIN_MAP_RETRY_MS + 1;
+  CHECK(rainMapReady(s) && rainMapBuildError() == nullptr, "built on the retry; the error is gone");
+
+  // No heap for the map file itself.
+  rainMapRemove();
+  stage(file);
+  CHECK(rainMapInstall() == nullptr, "installed a third time");
+  g_allocFailSize = file.size();
+  CHECK(!rainMapReady(s), "no heap for the map file: no layer");
+  why = rainMapBuildError();
+  CHECK(why && strstr(why, "read the map"), "no heap for the map file: said so");
+  g_allocFailSize = 0;
+  rainMapRemove();
+  CHECK(rainMapBuildError() == nullptr, "removing the map clears the error");
+}
+
+// Points far past the screen (past the 2048 pixels an int16_t holds in
+// 1/16 pixel): a 1 km plane radar under a land triangle whose corners are
+// ~3700 pixels above and below it. Its long edge crosses the screen through
+// the centre, two pixels down for one right; the land is left of it. (Those
+// corners clamped to what an int16_t holds would bend that edge.)
+static void testFarPoints(Settings& s0) {
+  Settings s = s0;
+  s.radar.useDevice = true;
+  s.radar.rangeKm = 1;
+  s.radar.showMap = true;
+  const double k = 1.0 / cos(HLAT * M_PI / 180.0);   // the same pixels per degree east as north
+  stage(pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {
+      {RAIN_PACK_LAND, {{HLAT + 0.3, HLON - 0.15 * k}, {HLAT - 0.3, HLON + 0.15 * k}, {HLAT - 0.3, HLON - 0.15 * k}}}}));
+  CHECK(rainMapInstall() == nullptr, "far triangle installed");
+  RadarProj p;
+  radarProjInit(p, s);
+  float fx, fy;
+  radarProject(p, (float)(HLAT + 0.3), (float)(HLON - 0.15 * k), fx, fy);
+  CHECK(fy < -2100, "its corners are past what an int16_t holds");
+  CHECK(radarMapReady(s), "far triangle drawn");
+  const auto raster = readFile(radarMapPath());
+  CHECK(raster.size() > (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT, "far triangle: raster on file");
+  if (raster.size() <= (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT) { rainMapRemove(); return; }
+  int wrong = 0, coast = 0;
+  for (int y = 0; y < TFT_HEIGHT; y++)
+    for (int x = 0; x < TFT_WIDTH; x++) {
+      const int c = cls(raster, x, y);
+      const int d = (y - TFT_HEIGHT / 2) - 2 * (x - TFT_WIDTH / 2);   // > 0: left of the edge
+      if (c == RMAP_COAST) { coast += abs(d) <= 3; continue; }
+      if (d > 3 && c != RMAP_LAND) wrong++;
+      if (d < -3 && c != RMAP_SEA) wrong++;
+    }
+  CHECK(wrong == 0, "land left of the edge, sea right of it");
+  CHECK(coast >= TFT_HEIGHT - 2, "the coast is drawn along the edge");
+  rainMapRemove();
+}
+
+#ifdef RAIN_MAP_FILL_ONLY
+// Near-flat edges (built with RAIN_MAP_FILL_ONLY: no coast over the fill).
+// Bands of land across a 25 km plane radar and the 50 km rain radar, their
+// top and bottom edges rising 0.05 to 1.5 pixels over 360: from the 1/16
+// pixel the points are held in, such an edge would cross a row tens of
+// pixels away from where it does. Every pixel of both layers must be what
+// the crossings of the exact positions give: a crossing at x starts or ends
+// the land at pixel ceil(x).
+static void testNearFlat(Settings& s0) {
+  Settings s = s0;
+  s.radar.useDevice = true;
+  s.radar.rangeKm = 25;
+  s.radar.showMap = true;
+  s.rain.rangeKm = 50;
+  RadarProj p;
+  radarProjInit(p, s);
+  RainProj q;
+  rainProjInit(q, s);
+  const double la0 = HLAT - 1.5, lo0 = HLON - 2;
+  std::mt19937 g(5);
+  std::uniform_int_distribution<int> rise(1, 30), lift(-4500, 4000);
+  std::vector<Ring> rings;
+  for (int i = 0; i < 12; i++) {
+    const double top = HLAT + lift(g) * 1e-4, bot = top - 0.0003 - rise(g) * 1e-4;
+    const double l = HLON - 0.55 - rise(g) * 1e-4, r = HLON + 0.55 + rise(g) * 1e-4;
+    rings.push_back({RAIN_PACK_LAND, {{bot, l}, {bot - rise(g) * 1e-4, r}, {top + rise(g) * 1e-4, r}, {top, l}}});
+  }
+  const auto b = pack(la0, lo0, HLAT + 1.5, HLON + 2, rings);
+  stage(b);
+  CHECK(rainMapInstall() == nullptr, "near-flat bands installed");
+  CHECK(radarMapReady(s), "near-flat bands drawn on the plane radar");
+  CHECK(rainMapReady(s), "near-flat bands drawn on the rain radar");
+  for (int layer = 0; layer < 2; layer++) {
+    const bool rain = layer == 1;
+    const auto raster = readFile(rain ? rainMapPath() : radarMapPath());
+    CHECK(raster.size() > (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT, "near-flat bands: raster on file");
+    if (raster.size() <= (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT) continue;
+
+    // The points as RainMap.cpp reads them from the file, projected exactly.
+    std::vector<std::pair<float, float>> xy;
+    for (auto& rg : rings)
+      for (auto& pt : rg.pts) {
+        const int32_t dl = (int32_t)(lround(pt.first * 1e4) - lround(la0 * 1e4));
+        const int32_t dn = (int32_t)(lround(pt.second * 1e4) - lround(lo0 * 1e4));
+        const float lat = (lround(la0 * 1e4) + dl) / 10000.0f, lon = (lround(lo0 * 1e4) + dn) / 10000.0f;
+        float x, y;
+        if (rain) rainProject(q, lat, lon, x, y);
+        else radarProject(p, lat, lon, x, y);
+        xy.push_back({x, y});
+      }
+    int wrong = 0, flat = 0;
+    for (int y = 0; y < TFT_HEIGHT; y++) {
+      std::vector<int> flip(TFT_WIDTH + 1, 0);
+      for (size_t r = 0; r < rings.size(); r++)
+        for (int j = 0; j < 4; j++) {
+          const auto& a = xy[4 * r + j];
+          const auto& c = xy[4 * r + (j + 1) % 4];
+          if ((a.second <= y) == (c.second <= y)) continue;
+          const float x = a.first + (y - a.second) * (c.first - a.first) / (c.second - a.second);
+          if (fabsf(c.second - a.second) < 2) flat++;
+          if (x >= TFT_WIDTH) continue;
+          flip[x <= 0 ? 0 : (int)ceilf(x)] ^= 1;
+        }
+      bool inside = false;
+      for (int x = 0; x < TFT_WIDTH; x++) {
+        inside ^= flip[x];
+        if (cls(raster, x, y) != (inside ? RMAP_LAND : RMAP_SEA)) wrong++;
+      }
+    }
+    CHECK(flat >= 12, rain ? "near-flat bands, rain radar: near-flat edges cross rows"
+                           : "near-flat bands, plane radar: near-flat edges cross rows");
+    CHECK(wrong == 0, rain ? "near-flat bands, rain radar: the land is where the exact edges put it"
+                           : "near-flat bands, plane radar: the land is where the exact edges put it");
+    if (wrong) printf("  %s: %d pixels differ\n", rain ? "rain" : "plane", wrong);
+  }
+  rainMapRemove();
+}
+#endif
 
 // Installing over a map: a bad file, or a failed rename, keeps the old one.
 static void testReplace(Settings& s) {
@@ -364,12 +532,19 @@ int main() {
   s.rain.useDevice = true;
   s.rain.rangeKm = 50;
   s.rain.showMap = true;
+#ifdef RAIN_MAP_FILL_ONLY
+  testNearFlat(s);
+  printf("%d checks, %d failed (fill only)\n", g_checks, g_fail);
+  return g_fail ? 1 : 0;
+#endif
   testCheck();
   testInstallAndRaster(s);
   testRadar(s);
   testArchipelago(s);
   testManyLakes(s);
   testBuildBackoff(s);
+  testBuildHeap(s);
+  testFarPoints(s);
   testReplace(s);
   testFactoryReset(s);
   printf("%d checks, %d failed\n", g_checks, g_fail);
