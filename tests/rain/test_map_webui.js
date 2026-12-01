@@ -125,4 +125,26 @@ if(process.env.RAIN_MAP_DATA){
  console.log(`real map: ${d.np} points, ${d.nr} rings, ${pk.buf.byteLength} B, tolerance ${pk.tol}`);
  if(process.env.RAIN_MAP_OUT)fs.writeFileSync(process.env.RAIN_MAP_OUT,Buffer.from(pk.buf));
 }
+// The map's controls show only where the board has the map; elsewhere the
+// checkboxes would do nothing (an ESP8266, a build without rain).
+{
+ const els={};['rainMapStatus','rainMapRow','rainShowMapRow','radarShowMapRow'].forEach(id=>els[id]={style:{display:'none'},textContent:''});
+ ctx.$=id=>els[id];
+ ctx.rmShow({supported:false});
+ for(const id of ['rainMapRow','rainShowMapRow','radarShowMapRow'])assert.equal(els[id].style.display,'none',id+' hidden without the map');
+ ctx.rmShow({supported:true,present:false});
+ for(const id of ['rainMapRow','rainShowMapRow','radarShowMapRow'])assert.equal(els[id].style.display,'',id+' shown with the map');
+ assert.match(els.rainMapStatus.textContent,/No map/);
+ ctx.rmShow(null);
+ assert.equal(els.radarShowMapRow.style.display,'none','no answer: hidden');
+ for(const id of ['rainShowMapRow','radarShowMapRow'])assert.ok(html.includes('id="'+id+'" style="display:none"'),id+' starts hidden');
+}
+
+// The Natural Earth downloads carry no Referer (the device's address).
+{
+ const block=between('// rainmap begin','// rainmap end');
+ const calls=block.match(/fetch\([^;]*/g)||[];
+ assert.ok(calls.length>=1,'the downloads');
+ for(const c of calls)assert.ok(c.includes("referrerPolicy:'no-referrer'"),'no Referer: '+c.slice(0,60));
+}
 console.log('rain map page tests passed');

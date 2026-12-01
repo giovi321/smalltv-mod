@@ -1,9 +1,10 @@
-// RainMapPack.h - the map file the web page uploads for the rain radar.
+// RainMapPack.h - the map file the web page uploads for the radars.
 //
-// Pure logic: no Arduino headers, so the native tests can run it. The page
-// (webui.html, rainMapBuild) downloads Natural Earth land, lakes and land
-// borders in the browser, clips them to a box around the radar's home, and
-// uploads this file; RainMap.cpp rasterizes it under the radar frames.
+// Pure logic: no Arduino headers, so the native tests and the fuzzer
+// (tests/fuzz/fuzz_map.cpp) can run it. The page (webui.html, rmBuild)
+// downloads Natural Earth land, lakes and land borders in the browser, clips
+// them to a box around the radars' locations, and uploads this file;
+// RainMap.cpp draws it under the rain and the plane radar.
 //
 // Layout, little-endian:
 //   0   "RMP2"

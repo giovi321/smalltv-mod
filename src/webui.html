@@ -367,7 +367,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <div class="chk" style="margin-top:12px"><input id="showLabels" type="checkbox"><label>Callsign &amp; altitude labels</label></div>
    <div class="chk"><input id="showVectors" type="checkbox"><label>Speed / heading vectors</label></div>
    <div class="chk"><input id="showRimDots" type="checkbox"><label>Off-screen traffic dots on the rim</label></div>
-   <div class="chk"><input id="radarShowMap" type="checkbox"><label>Map under the radar: land, sea, coast and borders (download it in the Rain tab; ESP32 boards)</label></div>
+   <div class="chk" id="radarShowMapRow" style="display:none"><input id="radarShowMap" type="checkbox"><label>Map under the radar: land, sea, coast and borders (download it in the Rain tab)</label></div>
   </div>
   <div class="card"><h2>Airports</h2>
    <table id="apTable"></table>
@@ -402,7 +402,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <label>Text &amp; city size</label>
    <select id="rainUiScale"><option value="0">Small</option><option value="1">Medium</option><option value="2">Large</option></select>
    <div class="chk" style="margin-top:12px"><input id="rainShowCities" type="checkbox"><label>Nearby cities as reference markers (France &amp; Europe)</label></div>
-   <div class="chk"><input id="rainShowMap" type="checkbox"><label>Map under the radar: land, sea, coast and borders</label></div>
+   <div class="chk" id="rainShowMapRow" style="display:none"><input id="rainShowMap" type="checkbox"><label>Map under the radar: land, sea, coast and borders</label></div>
    <div id="rainMapRow" style="display:none">
     <div class="row"><button class="btn sec" id="rainMapBtn" onclick="rmBuild()">Download map for the radar location</button><button class="btn sec" onclick="rmDelete()">Remove map</button></div>
     <small class="hint" id="rainMapStatus"></small>
@@ -682,7 +682,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('rainUnitsMi',rn.unitsMi?'true':'false');
  sv('rainPollSec',rn.pollSec||900);
  sv('rainAnimSec',rn.animSec||8);
- sc('rainShowCities',rn.showCities!==false); sc('rainShowMap',rn.showMap!==false); rmInfo();
+ sc('rainShowCities',rn.showCities!==false); sc('rainShowMap',rn.showMap!==false); rmInfo();   // shows the map controls (both tabs) where the board has the map
  sv('rainUiScale',rn.uiScale!=null?rn.uiScale:1);
  sv('rainWind',rn.wind||0);
  sv('rainWindUnit',rn.windUnit||0);
@@ -748,7 +748,8 @@ function radarSrcChanged(){if(!$('radarSource'))return;var v=$('radarSource').va
 // The browser builds the map: Natural Earth land, lakes and land borders
 // (public domain), clipped to a box around the radar's home, simplified, and
 // packed in the RMP2 layout of src/features/rain/RainMapPack.h. The location
-// only goes to the device; GitHub only sees the three file requests.
+// only goes to the device; GitHub only sees the three file requests, sent
+// without a Referer, so not even the device's address goes with them.
 var RM_NE='https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/';
 var RM_FILES=[['ne_10m_land',0],['ne_10m_lakes',1],['ne_10m_admin_0_boundary_lines_land',2]];
 var RM_HALF_KM=175, RM_TOL=0.001, RM_MAXPTS=8000, RM_MAXRINGS=1500;
@@ -840,10 +841,13 @@ function rmPack(layers,b,id,tol){
   first+=r.pts.length});
  return {buf:buf,points:np,rings:rings.length,tol:tol};
 }
+// The map's controls show only on a board that has the map (an ESP32 build
+// with rain): elsewhere the checkboxes would do nothing.
 function rmShow(d){
  var st=$('rainMapStatus');if(!st)return;
- if(!d||d.supported===false){$('rainMapRow').style.display='none';st.textContent='The map needs an ESP32 board.';return}
- $('rainMapRow').style.display='';
+ var on=!!(d&&d.supported);
+ ['rainMapRow','rainShowMapRow','radarShowMapRow'].forEach(function(id){var e=$(id);if(e)e.style.display=on?'':'none'});
+ if(!on)return;
  if(!d.present){st.textContent='No map on the device yet.';return}
  st.textContent='Map on the device: '+d.points+' points, '+(d.bytes/1024).toFixed(1)+' KB, '
   +d.box[0].toFixed(2)+','+d.box[1].toFixed(2)+' to '+d.box[2].toFixed(2)+','+d.box[3].toFixed(2)
@@ -861,7 +865,7 @@ function rmBuild(){
   b=rmBoxBoth(lat,lon,plat,plon,rd.rangeKm);
   return RM_FILES.reduce(function(p,f,i){return p.then(function(){
    st.textContent='Downloading map data '+(i+1)+' of 3 from Natural Earth…';
-   return fetch(RM_NE+f[0]+'.geojson').then(function(r){if(!r.ok)throw new Error('Map download failed ('+r.status+')');return r.json()})
+   return fetch(RM_NE+f[0]+'.geojson',{referrerPolicy:'no-referrer'}).then(function(r){if(!r.ok)throw new Error('Map download failed ('+r.status+')');return r.json()})
     .then(function(g){st.textContent='Cutting out the area…';layers=layers.concat(rmLayer(g,f[1],b))})})},Promise.resolve());
  }).then(function(){
   var pk=null;for(var t=0,tol=RM_TOL;t<6&&!pk;t++,tol*=2)pk=rmPack(layers,b,id,tol);

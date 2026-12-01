@@ -234,6 +234,95 @@ static void testRadar(Settings& s) {
   CHECK(!LittleFS.exists(radarMapPath()) && !radarMapReady(s), "removing the map removes the radar raster");
 }
 
+// A row across a long archipelago: many crossings left and right of the
+// screen. Only the on-screen ones are kept; the ones left of it set the
+// parity the row starts with. (Kept in a fixed array of 128 over the whole
+// box, the land and sea of this row would come out swapped.)
+static void testArchipelago(Settings& s) {
+  std::vector<Ring> rings = {square(RAIN_PACK_LAND, HLAT, HLON, 0.15)};
+  for (int i = 0; i < 80; i++) {
+    rings.push_back(square(RAIN_PACK_LAND, HLAT, HLON - 0.85 - 0.0135 * i, 0.004));   // west, off screen
+    rings.push_back(square(RAIN_PACK_LAND, HLAT, HLON + 0.85 + 0.0135 * i, 0.004));   // east, off screen
+  }
+  stage(pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, rings));
+  CHECK(rainMapInstall() == nullptr, "archipelago installed");
+  CHECK(rainMapReady(s), "archipelago drawn");
+  const auto raster = readFile(rainMapPath());
+  if (raster.size() <= (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT) return;
+  RainProj p;
+  rainProjInit(p, s);
+  float x, y, wx, ex;
+  rainProject(p, (float)HLAT, (float)HLON, x, y);
+  rainProject(p, (float)HLAT, (float)(HLON - 0.4), wx, y);
+  rainProject(p, (float)HLAT, (float)(HLON + 0.4), ex, y);
+  const int row = (int)lroundf(y);
+  CHECK(cls(raster, (int)lroundf(x), row) == RMAP_LAND, "home stays land across the archipelago");
+  CHECK(cls(raster, (int)lroundf(wx), row) == RMAP_SEA && cls(raster, (int)lroundf(ex), row) == RMAP_SEA,
+        "the sea either side stays sea");
+  CHECK(cls(raster, 0, row) == RMAP_SEA && cls(raster, TFT_WIDTH - 1, row) == RMAP_SEA, "the screen edges are sea");
+  rainMapRemove();
+}
+
+// A failed build (here: no room for the layer) is not retried on every
+// frame: only after RAIN_MAP_RETRY_MS, or at once for a new key.
+static void testBuildBackoff(Settings& s) {
+  stage(pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {square(RAIN_PACK_LAND, HLAT, HLON, 0.15)}));
+  CHECK(rainMapInstall() == nullptr, "installed for the backoff");
+  g_fs.capacity = g_fs.used() + 1000;   // the 14.4 KB layer cannot be written
+  CHECK(!rainMapReady(s) && !LittleFS.exists(rainMapPath()), "a build with no room fails and leaves nothing");
+  g_fs.capacity = 0;
+  CHECK(!rainMapReady(s) && !LittleFS.exists(rainMapPath()), "not tried again right away");
+  g_fakeMillis += RAIN_MAP_RETRY_MS / 2;
+  CHECK(!rainMapReady(s), "nor halfway through the wait");
+  g_fakeMillis += RAIN_MAP_RETRY_MS / 2 + 1;
+  CHECK(rainMapReady(s), "tried again after the wait");
+
+  LittleFS.remove(rainMapPath());      // its rewrite would free the old layer's room first
+  g_fs.capacity = g_fs.used() + 1000;
+  s.rain.rangeKm = 60;                  // a new key: built (and failing) at once
+  CHECK(!rainMapReady(s), "a new range fails too");
+  g_fs.capacity = 0;
+  s.rain.rangeKm = 70;
+  CHECK(rainMapReady(s), "another key is tried at once");
+  s.rain.rangeKm = 50;
+  rainMapRemove();
+}
+
+// Installing over a map: a bad file, or a failed rename, keeps the old one.
+static void testReplace(Settings& s) {
+  stage(pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {square(RAIN_PACK_LAND, HLAT, HLON, 0.15)}, 11));
+  CHECK(rainMapInstall() == nullptr, "first map");
+  RainPackInfo info;
+  size_t bytes;
+  std::vector<uint8_t> junk(64, 0x33);
+  stage(junk);
+  CHECK(rainMapInstall() != nullptr && rainMapInfo(info, bytes) && info.id == 11, "a bad file keeps the old map");
+  stage(pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {square(RAIN_PACK_LAND, HLAT, HLON, 0.2)}, 12));
+  g_fs.failRenameTo = 1;
+  g_fs.failRenameName = "rainmap.dat";
+  CHECK(rainMapInstall() != nullptr && rainMapInfo(info, bytes) && info.id == 11, "a failed rename keeps the old map");
+  g_fs.failRenameTo = 0;
+  stage(pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {square(RAIN_PACK_LAND, HLAT, HLON, 0.2)}, 13));
+  CHECK(rainMapInstall() == nullptr && rainMapInfo(info, bytes) && info.id == 13 &&
+        !LittleFS.exists(rainMapStagingPath()), "a good file replaces it");
+  (void)s;
+  rainMapRemove();
+}
+
+// A factory reset removes the map and both layers: the map's box would give
+// away the old location.
+static void testFactoryReset(const Settings& s0) {
+  Settings s = s0;
+  s.radar.useDevice = true;
+  s.radar.rangeKm = 15;
+  stage(pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {square(RAIN_PACK_LAND, HLAT, HLON, 0.3)}));
+  CHECK(rainMapInstall() == nullptr && rainMapReady(s) && radarMapReady(s), "map and both layers");
+  stage(std::vector<uint8_t>(10, 1));   // an upload left half way
+  factoryReset(s);
+  CHECK(!LittleFS.exists(rainMapPackPath()) && !LittleFS.exists(rainMapPath()) &&
+        !LittleFS.exists(radarMapPath()) && !LittleFS.exists(rainMapStagingPath()), "factory reset removes the map");
+}
+
 int main() {
   Settings s;
   s.setDefaults();
@@ -245,6 +334,10 @@ int main() {
   testCheck();
   testInstallAndRaster(s);
   testRadar(s);
+  testArchipelago(s);
+  testBuildBackoff(s);
+  testReplace(s);
+  testFactoryReset(s);
   printf("%d checks, %d failed\n", g_checks, g_fail);
   return g_fail ? 1 : 0;
 }

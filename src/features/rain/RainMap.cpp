@@ -3,6 +3,7 @@
 #include <math.h>
 #include "config.h"
 #if !defined(WITH_RAIN) || WITH_RAIN   // compiled out with -D WITH_RAIN=0
+#include "RainClient.h"
 
 using smalltv::RainPackInfo;
 
@@ -10,16 +11,11 @@ uint8_t cropFor(float lat, uint16_t rangeKm);   // RainClient.cpp
 
 static const int W = TFT_WIDTH, H = TFT_HEIGHT;
 static const int ROW_BYTES = TFT_WIDTH / 4;              // 2 bits per pixel
-// Not under /rain: that folder is pruned to the frame set.
-static const char kMapPath[]  = "/rainmap.bin";          // raster layer
-static const char kPackPath[] = "/rainmap.dat";          // the uploaded map file
-static const char kTmpPath[]  = "/rainmap.tmp";          // an upload in progress
-static const char kRadarPath[] = "/radarmap.bin";        // raster layer of the plane radar
 
-const char* rainMapPath()        { return kMapPath; }
-const char* rainMapPackPath()    { return kPackPath; }
-const char* rainMapStagingPath() { return kTmpPath; }
-const char* radarMapPath()       { return kRadarPath; }
+const char* rainMapPath()        { return RAIN_MAP_LAYER_PATH; }
+const char* rainMapPackPath()    { return RAIN_MAP_PACK_PATH; }
+const char* rainMapStagingPath() { return RAIN_MAP_STAGE_PATH; }
+const char* radarMapPath()       { return RADAR_MAP_LAYER_PATH; }
 
 static float merc(float latDeg) {
   const float r = latDeg * (float)PI / 180.0f;
@@ -73,7 +69,7 @@ bool radarMapCovers(const Settings& s, const RainPackInfo& info) {
 
 #if RAIN_MAP_SUPPORTED
 
-// Identifies a raster: what the projection depends on, and the map file.
+// Identifies a layer: what its projection depends on, and the map file.
 struct MapKey {
   uint32_t magic;            // which screen: KEY_RAIN or KEY_RADAR
   int32_t  a, b;             // rain: the rounded home (1e-2 deg); radar: home (1e-4 deg)
@@ -83,16 +79,20 @@ struct MapKey {
 };
 static const uint32_t KEY_RAIN  = 0x34504D52;   // "RMP4"
 static const uint32_t KEY_RADAR = 0x35504D52;   // "RMP5"
+static const size_t   LAYER_BYTES = sizeof(MapKey) + (size_t)ROW_BYTES * TFT_HEIGHT;
 
-// One raster on file and what it was built for.
+// One layer on file, what it was built for, and the last failed build.
 struct Layer {
   const char* path;
   MapKey   key;
   bool     ok;               // key checked against the file
   uint32_t buildMs;
+  bool     failed;           // the build for failKey failed at failAt
+  MapKey   failKey;
+  uint32_t failAt;
 };
-static Layer g_rainLayer  = {kMapPath, {}, false, 0};
-static Layer g_radarLayer = {kRadarPath, {}, false, 0};
+static Layer g_rainLayer  = {RAIN_MAP_LAYER_PATH, {}, false, 0, false, {}, 0};
+static Layer g_radarLayer = {RADAR_MAP_LAYER_PATH, {}, false, 0, false, {}, 0};
 uint32_t rainMapBuildMs()  { return g_rainLayer.buildMs; }
 uint32_t radarMapBuildMs() { return g_radarLayer.buildMs; }
 
@@ -100,10 +100,33 @@ typedef void (*ProjFn)(const void* ctx, float lat, float lon, float& x, float& y
 static void rainProjFn(const void* c, float lat, float lon, float& x, float& y) { rainProject(*(const RainProj*)c, lat, lon, x, y); }
 static void radarProjFn(const void* c, float lat, float lon, float& x, float& y) { radarProject(*(const RadarProj*)c, lat, lon, x, y); }
 
-static void dropRasters() {
-  LittleFS.remove(kMapPath);
-  LittleFS.remove(kRadarPath);
-  g_rainLayer.ok = g_radarLayer.ok = false;
+static void forget(Layer& L) { L.ok = false; L.failed = false; }
+
+static void dropLayers() {
+  LittleFS.remove(RAIN_MAP_LAYER_PATH);
+  LittleFS.remove(RADAR_MAP_LAYER_PATH);
+  forget(g_rainLayer);
+  forget(g_radarLayer);
+}
+
+// Free bytes on LittleFS (as RainClient's fsFreeBytes).
+static size_t fsFree() {
+#if defined(SMALLTV_ESP8266)
+  FSInfo info;
+  if (!LittleFS.info(info)) return 0;
+  return info.totalBytes > info.usedBytes ? info.totalBytes - info.usedBytes : 0;
+#else
+  size_t t = LittleFS.totalBytes(), u = LittleFS.usedBytes();
+  return t > u ? t - u : 0;
+#endif
+}
+
+static size_t fileSize(const char* path) {
+  File f = LittleFS.open(path, "r");
+  if (!f) return 0;
+  const size_t n = f.size();
+  f.close();
+  return n;
 }
 
 static bool readHead(File& f, RainPackInfo& o) {
@@ -113,7 +136,7 @@ static bool readHead(File& f, RainPackInfo& o) {
 }
 
 bool rainMapInfo(RainPackInfo& info, size_t& bytes) {
-  File f = LittleFS.open(kPackPath, "r");
+  File f = LittleFS.open(RAIN_MAP_PACK_PATH, "r");
   if (!f) return false;
   bytes = f.size();
   const bool ok = readHead(f, info);
@@ -121,28 +144,49 @@ bool rainMapInfo(RainPackInfo& info, size_t& bytes) {
   return ok;
 }
 
+// Room for a map of `bytes`: the file, both layers and RAIN_FS_KEEP_FREE
+// for the rest of the firmware, counting what the old map and layers free.
+// The rain frames are a cache: when they hold the room, they go (the next
+// refresh fetches them again, as after a theme install).
+static bool makeRoom(size_t bytes, size_t freed) {
+  const size_t need = bytes + 2 * LAYER_BYTES + RAIN_FS_KEEP_FREE;
+  if (fsFree() + freed >= need) return true;
+  rainRemoveAll();
+  return fsFree() + freed >= need;
+}
+
+bool rainMapUploadRoom() {
+  return makeRoom(smalltv::RAIN_PACK_MAX_BYTES, fileSize(RAIN_MAP_PACK_PATH) +
+                  fileSize(RAIN_MAP_LAYER_PATH) + fileSize(RADAR_MAP_LAYER_PATH));
+}
+
 const char* rainMapInstall() {
-  File f = LittleFS.open(kTmpPath, "r");
+  File f = LittleFS.open(RAIN_MAP_STAGE_PATH, "r");
   if (!f) return "No map file in the request";
   const size_t n = f.size();
-  if (n > smalltv::RAIN_PACK_MAX_BYTES) { f.close(); LittleFS.remove(kTmpPath); return "Map file too large"; }
+  if (n > smalltv::RAIN_PACK_MAX_BYTES) { f.close(); LittleFS.remove(RAIN_MAP_STAGE_PATH); return "Map file too large"; }
   uint8_t* buf = (uint8_t*)malloc(n ? n : 1);
-  if (!buf) { f.close(); LittleFS.remove(kTmpPath); return "Not enough memory to check the map"; }
+  if (!buf) { f.close(); LittleFS.remove(RAIN_MAP_STAGE_PATH); return "Not enough memory to check the map"; }
   const bool read = f.read(buf, n) == n;
   f.close();
   RainPackInfo info;
   const char* why = read ? smalltv::rainPackCheck(buf, n, info) : "Cannot read the upload";
   free(buf);
-  if (why) { LittleFS.remove(kTmpPath); return why; }
-  LittleFS.remove(kPackPath);
-  if (!LittleFS.rename(kTmpPath, kPackPath)) { LittleFS.remove(kTmpPath); return "Cannot store the map"; }
-  dropRasters();   // rebuilt from the new file
+  // The staged file already holds its own room: the layers and the reserve.
+  if (!why && !makeRoom(0, fileSize(RAIN_MAP_PACK_PATH) + fileSize(RAIN_MAP_LAYER_PATH) + fileSize(RADAR_MAP_LAYER_PATH)))
+    why = "Not enough storage for the map";
+  if (why) { LittleFS.remove(RAIN_MAP_STAGE_PATH); return why; }
+  // Renamed over the old map (lfs_rename replaces its target), so a power
+  // cut leaves one map or the other, never none.
+  if (!LittleFS.rename(RAIN_MAP_STAGE_PATH, RAIN_MAP_PACK_PATH)) { LittleFS.remove(RAIN_MAP_STAGE_PATH); return "Cannot store the map"; }
+  dropLayers();   // rebuilt from the new file
   return nullptr;
 }
 
 void rainMapRemove() {
-  LittleFS.remove(kPackPath);
-  dropRasters();
+  LittleFS.remove(RAIN_MAP_PACK_PATH);
+  LittleFS.remove(RAIN_MAP_STAGE_PATH);
+  dropLayers();
 }
 
 static inline void plot(uint8_t* buf, int x, int y, uint8_t cls) {
@@ -169,7 +213,7 @@ static void line(uint8_t* buf, float fx0, float fy0, float fx1, float fy1, uint8
   }
 }
 
-// The file in memory (checked when it was installed; the header again here).
+// The file in memory (checked when it was installed; the whole of it again here).
 struct Pack {
   RainPackInfo info;
   uint8_t* buf = nullptr;
@@ -180,10 +224,10 @@ struct Pack {
 };
 
 static bool loadPack(Pack& p) {
-  File f = LittleFS.open(kPackPath, "r");
+  File f = LittleFS.open(RAIN_MAP_PACK_PATH, "r");
   if (!f) return false;
   const size_t n = f.size();
-  p.buf = n <= smalltv::RAIN_PACK_MAX_BYTES ? (uint8_t*)malloc(n) : nullptr;
+  p.buf = n <= smalltv::RAIN_PACK_MAX_BYTES ? (uint8_t*)malloc(n ? n : 1) : nullptr;
   const bool ok = p.buf && f.read(p.buf, n) == n && smalltv::rainPackCheck(p.buf, n, p.info) == nullptr;
   f.close();
   if (!ok) { free(p.buf); p.buf = nullptr; }
@@ -202,23 +246,31 @@ static bool boxEdge(const Pack& p, uint16_t a, uint16_t b) {
   return false;
 }
 
+// The crossings a row keeps: only those on the screen. One left of it only
+// flips the parity the row starts with; one right of it changes nothing
+// that is drawn. So a row across a long archipelago, with many crossings
+// over the whole box, still fills right.
+static const int MAX_XS = W;
+
 static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const MapKey& key) {
   const uint32_t t0 = millis();
   const uint16_t np = pk.info.points, nr = pk.info.rings;
   uint8_t* buf = (uint8_t*)calloc(ROW_BYTES * H, 1);   // all sea
   float* xy = (float*)malloc(sizeof(float) * 2 * (np ? np : 1));
-  if (!buf || !xy) { free(buf); free(xy); return false; }
+  float* xs = (float*)malloc(sizeof(float) * MAX_XS);
+  if (!buf || !xy || !xs) { free(buf); free(xy); free(xs); return false; }
   for (uint16_t i = 0; i < np; i++) {
     const uint8_t* q = pk.point(i);
     proj(ctx, (pk.info.lat0 + smalltv::rainPackU16(q)) / 10000.0f,
-                (pk.info.lon0 + smalltv::rainPackU16(q + 2)) / 10000.0f, xy[2 * i], xy[2 * i + 1]);
+         (pk.info.lon0 + smalltv::rainPackU16(q + 2)) / 10000.0f, xy[2 * i], xy[2 * i + 1]);
   }
 
   // Land: even-odd scanline fill over the land and lake rings together, so a
-  // lake (a ring inside the land) comes out as water.
-  float xs[128];
+  // lake (a ring inside the land) comes out as water. A pixel x is inside
+  // when an odd number of crossings lie at or left of it.
   for (int y = 0; y < H; y++) {
     int n = 0;
+    bool insideAt0 = false;   // parity of the crossings left of the screen
     for (uint16_t r = 0; r < nr; r++) {
       const uint8_t* rg = pk.ring(r);
       if (rg[4] == smalltv::RAIN_PACK_BORDER) continue;
@@ -228,7 +280,9 @@ static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const 
         const float y1 = xy[2 * a + 1], y2 = xy[2 * b + 1];
         if ((y1 <= y) == (y2 <= y)) continue;
         const float x1 = xy[2 * a], x2 = xy[2 * b];
-        if (n < (int)(sizeof xs / sizeof xs[0])) xs[n++] = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
+        const float x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
+        if (x <= 0) insideAt0 = !insideAt0;          // fills from pixel 0 on
+        else if (x < W && n < MAX_XS) xs[n++] = x;    // at most one per pixel column matters
       }
     }
     for (int i = 1; i < n; i++) {   // insertion sort: a few crossings per row
@@ -237,14 +291,17 @@ static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const 
       while (j >= 0 && xs[j] > v) { xs[j + 1] = xs[j]; j--; }
       xs[j + 1] = v;
     }
-    for (int i = 0; i + 1 < n; i += 2) {
-      int a = (int)ceilf(xs[i]), b = (int)ceilf(xs[i + 1]) - 1;
-      if (a < 0) a = 0;
-      if (b >= W) b = W - 1;
-      for (int x = a; x <= b; x++) plot(buf, x, y, RMAP_LAND);
+    bool inside = insideAt0;
+    int from = 0;
+    for (int i = 0; i <= n; i++) {
+      const int to = i < n ? (int)ceilf(xs[i]) : W;   // pixels from..to-1 share one parity
+      if (inside) for (int x = from; x < to && x < W; x++) plot(buf, x, y, RMAP_LAND);
+      from = to;
+      inside = !inside;
     }
     if ((y & 15) == 15) yield();
   }
+  free(xs);
 
   // Coast and lake shores, then the borders over them.
   for (int pass = 0; pass < 2; pass++) {
@@ -276,26 +333,35 @@ static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const 
   return ok;
 }
 
-// The layer's raster for `want`: the one on file when its key matches, else built.
+// The layer for `want`: the one on file when its key matches, else built.
+// A build that failed (no heap, no room on LittleFS) is not tried again for
+// the same key until RAIN_MAP_RETRY_MS has passed: the screens are redrawn
+// often, and each try reads the map and writes flash.
 static bool layerReady(Layer& L, const MapKey& want, ProjFn proj, const void* ctx) {
   if (L.ok && memcmp(&L.key, &want, sizeof want) == 0) return true;
   L.ok = false;
+  if (L.failed && memcmp(&L.failKey, &want, sizeof want) == 0 && millis() - L.failAt < RAIN_MAP_RETRY_MS) return false;
   File f = LittleFS.open(L.path, "r");
   if (f) {
     MapKey have;
     const bool same = f.read((uint8_t*)&have, sizeof have) == sizeof have &&
                       memcmp(&have, &want, sizeof want) == 0 &&
-                      f.size() == sizeof have + (size_t)(ROW_BYTES * H);
+                      f.size() == LAYER_BYTES;
     f.close();
-    if (same) { L.key = want; L.ok = true; return true; }
+    if (same) { L.key = want; L.ok = true; L.failed = false; return true; }
   }
   Pack pk;
-  if (!loadPack(pk)) return false;
-  const bool built = build(pk, proj, ctx, L, want);
+  const bool built = loadPack(pk) && build(pk, proj, ctx, L, want);
   free(pk.buf);
-  if (!built) return false;
+  if (!built) {
+    L.failed = true;
+    L.failKey = want;
+    L.failAt = millis();
+    return false;
+  }
   L.key = want;
   L.ok = true;
+  L.failed = false;
   return true;
 }
 
@@ -355,11 +421,17 @@ bool rainMapRows(const char* path, int y0, int rows, uint8_t* out) {
 bool rainMapReady(const Settings&) { return false; }
 bool radarMapReady(const Settings&) { return false; }
 bool rainMapRows(const char*, int, int, uint8_t*) { return false; }
-uint32_t radarMapBuildMs() { return 0; }
-const char* rainMapInstall() { LittleFS.remove(kTmpPath); return "The map needs an ESP32 board"; }
-void rainMapRemove() { LittleFS.remove(kPackPath); LittleFS.remove(kMapPath); LittleFS.remove(kRadarPath); }
-bool rainMapInfo(RainPackInfo&, size_t&) { return false; }
+bool rainMapUploadRoom() { return false; }
 uint32_t rainMapBuildMs() { return 0; }
+uint32_t radarMapBuildMs() { return 0; }
+const char* rainMapInstall() { LittleFS.remove(RAIN_MAP_STAGE_PATH); return "The map needs an ESP32 board"; }
+void rainMapRemove() {
+  LittleFS.remove(RAIN_MAP_PACK_PATH);
+  LittleFS.remove(RAIN_MAP_STAGE_PATH);
+  LittleFS.remove(RAIN_MAP_LAYER_PATH);
+  LittleFS.remove(RADAR_MAP_LAYER_PATH);
+}
+bool rainMapInfo(RainPackInfo&, size_t&) { return false; }
 
 #endif  // RAIN_MAP_SUPPORTED
 #endif  // WITH_RAIN

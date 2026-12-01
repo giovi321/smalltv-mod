@@ -1,15 +1,18 @@
-// RainMap.h - a base map under the rain radar (land, sea, coast, borders).
+// RainMap.h - a base map under the rain radar and the plane radar (land,
+// sea, coast, borders).
 //
-// The web page builds a map file for the radar's home (RainMapPack.h) from
-// Natural Earth and uploads it (/api/rain/map). For a home inside that file's
-// box, the map is rasterized once per location/range into a 2-bit layer of the
-// screen (/rainmap.bin, 14.4 KB: sea, land, coast, border) and blended into
-// each frame as it is blitted. Without a file, or outside its box, the radar
-// looks as before. ESP32 boards only: the ESP8266 has no heap for the build.
+// The web page builds a map file for the radars' locations (RainMapPack.h)
+// from Natural Earth and uploads it (/api/rain/map, RainMapWeb.h). For a
+// screen the file covers, the map is drawn once per location/range into a
+// 2-bit layer of the screen (14.4 KB: sea, land, coast, border), which the
+// rain blit blends under the echoes and the plane radar draws as its
+// background. Without a file, or outside its box, the screens look as
+// before. ESP32 boards only: the ESP8266 has no heap for the build.
 //
-// Positions use the frame's own projection (rainProject): a frame is a
-// Mercator crop of a zoom-7 tile centred on the rounded home position, so the
-// map and the city dots land on the same pixels as the rain.
+// The rain layer uses the frame's own projection (rainProject): a frame is
+// a Mercator crop of a zoom-7 tile centred on the rounded home position, so
+// the map lands on the same pixels as the rain. The plane radar's uses the
+// scope's flat-earth projection (radarProject).
 #pragma once
 #include <Arduino.h>
 #include "Settings.h"
@@ -57,8 +60,11 @@ bool rainMapRows(const char* path, int y0, int rows, uint8_t* out);
 const char* rainMapPath();        // the raster layer
 const char* rainMapPackPath();    // the uploaded map file
 const char* rainMapStagingPath(); // an upload in progress
-// The uploaded file at the staging path: checked whole, then made the map
-// (the raster is rebuilt on the next frame). Returns nullptr, or why not.
+// Room for an upload of the largest map file, both layers and
+// RAIN_FS_KEEP_FREE; the rain frames (a cache) go when they hold it.
+bool rainMapUploadRoom();
+// The uploaded file at the staging path: checked whole, then renamed over the
+// map (the layers are rebuilt from it). Returns nullptr, or why not.
 const char* rainMapInstall();
 void rainMapRemove();
 // The installed map, if any (false: none, or unreadable).

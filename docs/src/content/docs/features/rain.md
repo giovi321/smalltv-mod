@@ -91,7 +91,7 @@ The frames live in LittleFS under `/rain`, 57.6 KB each (64 KB on the ESP8266's 
 - Installing a theme deletes the rain frames first, so the package gets the space they held. The next refresh downloads them again, around the new theme
 - When room is short, the oldest frames are deleted to make room for newer ones. The loop gets shorter but always ends on the latest radar image (installed themes leave room for fewer frames). Only when that cannot help does the status say **storage full**
 - `/api/status` reports the free space seen by the last check (`rain.fsFree`)
-- The map, once downloaded, is kept outside `/rain`: the uploaded file `/rainmap.dat` (at most 41 KB, a few KB for most places) and a 14.4 KB layer for each screen that draws it, `/rainmap.bin` and `/radarmap.bin`
+- The map, once downloaded, is kept outside `/rain`: the uploaded file `/rainmap.dat` (at most 41 KB, a few KB for most places) and a 14.4 KB layer for each screen that draws it, `/rainmap.bin` and `/radarmap.bin`. An upload needs room for the largest file, both layers and the same 48 KB reserve; when the rain frames hold that room they are deleted first, as for a theme install, and the next refresh fetches them again. Both layers are drawn right after the upload. A layer that cannot be drawn (no memory, no room) is tried again after 10 minutes, or at once after a new location or range. A factory reset removes the map and both layers
 - `/rain` is created by the first fetch. It is deleted, with everything in it, at the next settings save or boot after rain is turned off (neither the mode nor ticked in the carousel)
 
 ### PNG decoding
