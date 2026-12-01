@@ -117,7 +117,7 @@ function rmBuild(){
   var fd=new FormData();fd.append('map',new Blob([pk.buf],{type:'application/octet-stream'}),'map.rmap');
   st.textContent='Sending the map to the device…';
   return j('/api/rain/map',{method:'POST',body:fd});
- }).then(function(d){rmShow(d);toast('Map installed')})
+ }).then(function(d){rmShow(d);toast(rmErr(d)?'Map installed, but not drawn yet':'Map installed')})
  .catch(function(e){st.textContent=e.message;toast(e.message)})
  .finally(function(){btn.disabled=false});
 }

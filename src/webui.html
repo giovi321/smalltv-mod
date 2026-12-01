@@ -762,8 +762,13 @@ function rmShow(d){
  st.textContent='Map on the device: '+d.points+' points, '+(d.bytes/1024).toFixed(1)+' KB, '
   +d.box[0].toFixed(2)+','+d.box[1].toFixed(2)+' to '+d.box[2].toFixed(2)+','+d.box[3].toFixed(2)
   +(d.homeInside?'':' (the radar location is outside it: download it again)')
-  +(d.radarInside?'; the plane radar shows it too':'; the plane radar is outside it (location or range changed: download it again)');
+  +(d.radarInside?'; the plane radar shows it too':'; the plane radar is outside it (location or range changed: download it again)')
+  +rmErr(d);
 }
+// An upload's reply says when a layer could not be drawn (no memory or
+// storage on the device): the map is kept and tried again later.
+function rmErr(d){var e=[];if(d&&d.rainError)e.push('rain radar: '+d.rainError);if(d&&d.radarError)e.push('plane radar: '+d.radarError);
+ return e.length?'. Not drawn yet ('+e.join('; ')+'); the device tries again later.':''}
 function rmInfo(){var st=$('rainMapStatus');if(!st)return;j('/api/rain/map').then(rmShow).catch(function(){rmShow({supported:false})})}
 function rmDelete(){if(!confirm('Remove the map from the device?'))return;j('/api/rain/map',{method:'DELETE'}).then(function(d){rmShow(d);toast('Map removed')}).catch(function(e){toast(e.message)})}
 // rainmap end

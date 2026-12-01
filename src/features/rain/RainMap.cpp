@@ -90,11 +90,14 @@ struct Layer {
   bool     failed;           // the build for failKey failed at failAt
   MapKey   failKey;
   uint32_t failAt;
+  const char* why;           // why it failed
 };
-static Layer g_rainLayer  = {RAIN_MAP_LAYER_PATH, {}, false, 0, false, {}, 0};
-static Layer g_radarLayer = {RADAR_MAP_LAYER_PATH, {}, false, 0, false, {}, 0};
+static Layer g_rainLayer  = {RAIN_MAP_LAYER_PATH, {}, false, 0, false, {}, 0, nullptr};
+static Layer g_radarLayer = {RADAR_MAP_LAYER_PATH, {}, false, 0, false, {}, 0, nullptr};
 uint32_t rainMapBuildMs()  { return g_rainLayer.buildMs; }
 uint32_t radarMapBuildMs() { return g_radarLayer.buildMs; }
+const char* rainMapBuildError()  { return g_rainLayer.failed ? g_rainLayer.why : nullptr; }
+const char* radarMapBuildError() { return g_radarLayer.failed ? g_radarLayer.why : nullptr; }
 
 typedef void (*ProjFn)(const void* ctx, float lat, float lon, float& x, float& y);
 static void rainProjFn(const void* c, float lat, float lon, float& x, float& y) { rainProject(*(const RainProj*)c, lat, lon, x, y); }
@@ -246,16 +249,60 @@ static bool boxEdge(const Pack& p, uint16_t a, uint16_t b) {
   return false;
 }
 
-static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const MapKey& key) {
+// The points on the screen, in 1/16 pixel in an int16_t: 4 bytes a point
+// (floats took 8, and a build holds this block, the map file and the layer
+// at once). That spans 2048 pixels either side of the screen; a point past
+// it is held as FAR (INT16_MIN or INT16_MAX, on its side, so it still
+// compares right against any pixel of the screen), and an edge that needs
+// its exact position projects it again from the map file.
+//
+// A held value is the nearest 1/16 pixel, moved one step toward the exact
+// value where it would otherwise decide differently from it: it lies on the
+// same side of every pixel row and column (the fill's crossings), and
+// rounds to the same pixel (line()'s ends), so the lines come out as from
+// the exact positions.
+static const int FIX = 16;
+static int16_t toFix(float v) {
+  const float f = v * FIX;
+  if (!(f > -32767.5f)) return INT16_MIN;
+  if (f >= 32766.5f) return INT16_MAX;
+  int q = (int)lroundf(f);
+  if (q % FIX == 0 ? (float)q != f : lroundf((float)q / FIX) != lroundf(v)) q += f > (float)q ? 1 : -1;
+  return (int16_t)q;   // INT16_MIN/MAX after the step: FAR, projected again
+}
+static inline bool isFar(int16_t v) { return v == INT16_MIN || v == INT16_MAX; }
+
+struct Points {
+  const Pack& pk;
+  ProjFn proj;
+  const void* ctx;
+  int16_t* xy;
+  void project(uint16_t i, float& x, float& y) const {
+    const uint8_t* q = pk.point(i);
+    proj(ctx, (pk.info.lat0 + smalltv::rainPackU16(q)) / 10000.0f,
+         (pk.info.lon0 + smalltv::rainPackU16(q + 2)) / 10000.0f, x, y);
+  }
+  void at(uint16_t i, float& x, float& y) const {   // in pixels
+    const int16_t* q = xy + 2 * i;
+    if (isFar(q[0]) || isFar(q[1])) { project(i, x, y); return; }
+    x = (float)q[0] / FIX;
+    y = (float)q[1] / FIX;
+  }
+};
+
+// Draws the layer and writes it to L.path. Returns nullptr, or why not.
+static const char* build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const MapKey& key) {
   const uint32_t t0 = millis();
   const uint16_t np = pk.info.points, nr = pk.info.rings;
   uint8_t* buf = (uint8_t*)calloc(ROW_BYTES * H, 1);   // all sea
-  float* xy = (float*)malloc(sizeof(float) * 2 * (np ? np : 1));
-  if (!buf || !xy) { free(buf); free(xy); return false; }
+  int16_t* xy = (int16_t*)malloc(sizeof(int16_t) * 2 * (np ? np : 1));
+  if (!buf || !xy) { free(buf); free(xy); return "Not enough memory to draw the map"; }
+  const Points pts = {pk, proj, ctx, xy};
   for (uint16_t i = 0; i < np; i++) {
-    const uint8_t* q = pk.point(i);
-    proj(ctx, (pk.info.lat0 + smalltv::rainPackU16(q)) / 10000.0f,
-         (pk.info.lon0 + smalltv::rainPackU16(q + 2)) / 10000.0f, xy[2 * i], xy[2 * i + 1]);
+    float x, y;
+    pts.project(i, x, y);
+    xy[2 * i] = toFix(x);
+    xy[2 * i + 1] = toFix(y);
   }
 
   // Land: even-odd scanline fill over the land and lake rings together, so a
@@ -269,18 +316,25 @@ static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const 
   uint8_t flip[(W + 7) / 8];
   for (int y = 0; y < H; y++) {
     memset(flip, 0, sizeof(flip));
+    const int yFix = y * FIX;
     for (uint16_t r = 0; r < nr; r++) {
       const uint8_t* rg = pk.ring(r);
       if (rg[4] == smalltv::RAIN_PACK_BORDER) continue;
       const uint16_t first = smalltv::rainPackU16(rg), count = smalltv::rainPackU16(rg + 2);
       for (uint16_t j = 0; j < count; j++) {
         const uint16_t a = first + j, b = first + (j + 1) % count;
-        const float y1 = xy[2 * a + 1], y2 = xy[2 * b + 1];
-        if ((y1 <= y) == (y2 <= y)) continue;
-        const float x1 = xy[2 * a], x2 = xy[2 * b];
-        const float x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
-        if (x >= W) continue;
-        const int c = x <= 0 ? 0 : (int)ceilf(x);
+        if ((xy[2 * a + 1] <= yFix) == (xy[2 * b + 1] <= yFix)) continue;
+        const int16_t xa = xy[2 * a], xb = xy[2 * b];
+        if (xa >= W * FIX && xb >= W * FIX) continue;   // crosses right of the screen
+        int c = 0;                                       // both at or left of 0: from 0
+        if (xa > 0 || xb > 0) {
+          float x1, y1, x2, y2;
+          pts.at(a, x1, y1);
+          pts.at(b, x2, y2);
+          const float x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
+          if (x >= W) continue;
+          c = x <= 0 ? 0 : (int)ceilf(x);
+        }
         if (c < W) flip[c >> 3] ^= (uint8_t)(1u << (c & 7));
       }
     }
@@ -303,7 +357,10 @@ static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const 
       for (uint16_t j = 0; j < edges; j++) {
         const uint16_t a = first + j, b = first + (j + 1) % count;
         if (!border && boxEdge(pk, a, b)) continue;
-        line(buf, xy[2 * a], xy[2 * a + 1], xy[2 * b], xy[2 * b + 1], border ? RMAP_BORDER : RMAP_COAST);
+        float x1, y1, x2, y2;
+        pts.at(a, x1, y1);
+        pts.at(b, x2, y2);
+        line(buf, x1, y1, x2, y2, border ? RMAP_BORDER : RMAP_COAST);
       }
     }
   }
@@ -319,7 +376,7 @@ static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const 
   free(buf);
   if (!ok) LittleFS.remove(L.path);
   L.buildMs = millis() - t0;
-  return ok;
+  return ok ? nullptr : "Not enough storage to draw the map";
 }
 
 // The layer for `want`: the one on file when its key matches, else built.
@@ -340,9 +397,10 @@ static bool layerReady(Layer& L, const MapKey& want, ProjFn proj, const void* ct
     if (same) { L.key = want; L.ok = true; L.failed = false; return true; }
   }
   Pack pk;
-  const bool built = loadPack(pk) && build(pk, proj, ctx, L, want);
+  const char* why = loadPack(pk) ? build(pk, proj, ctx, L, want) : "Not enough memory to read the map";
   free(pk.buf);
-  if (!built) {
+  if (why) {
+    L.why = why;
     L.failed = true;
     L.failKey = want;
     L.failAt = millis();
@@ -410,6 +468,8 @@ bool rainMapRows(const char* path, int y0, int rows, uint8_t* out) {
 bool rainMapReady(const Settings&) { return false; }
 bool radarMapReady(const Settings&) { return false; }
 bool rainMapRows(const char*, int, int, uint8_t*) { return false; }
+const char* rainMapBuildError() { return nullptr; }
+const char* radarMapBuildError() { return nullptr; }
 bool rainMapUploadRoom() { return false; }
 uint32_t rainMapBuildMs() { return 0; }
 uint32_t radarMapBuildMs() { return 0; }
