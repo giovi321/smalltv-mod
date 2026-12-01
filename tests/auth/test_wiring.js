@@ -166,12 +166,37 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
  assert.equal((b.match(/guardAllowed\(/g)||[]).length,1,'the upload callback asks the guard in one place only');
  assert.ok(gate>latch,'the gate on the latched result comes after the START decision');
  assert.ok(/if \(up\.status != UPLOAD_FILE_START\) Update\.end\(\);\s*return;/.test(b.slice(gate)),'a closed latch aborts a begun update and writes nothing');
- const abort=b.indexOf('if (up.status == UPLOAD_FILE_ABORTED) g_updateLatch.abort();');
+ const abort=b.search(/if \(up\.status == UPLOAD_FILE_ABORTED\) \{\s*g_updateLatch\.abort\(\);/);
  assert.ok(abort>gate&&abort>b.indexOf('Update.end();',b.indexOf('UPLOAD_FILE_ABORTED')),'an aborted upload closes the latch after the abort of the update');
  assert.ok(abort<b.indexOf('yield();'),'the abort is closed before the callback returns');
  assert.ok(gate<b.indexOf('Update.begin(')&&gate<b.indexOf('Update.write('),'the gate is before the first write to flash');
- assert.ok(d.slice('static void handleUpdateDone() {'.length).replace(/\/\/.*$/gm,'').trimStart().startsWith('if (!g_updateLatch.finish() && !requireAuth()) return;'),
-  'the final handler takes the latched result once, and asks for the login itself only when there is none');
+ const dCode=d.slice('static void handleUpdateDone() {'.length).replace(/\/\/.*$/gm,'').trimStart();
+ assert.ok(/^bool hadFile = g_updateHadFile;\s*g_updateHadFile = false;\s*if \(!g_updateLatch\.finish\(\) && !requireAuth\(\)\) return;/.test(dCode),
+  'the final handler takes the file flag and the latched result once, and asks for the login itself only when there is none');
+}
+// 3a. A POST whose body is not a multipart form reaches the upload callbacks on
+// the ESP32 core with no upload object, and server.upload() would read through
+// a null pointer (#171). Both callbacks ask first, and the firmware handler
+// answers 400 to a request without a file instead of "OK" and a reboot.
+{
+ const theme=fs.readFileSync(path.join(root,'features/theme/ThemeWeb.cpp'),'utf8');
+ assert.ok(/bool uploadInProgress\(\) const \{ return _currentUpload != nullptr; \}/.test(portal),'the server tells whether an upload object exists');
+ const b=body(portal,'static void handleUpdateUpload() {');
+ const ask=b.indexOf('if (!server.uploadInProgress()) return;');
+ assert.ok(ask>=0&&ask<b.indexOf('server.upload()'),'the firmware upload callback asks before server.upload()');
+ const r=body(theme,'void receiveUpload() {');
+ const askT=r.indexOf('if (!uploadActive()) return;');
+ assert.ok(askT>=0&&askT<r.indexOf('server->upload()'),'the theme upload callback asks before server->upload()');
+ assert.ok(/uploadActive = uploadInProgress;/.test(theme),'themeWebBegin keeps the check');
+ assert.ok(/themeWebBegin\(server, settings, requireAuth, guardAllowed, loginOk, uploadInProgress\);/.test(portal),'WebPortal passes the check to the theme routes');
+ assert.ok(/if \(up\.status == UPLOAD_FILE_START\) \{\s*g_updateHadFile = true;/.test(b),'a firmware file sets the flag at its start');
+ assert.ok(/if \(up\.status == UPLOAD_FILE_ABORTED\) \{[^}]*g_updateHadFile = false;/.test(b),'an abort clears the flag');
+ const d=body(portal,'static void handleUpdateDone() {');
+ const no=d.indexOf('if (!hadFile) {');
+ assert.ok(no>d.indexOf('requireAuth()'),'the missing-file answer comes after the login');
+ const blk=d.slice(no,d.indexOf('return;',no));
+ assert.ok(/server\.send\(400,/.test(blk),'a request without a file gets 400');
+ assert.ok(no<d.indexOf('scheduleReboot('),'and returns before the reboot');
 }
 // 3a. A latch never outlives its request: the core can drop a request after a
 // finished upload part with neither ABORTED nor the final handler (a read

@@ -58,6 +58,13 @@ class PortalServer : public WebServerClass {
  public:
   explicit PortalServer(int port) : WebServerClass(port) {}
   bool requestIsHttp10() const { return _currentVersion == 0; }
+  // Whether a multipart upload is being parsed, so that server.upload() points
+  // at one. On the ESP32 core, a POST whose body is not multipart/form-data
+  // runs a route's upload callback through the raw-body path, with no upload
+  // object: server.upload() then reads through a null pointer and the device
+  // reboots, without a login (#171). The ESP8266 core has no raw-body path, but
+  // the check costs nothing there.
+  bool uploadInProgress() const { return _currentUpload != nullptr; }
 };
 static PortalServer     server(80);
 static Settings*        S = nullptr;
@@ -255,6 +262,7 @@ static bool requireAuth() {
 
 // The theme upload callback cannot answer, so it only asks.
 static bool loginOk() { return loginValid(nullptr); }
+static bool uploadInProgress() { return server.uploadInProgress(); }
 
 // ---------------------------------------------------------------------------
 static void sendJson(JsonDocument& doc, int code = 200) {
@@ -841,12 +849,24 @@ static uint32_t g_refusedBlock = 0;
 // The firmware upload's guard and login, decided once at UPLOAD_FILE_START
 // (see UploadLatch.h) and used by every chunk and by the final handler.
 static UploadLatch g_updateLatch;
+// Set when the request carried a firmware file, so that a POST without one is
+// answered 400 instead of "OK" and a reboot.
+static bool g_updateHadFile = false;
 
 static void handleUpdateDone() {
+  // Taken before the login check, so that a refused request does not leave the
+  // flag set for the next one.
+  bool hadFile = g_updateHadFile;
+  g_updateHadFile = false;
   // An upload's own check at its start stands for the whole request: its Digest
   // nonce may have run out while the image streamed in, and that must not make
   // a finished upload fail. A request with no upload of its own logs in here.
   if (!g_updateLatch.finish() && !requireAuth()) return;
+  if (!hadFile) {
+    server.sendHeader("Connection", "close");
+    server.send(400, "text/plain", "No firmware file in the request");
+    return;
+  }
 #if defined(SMALLTV_FAMILY_ESP8266)
   if (g_updateRefused) {
     g_updateRefused = false;
@@ -871,8 +891,11 @@ static void handleUpdateDone() {
 // change while the body streams in, and a Digest nonce that runs out during a
 // long upload must not cut it off.
 static void handleUpdateUpload() {
+  // A body that is not a multipart form has no upload object (#171).
+  if (!server.uploadInProgress()) return;
   HTTPUpload& up = server.upload();
   if (up.status == UPLOAD_FILE_START) {
+    g_updateHadFile = true;
     g_updateLatch.start(guardAllowed() && (!S->auth.pass.length() || loginValid(nullptr)));
   }
   if (!g_updateLatch.allows()) {
@@ -911,7 +934,10 @@ static void handleUpdateUpload() {
   }
   // An abort closes the latch (the final handler does not run): nothing stays
   // open for the next request.
-  if (up.status == UPLOAD_FILE_ABORTED) g_updateLatch.abort();
+  if (up.status == UPLOAD_FILE_ABORTED) {
+    g_updateLatch.abort();
+    g_updateHadFile = false;
+  }
   yield();
 }
 
@@ -940,7 +966,7 @@ void webPortalBegin(Settings& settings) {
   g_updateMsg = otaTakeBootResult();
 
 #if WITH_THEME
-  themeWebBegin(server, settings, requireAuth, guardAllowed, loginOk);
+  themeWebBegin(server, settings, requireAuth, guardAllowed, loginOk, uploadInProgress);
 #endif
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/config", HTTP_GET, handleGetConfig);

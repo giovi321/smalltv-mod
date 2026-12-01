@@ -15,6 +15,7 @@ Settings* settings;
 bool (*auth)();
 bool (*allowed)();   // Host/Origin guard, for the upload callback
 bool (*loginOk)();   // the login check, without a reply, for the upload callback
+bool (*uploadActive)();   // whether server->upload() points at an upload (#171)
 File upload;
 String uploadError;
 bool uploadAllowed = false, uploadEnded = false;
@@ -145,6 +146,9 @@ void resetUpload() {
 // limit, and available storage, all determined before a single byte is
 // written to the staging file so a doomed upload fails fast.
 void receiveUpload() {
+  // A body that is not a multipart form has no upload object (#171).
+  // finishUpload() then answers 400, since nothing was staged.
+  if (!uploadActive()) return;
   HTTPUpload& up = server->upload();
   if (up.status == UPLOAD_FILE_START) {
     ++uploadParts;
@@ -553,12 +557,15 @@ void deleteTheme() {
 // `requestAllowed` is the CSRF / DNS-rebinding check without the 403 reply: the
 // upload callback runs before finishUpload() and must refuse to stage the body.
 // `loginValid` is the login check without the 401 reply, for the same reason.
-void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)()) {
+// `uploadInProgress` says whether the server has an upload object: a POST that
+// is not a multipart form reaches the upload callback without one on the ESP32.
+void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)(), bool (*uploadInProgress)()) {
   server = &web;
   settings = &s;
   auth = requireAuth;
   allowed = requestAllowed;
   loginOk = loginValid;
+  uploadActive = uploadInProgress;
   web.on("/api/themes", HTTP_GET, listThemes);
   web.on("/api/themes/install", HTTP_POST, finishUpload, receiveUpload);
   web.on("/api/themes/select", HTTP_POST, selectTheme);
