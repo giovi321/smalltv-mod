@@ -58,7 +58,7 @@ int main() {
   // The values test_debounce.cpp is written for.
   const std::string cfg = squeezed("src/config.h");
   CHECK(cfg.find("#defineBTN_CONFIRM3") != std::string::npos);
-  CHECK(cfg.find("#defineBTN_LONG_MS600") != std::string::npos);
+  CHECK(cfg.find("#defineBTN_LONG_MS1000") != std::string::npos);
   CHECK(cfg.find("#defineBTN_SAMPLE_MS30") != std::string::npos);
   // The sensitivity: the ESP32 boards (the ones with a button) take it from
   // BTN_TOUCH_RATIO in their board header.

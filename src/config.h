@@ -160,7 +160,7 @@
 #define BTN_ACT_ACK        6   // acknowledge the active notification (expire it now)
 #define BTN_ACT_MAX        BTN_ACT_ACK
 
-#define BTN_LONG_MS        600 // press held >= this many ms is a long press
+#define BTN_LONG_MS       1000 // held this long: a long press, run then, while still held
 #define BTN_INFO_MS       4000 // how long the network-info screen stays up
 #define BTN_WAKE_MS       5000 // how long a wake press keeps the screen lit
 #define BTN_CONFIRM          3 // consecutive agreeing samples required to flip state

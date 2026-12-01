@@ -23,7 +23,9 @@
 //   debounce     BTN_CONFIRM samples in a row must agree before the state
 //                flips, so a glitched measurement, or a short burst of
 //                them, is ignored
-//   press        decided on release: held >= longMs is a long press
+//   press        a long press as soon as the pad has been held for longMs,
+//                while the finger is still on it (its release reports
+//                nothing); a short press on a release before that
 #pragma once
 #include <stdint.h>
 
@@ -39,7 +41,8 @@ class ButtonDebounce {
   ButtonDebounce(uint8_t confirm, uint32_t longMs) : confirm_(confirm ? confirm : 1), longMs_(longMs) {}
 
   // One sample: the count, the time (ms) and the sensitivity setting.
-  // Returns the press that ended with it, if any.
+  // Returns a short press that ended with it, or a long press that reached
+  // longMs with it, if any.
   ButtonPress sample(uint16_t m, uint32_t nowMs, uint8_t sens) {
     if (sens != sens_) {   // first sample, or the setting changed: calibrate again
       sens_ = sens;
@@ -60,12 +63,16 @@ class ButtonDebounce {
       return BUTTON_NONE;
     }
     const bool wantDown = stable_ ? (m < thrUp_) : (m < thrDown_);
+    if (stable_ && !longSent_ && nowMs - downAt_ >= longMs_) {
+      longSent_ = true;   // held long enough: the long press now, not on release
+      return BUTTON_LONG;
+    }
     if (wantDown == stable_) { run_ = 0; return BUTTON_NONE; }
     if (++run_ < confirm_) return BUTTON_NONE;
     run_ = 0;
     stable_ = wantDown;
-    if (stable_) { downAt_ = nowMs; return BUTTON_NONE; }   // press start: decide on release
-    return nowMs - downAt_ >= longMs_ ? BUTTON_LONG : BUTTON_SHORT;
+    if (stable_) { downAt_ = nowMs; longSent_ = false; return BUTTON_NONE; }   // press start
+    return longSent_ ? BUTTON_NONE : BUTTON_SHORT;   // a long press was reported already
   }
 
   bool calibrated() const { return calibN_ >= CALIB_SAMPLES; }
@@ -83,6 +90,7 @@ class ButtonDebounce {
   bool     stable_ = false;  // confirmed state
   uint8_t  run_ = 0;         // samples in a row disagreeing with stable_
   uint32_t downAt_ = 0;
+  bool     longSent_ = false;  // this press reached longMs and was reported
 };
 
 }  // namespace smalltv
