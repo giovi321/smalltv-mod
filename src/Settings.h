@@ -178,6 +178,7 @@ struct RadarSettings {
   bool     showLabels;    // callsign + altitude next to each aircraft
   bool     showVectors;   // speed/heading vector line
   bool     showRimDots;   // aircraft beyond the ring as bearing dots on the rim
+  bool     showMap;       // the rain map file under the radar (ESP32, map uploaded from the Rain tab)
   uint8_t  uiScale;       // marker/text size: 0 = small, 1 = medium, 2 = large
   uint16_t minAltFt;      // hide aircraft below this altitude (ft); 0 = show all
   uint32_t markerColor;   // RGB888 color for aircraft symbols and rim dots
@@ -203,6 +204,7 @@ struct RainSettings {
   uint16_t animSec;       // per-frame on-screen time in the loop
   bool     unitsMi;       // show distances in miles instead of km
   bool     showCities;    // nearby cities as reference dots
+  bool     showMap;       // land, sea, coast and borders under the radar (map file uploaded from the Rain tab)
   uint8_t  uiScale;       // text/city marker size: 0 = small, 1 = medium, 2 = large
   uint8_t  wind;          // wind arrow: RAIN_WIND_OFF, _CLOUDS (850 hPa) or _GROUND (10 m)
   uint8_t  windUnit;      // wind speed unit: RAIN_WUNIT_AUTO (follows unitsMi), _KMH, _MPH, _KN, _MS

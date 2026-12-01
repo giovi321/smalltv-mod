@@ -25,6 +25,8 @@
 #if WITH_RAIN
 #include "RainClient.h"
 #include "RainMode.h"
+#include "RainMap.h"   // RAIN_MAP_SUPPORTED
+#include "RainMapWeb.h"
 #endif
 #if WITH_NOTIFY
 #include "NotifyMode.h"
@@ -635,6 +637,43 @@ static void handleScan() {
   sendJson(doc);
 }
 
+#if WITH_RAIN && RAIN_MAP_SUPPORTED
+// ---- rain map file (RainMapWeb.h) -------------------------------------------
+// The handlers live in RainMapWeb.cpp (host-tested); WebPortal lends them its
+// guard, login and reply, and keeps the raw-body check.
+static bool rainMapUploadAllowed() {
+  return guardAllowed() && (!S->auth.pass.length() || loginValid(nullptr));
+}
+static void rainMapSendJson(JsonDocument& doc, int code) { sendJson(doc, code); }
+static void rainMapSendGzip(const char* type, const uint8_t* data, size_t len) {
+  server.sendHeader("Cache-Control", "no-cache");
+  server.sendHeader("Content-Encoding", "gzip");
+  server.send_P(200, type, (PGM_P)data, len);
+}
+
+static void handleRainMapUpload() {
+  // A body that is not a multipart form has no upload object (#171).
+  if (!server.uploadInProgress()) return;
+  HTTPUpload& up = server.upload();
+  RainMapUploadPart part;
+  part.status = up.status == UPLOAD_FILE_START ? RainMapUploadPart::START
+              : up.status == UPLOAD_FILE_WRITE ? RainMapUploadPart::WRITE
+              : up.status == UPLOAD_FILE_END   ? RainMapUploadPart::END
+                                               : RainMapUploadPart::ABORTED;
+  part.buf = up.buf;
+  part.size = up.currentSize;
+  part.total = up.totalSize;
+  part.declared = up.status == UPLOAD_FILE_START ? (size_t)max(0, server.clientContentLength()) : 0;
+  rainMapWebUpload(part);
+}
+#elif WITH_RAIN
+// A board without the map (RainMap.h) keeps only this, so the page hides it.
+static void handleRainMapNone() {
+  if (!requireAuth()) return;
+  server.send(200, "application/json", "{\"supported\":false,\"present\":false}");
+}
+#endif
+
 static void handleReboot() {
   if (!requireAuth()) return;
   server.send(200, "application/json", "{\"ok\":true}");
@@ -974,6 +1013,15 @@ void webPortalBegin(Settings& settings) {
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/api/reboot", HTTP_POST, handleReboot);
+#if WITH_RAIN && RAIN_MAP_SUPPORTED
+  rainMapWebBegin(settings, {rainMapUploadAllowed, requireAuth, rainMapSendJson, rainMapSendGzip});
+  server.on("/rainmap.js", HTTP_GET, rainMapWebScript);
+  server.on("/api/rain/map", HTTP_GET, rainMapWebGet);
+  server.on("/api/rain/map", HTTP_POST, rainMapWebPost, handleRainMapUpload);
+  server.on("/api/rain/map", HTTP_DELETE, rainMapWebDelete);
+#elif WITH_RAIN
+  server.on("/api/rain/map", HTTP_GET, handleRainMapNone);
+#endif
   server.on("/api/factory", HTTP_POST, handleFactory);
   server.on("/api/crash/clear", HTTP_POST, handleCrashClear);
   server.on("/api/refresh", HTTP_POST, handleRefresh);
