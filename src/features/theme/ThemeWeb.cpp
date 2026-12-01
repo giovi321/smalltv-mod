@@ -28,6 +28,9 @@ const char* staging = "/themes/.upload";
 // The web server's upload object is alive while finishUpload() parses the
 // package; platformio.ini sets its buffer to 1 KB to leave the heap for that.
 static_assert(HTTP_UPLOAD_BUFLEN <= 1024, "HTTP_UPLOAD_BUFLEN: see build_flags in platformio.ini");
+// Free heap and largest block at the start of the validation of the last
+// install (finishUpload), for /api/status. 0 = no install since boot.
+uint16_t uploadHeap = 0, uploadBlk = 0;
 #endif
 // Every theme API route replies with the same small JSON shape: `{"id":...}`
 // on success, `{"error":...}` otherwise, keyed by whether `code` is a success
@@ -238,6 +241,13 @@ void finishUpload() {
   // Validation parses a second theme; free the running one first if the heap
   // is short (issue #30).
   g_themeMode.release();
+#if defined(SMALLTV_ESP8266)
+  // The reading asked for on #130: what the validation starts with. The
+  // upload object still holds its buffer here. One counter read and one heap
+  // walk per install; the values go to /api/status.
+  uploadHeap = uint16_t(std::min<uint32_t>(ESP.getFreeHeap(), 65535u));
+  uploadBlk = uint16_t(std::min<uint32_t>(platformMaxFreeBlock(), 65535u));
+#endif
   smalltv::Theme theme;
   std::string error;
   bool valid = false;
@@ -266,6 +276,7 @@ void finishUpload() {
     resetUpload();
     return;
   }
+  g_themeMode.forgetRefusal(theme.id.c_str());   // a package of the same ID replaced after a removal is a new try; any other theme's refusal and pass stay
   smalltv::InstalledTheme entry;
   entry.id = theme.id;
   entry.name = theme.name;
@@ -471,8 +482,9 @@ void listThemes() {
 // POST /api/themes/select: re-validates the package before committing to it,
 // so a corrupt or invalid installed theme can never become the active
 // selection (it can still be listed and removed, just not selected). Settings
-// are rolled back in memory if the save itself fails, so a failed selection
-// never leaves `settings` disagreeing with what was actually persisted.
+// are not written here: the live selection changes at once, and the load that
+// passes the memory check saves it (ThemeSelection.h), so a theme that crashes
+// the device while it loads never reaches flash.
 void selectTheme() {
   if (!auth()) return;
   String id;
@@ -494,17 +506,16 @@ void selectTheme() {
       return;
     }
   }
-  String oldId = settings->themeId;
-  uint8_t oldMode = settings->mode;
+  // A refusal for lack of memory (ThemeMargin.h) puts these back.
+  g_themeMode.rememberPrevious(settings->mode, settings->themeId);
   settings->themeId = id;
   settings->mode = MODE_THEME;
-  if (!saveSettings(*settings)) {
-    settings->themeId = oldId;
-    settings->mode = oldMode;
-    reply(500, "Could not save selection");
-    return;
-  }
+  // Not saved yet: a theme that crashes the device while it loads would come
+  // back at every boot. The load that passes the memory check saves it
+  // (ThemeSelection.h); until then the old setting stays in flash.
+  g_themeMode.saveAfterLoad(id);
   clockReapply(*settings);
+  g_themeMode.clearRefusal(id.c_str());   // a new pick may try again, even the refused theme
   appInvalidate();
   reply(200, id);
 }
@@ -547,10 +558,17 @@ void deleteTheme() {
     reply(404, "Theme not found or could not be removed");
     return;
   }
+  g_themeMode.forgetRefusal(id.c_str());
   updateIndex(id, nullptr);
   reply(200, id);
 }
 }
+#if defined(SMALLTV_ESP8266)
+void themeUploadReading(uint16_t& heap, uint16_t& blk) {
+  heap = uploadHeap;
+  blk = uploadBlk;
+}
+#endif
 // Registers the theme API routes on the shared web server; `requireAuth`
 // is the same digest-auth check every other route in the device uses, so
 // theme install/select/delete get identical protection without duplicating it.

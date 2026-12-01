@@ -93,6 +93,7 @@ static std::string reference(const Case& c) {
   if (d.sun[0]) o["sun"] = std::string(d.sun);
   o["bl"] = d.bl;
   if (d.ha[0]) o["ha"] = d.ha;
+  if (d.themeError[0]) o["themeError"] = d.themeError;   // after "ha", left out when empty
   fillWg(o["wg"].to<JsonObject>(), d.wg);
   if (c.tickersCompiled) {
     JsonArray arr = o["tickers"].to<JsonArray>();
@@ -206,6 +207,7 @@ static std::vector<Case> cases() {
   full.d.sun = "06:58-16:42";
   full.d.bl = 255;
   full.d.ha = "memory";
+  full.d.themeError = "not enough memory to run this theme";
   full.d.wg.compiledIn = true;
   full.d.wg.enabled = full.d.wg.up = true;
   full.d.wg.stage = 3;
@@ -292,10 +294,10 @@ int main() {
     if (std::string(c.name) == "idle") {
       if (want != saved) { std::fprintf(stderr, "reference no longer matches the saved reply:\n%s\n%s\n", want.c_str(), saved); return 1; }
     }
-    // Where the sun fields sit is fixed: after clockFresh, before wg.
+    // Where the sun fields sit is fixed: after clockFresh, before wg. themeError comes after ha.
     if (std::string(c.name) == "full" &&
-        want.find("\"clockFresh\":false,\"sun\":\"06:58-16:42\",\"bl\":255,\"ha\":\"memory\",\"wg\":{") == std::string::npos) {
-      std::fprintf(stderr, "sun, bl and ha are not between clockFresh and wg:\n%s\n", want.c_str());
+        want.find("\"clockFresh\":false,\"sun\":\"06:58-16:42\",\"bl\":255,\"ha\":\"memory\",\"themeError\":\"not enough memory to run this theme\",\"wg\":{") == std::string::npos) {
+      std::fprintf(stderr, "sun, bl, ha and themeError are not between clockFresh and wg:\n%s\n", want.c_str());
       return 1;
     }
     if (std::string(c.name) == "no-sun-lit" && (want.find("\"sun\"") != std::string::npos ||
@@ -490,6 +492,88 @@ int main() {
     const size_t tickers = code.find("smalltv::writeStatusTickers(");
     assert(fetch != std::string::npos && tls != std::string::npos && tickers != std::string::npos && fetch < tls && tls < tickers);
     assert(code.find("__attribute__((noinline)) static void statusTls(") != std::string::npos);
+  }
+  {  // Live lows: the lowest free heap and block since boot, written without a crash
+    StringSink none;   // 0xFFFF is "no sample yet": both keys left out, never written as 65535
+    { PieceWriter<128> out(none); writeStatusLows(out, 0xFFFF, 0xFFFF); out.flush(); }
+    assert(none.text.empty());
+    StringSink both;
+    { PieceWriter<5> out(both); writeStatusLows(out, 3120, 1472); out.flush(); }
+    assert(both.text == ",\"lowHeap\":3120,\"lowBlk\":1472");
+    StringSink heapOnly;   // a key whose value is unknown is left out alone
+    { PieceWriter<128> out(heapOnly); writeStatusLows(out, 3120, 0xFFFF); out.flush(); }
+    assert(heapOnly.text == ",\"lowHeap\":3120");
+    StringSink again;      // a second write of the same values gives the same bytes: writing resets nothing
+    { PieceWriter<128> out(again); writeStatusLows(out, 3120, 1472); out.flush(); }
+    assert(again.text == both.text);
+    StringSink zero;       // a real 0 is a real reading
+    { PieceWriter<128> out(zero); writeStatusLows(out, 0, 0); out.flush(); }
+    assert(zero.text == ",\"lowHeap\":0,\"lowBlk\":0");
+  }
+  {  // Upload reading: the heap and block at the start of the install's validation
+    StringSink none;   // heap 0 = no upload since boot
+    { PieceWriter<128> out(none); writeStatusUpload(out, 0, 0); out.flush(); }
+    assert(none.text.empty());
+    StringSink s;
+    { PieceWriter<5> out(s); writeStatusUpload(out, 9328, 8192); out.flush(); }
+    assert(s.text == ",\"uploadHeap\":9328,\"uploadBlk\":8192");
+    StringSink top;
+    { PieceWriter<128> out(top); writeStatusUpload(out, 65535, 65535); out.flush(); }
+    assert(top.text == ",\"uploadHeap\":65535,\"uploadBlk\":65535");
+  }
+  {  // The wiring (sources; the handler and the install cannot run here)
+    auto slurp = [](const char* path) {
+      std::ifstream in(path);
+      assert(in.good());
+      std::stringstream file;
+      file << in.rdbuf();
+      return file.str();
+    };
+    auto body = [](const std::string& src, const std::string& head) {   // to the function's closing "\n}\n"
+      const size_t a = src.find(head);
+      assert(a != std::string::npos);
+      const size_t b = src.find("\n}\n", a);
+      assert(b != std::string::npos);
+      return src.substr(a, b - a);
+    };
+    const std::string web = slurp("src/WebPortal.cpp"), plat = slurp("src/Platform.cpp"), plath = slurp("src/Platform.h");
+    const std::string theme = slurp("src/features/theme/ThemeWeb.cpp");
+    // The status handler writes both after the TLS gate, before the tickers, from a sibling.
+    const std::string st = body(web, "static void handleStatus() {");
+    const size_t tls = st.find("  statusTls(out);");
+    const size_t rd = st.find("  statusReadings(out);");
+    const size_t tick = st.find("smalltv::writeStatusTickers(");
+    assert(tls != std::string::npos && rd != std::string::npos && tick != std::string::npos && tls < rd && rd < tick);
+    assert(web.find("__attribute__((noinline)) static void statusReadings(") != std::string::npos);
+    const std::string sib = body(web, "__attribute__((noinline)) static void statusReadings(");
+    assert(sib.find("platformLows(heap, blk);") != std::string::npos && sib.find("smalltv::writeStatusLows(out, heap, blk);") != std::string::npos);
+    assert(sib.find("themeUploadReading(heap, blk);") != std::string::npos && sib.find("smalltv::writeStatusUpload(out, heap, blk);") != std::string::npos);
+    assert(sib.find("platformLows(heap, blk);") < sib.find("smalltv::writeStatusLows(out, heap, blk);"));   // read, then write
+    assert(sib.find("themeUploadReading(heap, blk);") < sib.find("smalltv::writeStatusUpload(out, heap, blk);"));
+    // Only on the ESP8266: the other images are not changed.
+    assert(st.find("#if defined(SMALLTV_ESP8266)\n  statusReadings(out);\n#endif") != std::string::npos);
+    // A read changes nothing: the lows start over at boot and in the clear handler only.
+    assert(st.find("platformCrashLowsReset") == std::string::npos && sib.find("platformCrashLowsReset") == std::string::npos);
+    assert(body(plat, "void platformLows(uint16_t& heap, uint16_t& blk) {").find("reset") == std::string::npos);
+    assert(body(plat, "void platformLows(uint16_t& heap, uint16_t& blk) {").find("s_lows.heap()") != std::string::npos);
+    assert(body(plat, "void platformLows(uint16_t& heap, uint16_t& blk) {").find("s_lows.block()") != std::string::npos);
+    assert(plath.find("after a status reply") == std::string::npos);   // the old comment said a read resets them
+    // The install: heap, then block, taken after the running theme is released and before the package is parsed.
+    const std::string fin = body(theme, "void finishUpload() {");
+    const size_t rel = fin.find("g_themeMode.release();");
+    const size_t heapAt = fin.find("ESP.getFreeHeap()");
+    const size_t blkAt = fin.find("platformMaxFreeBlock()");
+    const size_t load = fin.find("package.load(");
+    assert(rel != std::string::npos && heapAt != std::string::npos && blkAt != std::string::npos && load != std::string::npos);
+    assert(rel < heapAt && heapAt < blkAt && blkAt < load);
+    assert(fin.find("ESP.getFreeHeap()", heapAt + 1) == std::string::npos);   // one reading per install
+    // Each value from its own source, held in 16 bits (the clamp keeps a large value from wrapping), ESP8266 only.
+    assert(fin.find("#if defined(SMALLTV_ESP8266)\n  // The reading asked for on #130") != std::string::npos);
+    assert(fin.find("  uploadHeap = uint16_t(std::min<uint32_t>(ESP.getFreeHeap(), 65535u));\n") != std::string::npos);
+    assert(fin.find("  uploadBlk = uint16_t(std::min<uint32_t>(platformMaxFreeBlock(), 65535u));\n") != std::string::npos);
+    assert(theme.find("uint16_t uploadHeap = 0, uploadBlk = 0;") != std::string::npos);   // the two values: 4 bytes, 0 = none yet
+    const std::string acc = body(theme, "void themeUploadReading(uint16_t& heap, uint16_t& blk) {");
+    assert(acc.find("heap = uploadHeap;") != std::string::npos && acc.find("blk = uploadBlk;") != std::string::npos);
   }
   std::printf("status reply tests passed (%d replies, byte for byte)\n", checked);
   return 0;

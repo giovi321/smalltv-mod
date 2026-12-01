@@ -1129,6 +1129,95 @@ fetched before its interval is up. The manifest is read straight from the packag
 layer at a time, and no list in the engine needs one large block of memory;
 on the ESP8266 that is what makes this fit beside the web server.
 
+**A theme that leaves too little memory is refused (ESP8266 only).** Under the
+shared Wi-Fi reserve (`WifiReserveFreeHeap` in `WifiReserve.h`, with the numbers
+it comes from, and the parser's own block limit `ThemeMode::ParseLargestBlock`)
+the Wi-Fi code of the SDK can run out of memory and crash the device. The
+measurement behind the reserve showed that the free heap separates clean runs
+from crashes and that the largest block does not; the block limit is the one
+the parser needs anyway, and it also catches heap that is free but split into
+small pieces. Two checks keep a theme above it:
+
+1. *Before the engine builds the theme.* The package is parsed, so the firmware
+   knows how many bytes the engine is about to add: a state for every layer, and
+   one string for every text longer than 15 characters (`ThemeFootprint.h`; the
+   strings grow in steps of 15, 30, 60, 120 characters, and the estimate takes
+   the step, and the longest a `{WEEKDAY}` or `{MONTH}` can be). If the free
+   heap minus that is under the reserve (5,120 B), or the largest block is
+   under the parser's limit (1,536 B), the theme is refused at once, before
+   the heap goes down. The estimate is held to the engine's own numbers by a
+   host test. It does not count fetched values, so on a reload (which keeps
+   the values it fetched before) the second check is what covers them.
+2. *After the first frame*, for 8 seconds, and again once when the first
+   fetched values change the texts: the same two limits on the real heap. It
+   catches what the estimate cannot know, such as a fetched value that makes a
+   text longer. The 8 seconds are the time the theme is on screen: if a
+   carousel page change frees the theme before they are over (a dwell of 5 s,
+   say), the time so far is kept and the next visit goes on from there.
+
+A refused theme is dropped, and the settings no longer name it (no later boot
+tries it again). `/api/status` carries `themeError` ("not enough memory to run
+this theme"), which the Status tab shows as a "Theme" line. The device does not
+restart. What the screen shows depends on how the theme was chosen:
+
+- After a select in the web UI, the screen goes back to the mode it had before
+  the select (and to the theme that was set before, if there was one).
+- At boot, or when nothing is remembered (the settings were changed another way
+  since the select), the mode stays, the theme ID is cleared and the screen
+  shows the reason.
+- In the carousel the theme's tick is removed.
+
+The settings are put right at the top of the next loop, not inside the theme's
+frame. Choosing any theme clears the message, and so does installing or
+removing the refused theme; installing or removing another theme does not.
+
+A theme that has passed the checks since the boot is a different case. A
+settings save, a web request, an install or a carousel page change can free
+it, and it is loaded again at the next frame. If the heap of that moment is too
+short, the cause is that moment and not the theme: the screen shows "Waiting
+for free memory", the settings stay as they are, and the load is tried again
+every 5 seconds until it fits. The same holds when a reload is short of heap
+after its first frame. Installing or removing another theme does not make its
+next load count as a first one.
+
+A theme that the settings already held at boot (it passed and was saved in an
+earlier boot) is treated in between:
+
+- If it is refused by the check before the build, the settings are put right as
+  for any first load. That check is deterministic for the package against the
+  heap of that boot, so a theme that never fits is taken out of the settings at
+  the first boot.
+- If it is refused by the watch after the load, or by the check after the first
+  fetched values, it waits like a reload: the settings stay as they are, and it
+  is tried again every 5 seconds. A dip of the heap in the first seconds (a
+  request, a fetch) does not take a working theme out of the settings. Its
+  retry counts as a reload.
+
+A first load in the same boot (a select or an install, as opposed to a reload
+after the theme was freed) keeps the rule above. Its second check, after the
+first fetched values change the texts, is a refusal like the first one: it
+takes the theme out of the settings, also when the pick had already been saved,
+and the previous mode comes back after a select.
+
+`tools/make_oom_theme.py` writes test packages of any size, with an optional
+data source. Its default, 32 layers of 65 characters, is the size that crashed
+a plain 3.8.0 device (issue #132). Since #139 and #141 gave the heap about
+8.9 KB back, that package leaves about 8 KB and is let through; 32 layers of
+128 characters is the package that the first check refuses (the numbers are in
+the pull request of this check).
+
+**Choosing a theme is saved after it has loaded.** `POST /api/themes/select`
+changes the live selection at once (the screen, `/api/themes` and
+`/api/config` show it) but does not write the setting. It is written when the
+theme has loaded and passed the memory check (a few seconds on the ESP8266, the
+first drawn frame on the other boards). A theme that crashes the device while it
+loads therefore does not come back at the next boot. Two things follow: a
+restart in those first seconds brings back the old theme, and a settings save
+made in them (for another setting) saves the new theme with it. The save runs
+at the top of the next loop, not inside the theme's frame. If it fails, the
+theme goes on running and the Status tab says that the setting was not saved
+(the old setting comes back at the next restart).
+
 The engine holds a bounded entry index and layer state in RAM. Compositing uses
 row buffers, not a 115,200-byte framebuffer. Static scenes produce no display
 writes after the first draw. Clock text is compared when wall time changes;

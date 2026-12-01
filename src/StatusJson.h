@@ -46,6 +46,7 @@ struct StatusData {
   const char* tz = "";
   const char* sun = "";         // today's sunrise-sunset; left out when empty
   const char* ha = "";          // why Home Assistant is not as set: memory, safe or reboot; left out when empty
+  const char* themeError = "";  // why a theme was refused (not enough memory), or that the save of a picked theme failed (the theme runs); left out when empty
   bool connected = false, synced = false, night = false, nightHeld = false, clockFresh = false;
   int rssi = 0;
   int bl = 0;                   // backlight level now, 0..255
@@ -167,6 +168,7 @@ template <class Out> void writeStatusHead(Out& out, const StatusData& d) {
   if (d.sun[0]) member(out, PSTR(",\"sun\":"), d.sun);
   member(out, PSTR(",\"bl\":"), d.bl);
   if (d.ha[0]) member(out, PSTR(",\"ha\":"), d.ha);
+  if (d.themeError[0]) member(out, PSTR(",\"themeError\":"), d.themeError);
   const StatusWg& w = d.wg;
   member(out, PSTR(",\"wg\":{\"compiledIn\":"), w.compiledIn);
   member(out, PSTR(",\"enabled\":"), w.enabled);
@@ -250,6 +252,26 @@ template <class Out> void writeStatusTls(Out& out, uint32_t free, uint32_t block
   member(out, PSTR(",\"block\":"), block);
   member(out, PSTR(",\"skipped\":"), skipped);
   jsonout::raw(out, PSTR("}"));
+}
+
+// `,"lowHeap":N,"lowBlk":N`: the lowest free heap and the lowest largest block
+// since boot or the last POST /api/crash/clear (ESP8266 images; the 100 ms
+// sampler in Platform.cpp), live, so a run without a crash can show them. Until
+// now they were readable only inside `lastCrash`. 0xFFFF means "no sample yet":
+// that key is left out. Reading the status does not reset them.
+template <class Out> void writeStatusLows(Out& out, uint16_t heap, uint16_t blk) {
+  if (heap != 0xFFFF) statusout::member(out, PSTR(",\"lowHeap\":"), heap);
+  if (blk != 0xFFFF) statusout::member(out, PSTR(",\"lowBlk\":"), blk);
+}
+
+// `,"uploadHeap":N,"uploadBlk":N`: the free heap and the largest block at the
+// start of the validation in finishUpload() (after the running theme is
+// released, with the upload buffer still held), from the last theme install
+// since boot. Left out until one has happened (`heap` 0).
+template <class Out> void writeStatusUpload(Out& out, uint16_t heap, uint16_t blk) {
+  if (!heap) return;
+  statusout::member(out, PSTR(",\"uploadHeap\":"), heap);
+  statusout::member(out, PSTR(",\"uploadBlk\":"), blk);
 }
 
 // `,"tickers":[...]`, row i from rowAt(i).

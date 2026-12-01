@@ -153,7 +153,7 @@ On the ESP8266 the record has more keys:
 
 - `heap` and `maxBlock`: free memory and the largest free block at the crash
 - `failSize` and `failAddr`: the size and caller of the last allocation that failed. These identify an out-of-memory crash
-- `lowHeap` and `lowBlk`: the lowest values seen since boot or since the last clear. The free heap is sampled every 100 ms and the largest block once a second, so a shorter dip of the block can be missed. A short dip right before the crash can therefore be missing from both, and `lowBlk` can be larger than `lowHeap` because the two lows come from different moments
+- `lowHeap` and `lowBlk`: the lowest values seen since boot or since the last clear. The free heap is sampled every 100 ms and the largest block once a second, so a shorter dip of the block can be missed. A short dip right before the crash can therefore be missing from both, and `lowBlk` can be larger than `lowHeap` because the two lows come from different moments. The same two values are also in the top level of `GET /api/status` while the device runs, so a long run without a crash can be read too
 - `trace`: up to eight code addresses from the stack, to look up in the image's `.elf`. If the crash happened inside the TLS (BearSSL) code, the trace starts on the main stack and leaves out the BearSSL frames, because the core hands over the main stack's pointer and prints the BearSSL stack only on the serial port
 - `more`: how many older crashes were never cleared. A hardware-watchdog record has no other detail but still carries this key
 

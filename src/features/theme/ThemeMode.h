@@ -4,6 +4,9 @@
 #include "Mode.h"
 #include "ThemePackage.h"
 #include "ThemeData.h"
+#include "ThemeMargin.h"
+#include "ThemeRefusal.h"
+#include "ThemeSelection.h"
 #include <LittleFS.h>
 #include <memory>
 #include <vector>
@@ -33,7 +36,9 @@ class ThemeMode : public DisplayMode {
     engine_.invalidate();
     messageDrawn_ = false;
   }
-  const String& error() const { return error_; }
+  // The load error, or when there is none the text of a refusal for lack of
+  // memory (GET /api/themes shows it).
+  const String& error() const { return error_.length() ? error_ : refusal_; }
   // What parsing a package needs: its peak heap (tests/theme/test_memory.cpp
   // holds the examples to 5 KB) plus about 1 KB that the network code may
   // claim meanwhile, and blocks of up to 1 KB (the same test's
@@ -56,9 +61,86 @@ class ThemeMode : public DisplayMode {
   static constexpr uint32_t RequestFreeHeap = 8192;
   static constexpr uint32_t RequestLargestBlock = 3072;
   void freeForRequest() override { release(RequestFreeHeap, RequestLargestBlock); }
+  // The refusal for lack of memory (ThemeMargin.h), "" when there is none. It
+  // lives in RAM only: not in the settings, and it survives unload() because
+  // the settings fix that follows a refusal changes the selection.
+  const String& refusal() const { return refusal_; }
+  // The mode and theme the select request replaced, kept until the theme is
+  // loaded: a refusal puts them back (ThemeRefusal.h).
+  // While an earlier pick still waits to be saved, the previous theme stays
+  // the last one that passed: a refusal of this pick must not save the earlier one.
+  void rememberPrevious(uint8_t mode, const String& id) {
+    if (hasPrev_ && pending_.pending()) return;
+    hasPrev_ = true;
+    prevMode_ = mode;
+    prevId_ = id;
+  }
+  // An install or delete of the theme `id` lets it try again: its pass is
+  // forgotten, and the refusal is cleared if it was that theme's. Any other
+  // theme's refusal and pass stay (installing an unrelated theme must not turn
+  // the running theme's next reload into a first load).
+  void forgetRefusal(const char* id) {
+    passedTheme_.forget(id);
+    if (refusedId_ == id) { refusal_ = ""; refusedId_ = ""; }
+  }
+  // A new select of `id`: whatever refusal is shown goes (the selection moved
+  // on), and the picked theme's next load is a first load.
+  void clearRefusal(const char* id) {
+    refusal_ = "";
+    refusedId_ = "";
+    passedTheme_.forget(id);
+  }
+  // The load of the picked theme passed, but the save of the setting failed
+  // (appThemeAccepted in main.cpp): say so in /api/themes and /api/status. The
+  // old setting stays in flash, and comes back at the next boot. The theme
+  // runs, so the web UI words this text apart from a refusal (webui.html,
+  // themeNote); it matches on this exact text.
+  void saveFailed() {
+    refusal_ = "could not save the selected theme";
+    refusedId_ = "";
+  }
+  // The select request picked this theme but did not save the setting: it is
+  // saved once the theme has loaded and passed the memory check, so a crash
+  // during the first load does not bring the theme back at the next boot
+  // (ThemeSelection.h).
+  void saveAfterLoad(const String& id) { pending_.pick(id.c_str()); }
+  // main.cpp's loop() calls this at the top, before the active mode's
+  // service(), on every board. When the pick has loaded and passed, service()
+  // only asks for the save (acceptSelection): the save is deep (about 2.2 KB of
+  // stack through LittleFS), so it does not run under service()'s frame. Here
+  // it runs once, if the live selection is still that theme and no newer pick
+  // waits (a request may have run in between).
+  void applyAccepted(const Settings& s);
+#if defined(SMALLTV_FAMILY_ESP8266)
+  // main.cpp's loop() calls this before the active mode's service(). A refusal
+  // inside service() only drops the theme and asks for the settings fix here:
+  // the fix saves the settings (about 2.2 KB of stack through LittleFS), and
+  // doing that under service()'s own 496 B frame put the chain at about 3.1 KB.
+  void applyRefusal(const Settings& s);
+#endif
  private:
   void unload();
   void refreshData();
+  void acceptSelection(const Settings& s);
+  void dropPackage();   // what release() frees: the package, the file and the engine's theme
+#if defined(SMALLTV_FAMILY_ESP8266)
+  bool refusedBeforeBuild(smalltv::Theme& theme);   // true: the theme was refused and dropped
+  bool checkMargin();   // true: the theme was refused and dropped
+  void refuseForMemory(bool beforeBuild);
+  smalltv::MarginWatch marginWatch_;
+  bool fetchWatched_ = false;   // the first fetched values of this load restarted the watch
+  bool refusalPending_ = false;   // a refusal waits for applyRefusal()
+#endif
+  smalltv::PendingSelection pending_;
+  // Which theme passed its memory check since the boot: a refusal of its
+  // reload leaves the settings alone (ThemeRefusal.h). Survives unload().
+  smalltv::PassedTheme passedTheme_;
+  // A reload that the memory check refused waits here, then tries again.
+  smalltv::LoadRetry retry_;
+  bool hasPrev_ = false;
+  uint8_t prevMode_ = 0;
+  String prevId_;
+  String refusal_, refusedId_;
   smalltv::Engine engine_;
   std::unique_ptr<ThemeFile> file_;
   std::unique_ptr<smalltv::Package> package_;
@@ -73,6 +155,7 @@ class ThemeMode : public DisplayMode {
   // Set by release(): the next load of the same theme keeps the data state.
   bool keepData_ = false;
   bool attempted_ = false, messageDrawn_ = false;
+  bool acceptPending_ = false;   // a pick passed: applyAccepted() saves it
 };
 extern ThemeMode g_themeMode;
 #endif

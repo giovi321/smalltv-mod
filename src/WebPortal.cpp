@@ -36,6 +36,7 @@
 #if WITH_THEME
 #include "features/theme/ThemeDataClient.h"
 #include "features/theme/ThemeWeb.h"
+#include "features/theme/ThemeMode.h"
 #endif
 #include "SettingsTransaction.h"
 #if WITH_HA
@@ -398,6 +399,19 @@ __attribute__((noinline)) static void statusTls(smalltv::PieceWriter<128>& out) 
   const TlsGateStats& g = tlsGateStats();
   smalltv::writeStatusTls(out, g.free, g.block, g.skipped);
 }
+#if defined(SMALLTV_ESP8266)
+// The heap readings (lows since boot; heap and block at the last install's
+// validation); a sibling for the same reason as statusFetch. Reads only.
+__attribute__((noinline)) static void statusReadings(smalltv::PieceWriter<128>& out) {
+  uint16_t heap, blk;
+  platformLows(heap, blk);
+  smalltv::writeStatusLows(out, heap, blk);
+#if WITH_THEME
+  themeUploadReading(heap, blk);
+  smalltv::writeStatusUpload(out, heap, blk);
+#endif
+}
+#endif
 static void handleStatus() {
   if (!requireAuth()) return;
   const String ssid = netSSID(), ip = netIP();
@@ -439,6 +453,12 @@ static void handleStatus() {
   const char* haNote = haProblem(haWanted(*S));
   d.ha = haNote ? haNote : "";
 #endif
+#if WITH_THEME
+  // Set when a theme was refused for lack of memory (ThemeMargin.h); the text
+  // stays until the next select, install or removal of that theme.
+  const String& themeRefusal = g_themeMode.refusal();
+  d.themeError = themeRefusal.c_str();
+#endif
 
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json", "");
@@ -457,6 +477,9 @@ static void handleStatus() {
   statusFetch(out);
 #endif
   statusTls(out);
+#if defined(SMALLTV_ESP8266)
+  statusReadings(out);
+#endif
 #if WITH_TICKER
   smalltv::writeStatusTickers(out, stocksCount(), statusTicker);
 #endif
