@@ -226,15 +226,19 @@ struct Pack {
   }
 };
 
-static bool loadPack(Pack& p) {
+// Returns nullptr, or why not.
+static const char* loadPack(Pack& p) {
   File f = LittleFS.open(RAIN_MAP_PACK_PATH, "r");
-  if (!f) return false;
+  if (!f) return "Cannot read the map";
   const size_t n = f.size();
-  p.buf = n <= smalltv::RAIN_PACK_MAX_BYTES ? (uint8_t*)malloc(n ? n : 1) : nullptr;
-  const bool ok = p.buf && f.read(p.buf, n) == n && smalltv::rainPackCheck(p.buf, n, p.info) == nullptr;
+  const char* why = nullptr;
+  if (n > smalltv::RAIN_PACK_MAX_BYTES) why = "Map file too large";
+  else if (!(p.buf = (uint8_t*)malloc(n ? n : 1))) why = "Not enough memory to read the map";
+  else if ((size_t)f.read(p.buf, n) != n) why = "Cannot read the map";
+  else why = smalltv::rainPackCheck(p.buf, n, p.info);   // the file's own fault, as an upload's
   f.close();
-  if (!ok) { free(p.buf); p.buf = nullptr; }
-  return ok;
+  if (why) { free(p.buf); p.buf = nullptr; }
+  return why;
 }
 
 // An edge the clip to the map box made (along a side of the box): no coast there.
@@ -290,6 +294,37 @@ struct Points {
   }
 };
 
+// Where an edge a-b crossing row y starts the fill: pixel ceil(x) of the
+// crossing x, 0 for one at or left of the screen, -1 for one right of it.
+static inline int fillPixel(float x) { return x >= W ? -1 : (x <= 0 ? 0 : (int)ceilf(x)); }
+
+// Each held value is within d = 1/16 px of the exact one, so the crossing
+// from the held ends is within d + (|dx| + 2d) * 2d / (|dy| - 2d) px of the
+// exact crossing (dx, dy: the held edge; the exact ends lie on the same sides
+// of the row). On a near-flat edge that is many pixels: an edge from
+// (0, 9.99) to (200, 10.05) crosses row 10 at x 33, its held ends at x 100.
+// When the pixel the fill starts at could differ anywhere within the bound,
+// or the edge rises less than 4d, both ends are projected again from the
+// map file: the crossing is then the one the exact positions give.
+static int crossingPixel(const Points& pts, uint16_t a, uint16_t b, int y) {
+  float x1, y1, x2, y2;
+  const int16_t* pa = pts.xy + 2 * a;
+  const int16_t* pb = pts.xy + 2 * b;
+  if (!isFar(pa[0]) && !isFar(pa[1]) && !isFar(pb[0]) && !isFar(pb[1]) && abs(pb[1] - pa[1]) >= 4) {
+    x1 = (float)pa[0] / FIX; y1 = (float)pa[1] / FIX;
+    x2 = (float)pb[0] / FIX; y2 = (float)pb[1] / FIX;
+    const float x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
+    const float d = 1.0f / FIX;
+    const float err = d + (fabsf(x2 - x1) + 2 * d) * 2 * d / (fabsf(y2 - y1) - 2 * d)
+                      + 1e-3f + fabsf(x) * 1e-5f;   // and float rounding
+    const int lo = fillPixel(x - err), hi = fillPixel(x + err);
+    if (lo == hi) return lo;   // the same pixel wherever the exact crossing lies
+  }
+  pts.project(a, x1, y1);
+  pts.project(b, x2, y2);
+  return fillPixel(x1 + (y - y1) * (x2 - x1) / (y2 - y1));
+}
+
 // Draws the layer and writes it to L.path. Returns nullptr, or why not.
 static const char* build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const MapKey& key) {
   const uint32_t t0 = millis();
@@ -323,17 +358,14 @@ static const char* build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L,
       const uint16_t first = smalltv::rainPackU16(rg), count = smalltv::rainPackU16(rg + 2);
       for (uint16_t j = 0; j < count; j++) {
         const uint16_t a = first + j, b = first + (j + 1) % count;
-        if ((xy[2 * a + 1] <= yFix) == (xy[2 * b + 1] <= yFix)) continue;
+        const int16_t ya = xy[2 * a + 1], yb = xy[2 * b + 1];
+        if ((ya <= yFix) == (yb <= yFix)) continue;
         const int16_t xa = xy[2 * a], xb = xy[2 * b];
         if (xa >= W * FIX && xb >= W * FIX) continue;   // crosses right of the screen
         int c = 0;                                       // both at or left of 0: from 0
         if (xa > 0 || xb > 0) {
-          float x1, y1, x2, y2;
-          pts.at(a, x1, y1);
-          pts.at(b, x2, y2);
-          const float x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
-          if (x >= W) continue;
-          c = x <= 0 ? 0 : (int)ceilf(x);
+          c = crossingPixel(pts, a, b, y);
+          if (c < 0) continue;                           // right of the screen
         }
         if (c < W) flip[c >> 3] ^= (uint8_t)(1u << (c & 7));
       }
@@ -346,7 +378,9 @@ static const char* build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L,
     if ((y & 15) == 15) yield();
   }
 
-  // Coast and lake shores, then the borders over them.
+  // Coast and lake shores, then the borders over them. (RAIN_MAP_FILL_ONLY:
+  // a test build that checks the fill, which the coast drawn over it hides.)
+#ifndef RAIN_MAP_FILL_ONLY
   for (int pass = 0; pass < 2; pass++) {
     for (uint16_t r = 0; r < nr; r++) {
       const uint8_t* rg = pk.ring(r);
@@ -364,6 +398,10 @@ static const char* build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L,
       }
     }
   }
+#else
+  (void)line;
+  (void)boxEdge;
+#endif
   free(xy);
 
   bool ok = false;
@@ -397,7 +435,8 @@ static bool layerReady(Layer& L, const MapKey& want, ProjFn proj, const void* ct
     if (same) { L.key = want; L.ok = true; L.failed = false; return true; }
   }
   Pack pk;
-  const char* why = loadPack(pk) ? build(pk, proj, ctx, L, want) : "Not enough memory to read the map";
+  const char* why = loadPack(pk);
+  if (!why) why = build(pk, proj, ctx, L, want);
   free(pk.buf);
   if (why) {
     L.why = why;

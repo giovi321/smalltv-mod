@@ -71,7 +71,7 @@ void rainMapRemove();
 // The installed map, if any (false: none, or unreadable).
 bool rainMapInfo(smalltv::RainPackInfo& info, size_t& bytes);
 uint32_t rainMapBuildMs();        // last raster build time
-// Why the last build of a layer failed (no heap, no room on LittleFS), or
-// nullptr when it did not. Reset when a map is installed or removed.
+// Why the last build of a layer failed (no heap, no room on LittleFS, a map
+// file it cannot read), or nullptr when it did not. Reset when a map is installed or removed.
 const char* rainMapBuildError();
 const char* radarMapBuildError();
