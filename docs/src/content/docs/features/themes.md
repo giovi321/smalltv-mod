@@ -1180,10 +1180,25 @@ every 5 seconds until it fits. The same holds when a reload is short of heap
 after its first frame. Installing or removing another theme does not make its
 next load count as a first one.
 
-The exception is a first load (a boot, or a new pick, as opposed to a reload
-after the theme was freed). Its second check, after the first fetched values
-change the texts, is a refusal like the first one: it takes the theme out of
-the settings, also when the pick had already been saved.
+A theme that the settings already held at boot (it passed and was saved in an
+earlier boot) is treated in between:
+
+- If it is refused by the check before the build, the settings are put right as
+  for any first load. That check is deterministic for the package against the
+  heap of that boot, so a theme that never fits is taken out of the settings at
+  the first boot.
+- If it is refused by the watch after the load, or by the check after the first
+  fetched values, it waits like a reload: the settings stay as they are, and it
+  is tried again every 5 seconds. A dip of the heap in the first seconds (a
+  request, a fetch) does not take a working theme out of the settings. Its
+  retry counts as a reload.
+
+A first load in the same boot (a select or an install, as opposed to a reload
+after the theme was freed) keeps the rule above. Its second check, after the
+first fetched values change the texts, is a refusal like the first one: it
+takes the theme out of the settings, also when the pick had already been saved,
+and the previous mode comes back after a select.
+
 `tools/make_oom_theme.py` writes test packages of any size, with an optional
 data source. Its default, 32 layers of 65 characters, is the size that crashed
 a plain 3.8.0 device (issue #132). Since #139 and #141 gave the heap about

@@ -55,10 +55,25 @@ inline bool afterRefusal(Selection& current, bool hasPrev, uint8_t prevMode, con
 // checks. If that reload is refused, the cause is the heap of this moment, not
 // the theme: it passed before. A refusal of a reload leaves the settings alone
 // and is a wait (LoadRetry below): the theme is tried again after a delay.
-// A first load (a boot, a new pick, an install or delete of the theme) that is
+// A first load (a new pick, an install or delete of the theme) that is
 // refused still goes to afterRefusal().
+//
+// The theme the settings held at boot is between the two. It passed and was
+// saved in an earlier boot, but not yet in this one. The check before the build
+// is deterministic for that package against that boot's heap, so a theme that
+// never fits is still taken out of the settings by it. A watch after the load
+// reads the heap of those seconds (a request, a fetch, a Wi-Fi scan), so its
+// refusal is a wait for this theme, as for a reload.
 class PassedTheme {
  public:
+  // setup(): `id` is the theme the settings hold at boot ("" for none).
+  void heldAtBoot(const char* id) { boot_ = id; }
+  // Does a refusal of the load of `id` only make it wait? A reload always
+  // does. The theme of the boot does when a watch refuses it, not when the
+  // check before the build does.
+  bool waitsOnRefusal(const char* id, bool beforeBuild) const {
+    return reload_ || (!beforeBuild && !boot_.empty() && boot_ == id);
+  }
   // A load of `id` is about to start: is it a reload of the theme that passed?
   void loadStarts(const char* id) { reload_ = !id_.empty() && id_ == id; }
   bool reload() const { return reload_; }
@@ -72,6 +87,7 @@ class PassedTheme {
   // load, whose refusal would take it out of the settings.
   void forget(const char* id) {
     if (id_ == id) id_.clear();
+    if (boot_ == id) boot_.clear();   // chosen or installed again: a first load of this boot
   }
   // The settings after a refusal; true when they changed and are to be saved.
   bool refused(Selection& current, bool hasPrev, uint8_t prevMode, const std::string& prevId,
@@ -83,6 +99,7 @@ class PassedTheme {
 
  private:
   std::string id_;
+  std::string boot_;   // the theme the settings held at boot, until it is chosen or installed again
   bool reload_ = false;
 };
 

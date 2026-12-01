@@ -126,7 +126,7 @@ class ThemeMode : public DisplayMode {
 #if defined(SMALLTV_FAMILY_ESP8266)
   bool refusedBeforeBuild(smalltv::Theme& theme);   // true: the theme was refused and dropped
   bool checkMargin();   // true: the theme was refused and dropped
-  void refuseForMemory();
+  void refuseForMemory(bool beforeBuild);
   smalltv::MarginWatch marginWatch_;
   bool fetchWatched_ = false;   // the first fetched values of this load restarted the watch
   bool refusalPending_ = false;   // a refusal waits for applyRefusal()

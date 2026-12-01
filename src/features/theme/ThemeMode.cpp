@@ -45,7 +45,10 @@ constexpr uint32_t LoadFreeHeap = ThemeMode::ParseFreeHeap;
 constexpr uint32_t LoadLargestBlock = ThemeMode::ParseLargestBlock;
 const char* const WaitingForMemory = "Waiting for free memory";
 }
-void ThemeMode::begin(const Settings&) {
+void ThemeMode::begin(const Settings& s) {
+  // The theme the settings hold now passed and was saved in an earlier boot: a
+  // watch that refuses it in this boot makes it wait (ThemeRefusal.h).
+  passedTheme_.heldAtBoot(s.themeId.c_str());
   LittleFS.mkdir("/themes");
   // An interrupted install leaves its staging file behind; boot is the one
   // point it is safe to remove without racing a request in progress.
@@ -70,6 +73,7 @@ void ThemeMode::unload() {
   attempted_ = messageDrawn_ = keepData_ = false;
   error_ = "";
   retry_.cancel();   // a wait belongs to the theme that was loaded, not to the next one
+  acceptPending_ = false;   // so does a save that was due for it
 #if defined(SMALLTV_FAMILY_ESP8266)
   marginWatch_.drop();   // the time kept for a released theme is not the next theme's
 #endif
@@ -170,19 +174,24 @@ void ThemeMode::invalidate(const Settings& s) {
 __attribute__((noinline)) static void dropTheme(smalltv::Theme& theme) {
   smalltv::Theme gone(std::move(theme));
 }
-// Drops the theme for lack of memory, the way release() does.
+// Drops the theme for lack of memory, the way release() does. `beforeBuild` is
+// true for the check before the engine builds the theme, false for the watch.
 //  - A reload of a theme that passed is only a wait: the cause is the heap of
-//    this moment, not the theme. The settings stay as they are, the fetched
-//    values stay for the retry, and the load is tried again after
-//    LoadRetry::DelayMs (the screen says "Waiting for free memory").
+//    this moment, not the theme. So is a watch's refusal of the theme the
+//    settings held at boot (it passed in an earlier boot). The settings stay
+//    as they are, the fetched values stay for the retry, and the load is
+//    tried again after LoadRetry::DelayMs (the screen says "Waiting for free
+//    memory"). The retry counts as a reload, so a short heap before its build
+//    is a wait too.
 //  - Anything else is a refusal: the app is told to put the settings right
 //    (main.cpp), so no boot loads the theme again. The heap is free again
 //    before that call, which saves the settings. `loadedId_` and `attempted_`
 //    stay as they are, so the refused theme is not loaded again at the next
 //    frame.
 // Nothing here ends the program: the device goes on with the previous mode.
-__attribute__((noinline)) void ThemeMode::refuseForMemory() {
-  if (passedTheme_.reload()) {
+__attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
+  if (passedTheme_.waitsOnRefusal(loadedId_.c_str(), beforeBuild)) {
+    passedTheme_.passed(loadedId_.c_str());   // its retry is a reload
     dropPackage();
     error_ = WaitingForMemory;
     retry_.wait(millis());   // attempted_ is false again: the load starts when the delay is over
@@ -236,7 +245,7 @@ __attribute__((noinline)) bool ThemeMode::refusedBeforeBuild(smalltv::Theme& the
   const smalltv::MarginLimits limits{WifiReserveFreeHeap, ParseLargestBlock};
   if (!smalltv::tooBigToBuild(ESP.getFreeHeap(), platformMaxFreeBlock(), uint32_t(smalltv::engineBytes(theme)), limits)) return false;
   dropTheme(theme);
-  refuseForMemory();
+  refuseForMemory(true);
   return true;
 }
 // One reading of the margin per frame while the watch is on (ThemeMargin.h).
@@ -251,7 +260,7 @@ __attribute__((noinline)) bool ThemeMode::checkMargin() {
     }
     return false;
   }
-  refuseForMemory();
+  refuseForMemory(false);
   return true;
 }
 #endif
