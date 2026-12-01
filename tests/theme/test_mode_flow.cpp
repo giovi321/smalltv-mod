@@ -414,6 +414,19 @@ static void testTheWaitMessageIsDrawnOnceWhileTheTextStays() {
   CHECK(lastText() == Waiting);
   CHECK(cfg.themeId == Heavy && saves == 0);
 }
+// A settings change or a mode switch (invalidate) may have changed the screen:
+// the message is drawn again after it.
+static void testTheWaitMessageIsDrawnAgainAfterAnInvalidate() {
+  reset(MODE_THEME, Heavy);
+  frames(9000);
+  g_themeMode.release(UINT32_MAX);
+  noRoomFor(Heavy);
+  frames(2000);
+  CHECK(waitingDraws() == 1);
+  appInvalidate();
+  frames(2000);
+  CHECK(waitingDraws() == 2);
+}
 // What the theme drew over the message is covered by the message again.
 static void testTheWaitMessageIsDrawnAgainAfterTheThemeDrewOverIt() {
   reset(MODE_THEME, Heavy);
@@ -947,6 +960,7 @@ int main() {
   testAFailedSaveOfThePickIsSaid();
   testASettingsChangeEndsTheWait();
   testTheWaitMessageIsDrawnOnceWhileTheTextStays();
+  testTheWaitMessageIsDrawnAgainAfterAnInvalidate();
   testTheWaitMessageIsDrawnAgainAfterTheThemeDrewOverIt();
   testANewErrorIsDrawnAfterAWait();
   testAnotherThemeStartsItsOwnWatch();
