@@ -99,6 +99,10 @@ function rmPack(layers,b,id,tol){
   first+=r.pts.length});
  return {buf:buf,points:np,rings:rings.length,tol:tol};
 }
+// An upload's reply says when a layer could not be drawn: the map is kept
+// and tried again later. (Here, not in webui.html: only the Pro serves this.)
+function rmErr(d){var e=[];if(d&&d.rainError)e.push('rain radar: '+d.rainError);if(d&&d.radarError)e.push('plane radar: '+d.radarError);
+ return e.length?'. Not drawn yet ('+e.join('; ')+'); the device tries again later.':''}
 function rmBuild(){
  var st=$('rainMapStatus'),btn=$('rainMapBtn'),b,id=Math.floor(Date.now()/1000),layers=[];
  btn.disabled=true;
@@ -117,7 +121,7 @@ function rmBuild(){
   var fd=new FormData();fd.append('map',new Blob([pk.buf],{type:'application/octet-stream'}),'map.rmap');
   st.textContent='Sending the map to the device…';
   return j('/api/rain/map',{method:'POST',body:fd});
- }).then(function(d){rmShow(d);toast(rmErr(d)?'Map installed, but not drawn yet':'Map installed')})
+ }).then(function(d){rmShow(d);var e=rmErr(d);if(e)st.textContent+=e;toast(e?'Map installed, but not drawn yet':'Map installed')})
  .catch(function(e){st.textContent=e.message;toast(e.message)})
  .finally(function(){btn.disabled=false});
 }

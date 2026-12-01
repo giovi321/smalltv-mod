@@ -141,17 +141,20 @@ if(process.env.RAIN_MAP_DATA){
  ctx.rmShow(null);
  assert.equal(els.radarShowMapRow.style.display,'none','no answer: hidden');
  for(const id of ['rainShowMapRow','radarShowMapRow'])assert.ok(html.includes('id="'+id+'" style="display:none"'),id+' starts hidden');
- // An upload whose layer could not be drawn says which, and why.
+ // An upload whose layer could not be drawn says which, and why. The
+ // builder adds it to the status after the upload; the page, which every
+ // board carries, has none of it.
  const map={supported:true,present:true,points:4,bytes:2048,box:[46.89,-5.99,49.89,-2.99],homeInside:true,radarInside:true};
- ctx.rmShow(Object.assign({rainBuilt:true,radarBuilt:true},map));
- assert.doesNotMatch(els.rainMapStatus.textContent,/Not drawn/,'both drawn: no warning');
- ctx.rmShow(Object.assign({rainBuilt:false,radarBuilt:true,rainError:'Not enough memory to draw the map'},map));
- assert.match(els.rainMapStatus.textContent,/Not drawn yet \(rain radar: Not enough memory to draw the map\)/);
- assert.doesNotMatch(els.rainMapStatus.textContent,/plane radar:/,'only the layer that failed');
- ctx.rmShow(Object.assign({rainBuilt:false,radarBuilt:false,rainError:'a',radarError:'Not enough storage to draw the map'},map));
- assert.match(els.rainMapStatus.textContent,/rain radar: a; plane radar: Not enough storage/);
+ assert.equal(ctx.rmErr(Object.assign({rainBuilt:true,radarBuilt:true},map)),'','both drawn: no warning');
+ const one=ctx.rmErr(Object.assign({rainBuilt:false,radarBuilt:true,rainError:'Not enough memory to draw the map'},map));
+ assert.match(one,/Not drawn yet \(rain radar: Not enough memory to draw the map\)/);
+ assert.doesNotMatch(one,/plane radar:/,'only the layer that failed');
+ assert.match(ctx.rmErr(Object.assign({rainBuilt:false,radarBuilt:false,rainError:'a',radarError:'Not enough storage to draw the map'},map)),
+              /rain radar: a; plane radar: Not enough storage/);
  assert.equal(ctx.rmErr(Object.assign({rainBuilt:false,radarBuilt:false},map)),'','not built, no error (outside the map): no warning');
- assert.ok(builder.includes("toast(rmErr(d)?'Map installed, but not drawn yet':'Map installed')"),'the upload toast says so too');
+ assert.ok(builder.includes("rmShow(d);var e=rmErr(d);if(e)st.textContent+=e;toast(e?'Map installed, but not drawn yet':'Map installed')"),
+           'after the upload: the status and the toast say so');
+ assert.ok(!html.includes('rmErr'),'the shared page carries none of it');
 }
 
 // The Natural Earth downloads carry no Referer (the device's address).
