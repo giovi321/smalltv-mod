@@ -89,7 +89,11 @@ __attribute__((noinline)) void ThemeMode::dropPackage() {
   file_.reset();
   engine_.setValues({});
   engine_.setTheme(smalltv::Theme{}, millis());
-  attempted_ = messageDrawn_ = false;
+  // The flag "message drawn" stays: dropping a package draws nothing, so a
+  // message on the screen is still there (a retry that is refused again does
+  // not draw it twice).
+  // What the theme drew over it is noted where it is drawn (service()).
+  attempted_ = false;
   keepData_ = true;
 }
 void ThemeMode::release(uint32_t needFree, uint32_t needLargestBlock) {
@@ -195,7 +199,7 @@ __attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
   if (passedTheme_.waitsOnRefusal(loadedId_.c_str(), beforeBuild)) {
     passedTheme_.waited(loadedId_.c_str());   // its retry is a reload; the boot theme counts its waits
     dropPackage();
-    error_ = WaitingForMemory;
+    error_ = WaitingForMemory;   // messageDrawn_ is not reset: the text on the screen is this one, or the theme has drawn over it
     retry_.wait(millis());   // attempted_ is false again: the load starts when the delay is over
     return;
   }
@@ -379,7 +383,10 @@ void ThemeMode::service(const Settings& s) {
     package_.reset();
     file_.reset();
     messageDrawn_ = false;
-  } else acceptSelection(s);
+  } else {
+    messageDrawn_ = false;   // the theme draws over a message that was on the screen
+    acceptSelection(s);
+  }
 }
 // The theme was drawn. If the select request picked it and did not save the
 // setting (ThemeSelection.h), the save is due: on the ESP8266 when the watch of

@@ -1082,7 +1082,9 @@ static void testAcceptWiring() {
   // After the frame is drawn, and not when the draw failed.
   CHECK(before(service, "smalltv::render(", "acceptSelection("));
   CHECK(before(service, "Could not read theme asset", "acceptSelection("));
-  CHECK(service.find("} else acceptSelection(s);") != std::string::npos);
+  // The accept is the else of a failed draw; the successful draw also notes
+  // that the message is no longer on the screen.
+  CHECK(service.find("} else {\n    messageDrawn_ = false;   // the theme draws over a message that was on the screen\n    acceptSelection(s);\n  }") != std::string::npos);
   const std::string accept = body(mode, "ThemeMode::acceptSelection(");
   CHECK(!accept.empty());
   const size_t acceptDef = mode.find("ThemeMode::acceptSelection(");
@@ -1368,6 +1370,12 @@ static void testDocsSayWhatTheCodeDoes() {
   CHECK(doc.find("the seventh refusal is a refusal like the first one: the settings no longer name the theme, and the screen shows the reason") != std::string::npos);
   CHECK(doc.find("A theme that has run through its watch once in this boot waits without a limit") != std::string::npos);
   CHECK(raw.find("\n\nA first load in the same boot") != std::string::npos);
+  // Follow-up: the message is drawn when it comes up, not at every retry.
+  CHECK(doc.find("The message is drawn once when it comes up, and again only after something else was drawn over it") != std::string::npos);
+  // The wiring: dropping a package does not forget the message, drawing a theme does.
+  const std::string modeSrc = slurp("src/features/theme/ThemeMode.cpp");
+  CHECK(body(modeSrc, "ThemeMode::dropPackage(").find("messageDrawn_") == std::string::npos);
+  CHECK(body(modeSrc, "void ThemeMode::service(").find("messageDrawn_ = false;   // the theme draws over a message") != std::string::npos);
 }
 
 static void testStatusWiring() {
