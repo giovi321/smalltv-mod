@@ -263,6 +263,39 @@ static void testArchipelago(Settings& s) {
   rainMapRemove();
 }
 
+// More crossings on the screen in one row than it has pixel columns: 200
+// small lakes (400 crossings) in the home row, stored before the land
+// around them. Every crossing counts, whatever the ring order, so the land
+// right of the lakes stays land.
+static void testManyLakes(Settings& s) {
+  std::vector<Ring> rings;
+  for (int i = 0; i < 200; i++) {   // tall and thin: several pixel rows high, a sliver wide
+    const double lo = HLON - 0.3 + 0.0015 * i;
+    rings.push_back({RAIN_PACK_LAKE, {{HLAT - 0.03, lo}, {HLAT - 0.03, lo + 0.0005}, {HLAT + 0.03, lo + 0.0005}, {HLAT + 0.03, lo}}});
+  }
+  rings.push_back(square(RAIN_PACK_LAND, HLAT, HLON, 0.35));
+  stage(pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, rings));
+  CHECK(rainMapInstall() == nullptr, "many lakes installed");
+  CHECK(rainMapReady(s), "many lakes drawn");
+  const auto raster = readFile(rainMapPath());
+  if (raster.size() <= (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT) return;
+  RainProj p;
+  rainProjInit(p, s);
+  float wx, ex, ex2, sx, y;
+  rainProject(p, (float)HLAT, (float)(HLON - 0.33), wx, y);
+  rainProject(p, (float)HLAT, (float)(HLON + 0.1), ex, y);
+  rainProject(p, (float)HLAT, (float)(HLON + 0.25), ex2, y);
+  rainProject(p, (float)HLAT, (float)(HLON + 0.38), sx, y);
+  const int row = (int)lroundf(y);
+  CHECK(wx > 0 && sx < TFT_WIDTH - 1, "the land's edges are on the screen");
+  CHECK(cls(raster, (int)lroundf(wx), row) == RMAP_LAND, "land west of the lakes");
+  CHECK(cls(raster, (int)lroundf(ex), row) == RMAP_LAND && cls(raster, (int)lroundf(ex2), row) == RMAP_LAND,
+        "land east of the lakes, past the 240th crossing");
+  CHECK(cls(raster, (int)lroundf(sx), row) == RMAP_SEA && cls(raster, TFT_WIDTH - 1, row) == RMAP_SEA,
+        "sea east of the land");
+  rainMapRemove();
+}
+
 // A failed build (here: no room for the layer) is not retried on every
 // frame: only after RAIN_MAP_RETRY_MS, or at once for a new key.
 static void testBuildBackoff(Settings& s) {
@@ -335,6 +368,7 @@ int main() {
   testInstallAndRaster(s);
   testRadar(s);
   testArchipelago(s);
+  testManyLakes(s);
   testBuildBackoff(s);
   testReplace(s);
   testFactoryReset(s);

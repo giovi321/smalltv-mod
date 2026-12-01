@@ -18,6 +18,7 @@ struct RainMapUploadPart {
   const uint8_t* buf;     // WRITE: the bytes of this piece
   size_t         size;    // WRITE: how many
   size_t         total;   // END: the size of the whole file
+  size_t         declared = 0;   // START: the request's Content-Length (0: unknown)
 };
 
 struct RainMapWebHooks {

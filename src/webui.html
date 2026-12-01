@@ -751,8 +751,8 @@ var rmJs=null;
 function rmLoad(){if(!rmJs)rmJs=new Promise(function(ok,no){var s=document.createElement('script');s.src='/rainmap.js';s.onload=ok;
  s.onerror=function(){rmJs=null;s.remove();no(new Error('Cannot load the map builder'))};document.head.appendChild(s)});return rmJs}
 function rmStart(){rmLoad().then(function(){rmBuild()}).catch(function(e){$('rainMapStatus').textContent=e.message;toast(e.message)})}
-// The map's controls show only on a board that has the map (an ESP32 build
-// with rain): elsewhere the checkboxes would do nothing.
+// The map's controls show only on a board that has the map (the SmallTV
+// Pro, with rain): elsewhere the checkboxes would do nothing.
 function rmShow(d){
  var st=$('rainMapStatus');if(!st)return;
  var on=!!(d&&d.supported);

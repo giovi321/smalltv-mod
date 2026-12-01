@@ -21,6 +21,9 @@ static size_t      g_got = 0;        // bytes staged
 static const char* g_why = nullptr;  // why the staged upload cannot be used
 static bool        g_hadFile = false;
 
+// A multipart request around the file: the boundaries and the part's headers.
+static const size_t FORM_SLACK = 2048;
+
 void rainMapWebBegin(const Settings& s, const RainMapWebHooks& hooks) {
   S = &s;
   H = hooks;
@@ -43,8 +46,13 @@ void rainMapWebUpload(const RainMapUploadPart& part) {
       g_latch.start(H.uploadAllowed());
       if (!g_latch.allows()) return;   // the final handler asks for the login
       LittleFS.remove(rainMapStagingPath());
-          // Room for the largest file, both layers and the reserve, before a byte
-      // is written: the rain frames make way if they hold it.
+      // The request's own length first, so a file too large for the map is
+      // refused before the room check below can delete the rain frames.
+      if (part.declared > smalltv::RAIN_PACK_MAX_BYTES + FORM_SLACK) { stageFail("Map file larger than the limit"); return; }
+      // Room for the largest file, both layers and the reserve, before a byte
+      // is written: the rain frames make way if they hold it. A file of an
+      // allowed size that then fails the check has still cost them; they are
+      // a cache, fetched again at the next refresh.
       if (!rainMapUploadRoom()) { stageFail("Not enough storage for the map"); return; }
       g_file = LittleFS.open(rainMapStagingPath(), "w");
       if (!g_file) stageFail("Cannot store the map");

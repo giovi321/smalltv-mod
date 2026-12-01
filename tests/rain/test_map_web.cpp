@@ -72,10 +72,11 @@ static bool has(const char* needle) { return g_body.find(needle) != std::string:
 // A POST: the file in pieces of `chunk` bytes (none at all: a raw body or a
 // form without the file), then the final handler. `abortAfter` >= 0: the
 // client goes away after that many pieces and the final handler never runs.
+static size_t g_declared = 0;   // the request's Content-Length at START (0: unknown)
 static void post(const std::vector<uint8_t>* file, size_t chunk = 1436, long abortAfter = -1, long lie = 0) {
   resetAnswer();
   if (file) {
-    rainMapWebUpload({RainMapUploadPart::START, nullptr, 0, 0});
+    rainMapWebUpload({RainMapUploadPart::START, nullptr, 0, 0, g_declared});
     long pieces = 0;
     for (size_t o = 0; o < file->size(); o += chunk, pieces++) {
       if (abortAfter >= 0 && pieces == abortAfter) { rainMapWebUpload({RainMapUploadPart::ABORTED, nullptr, 0, 0}); return; }
@@ -206,6 +207,18 @@ int main() {
   post(&good);
   CHECK(g_code == 400 && has("Not enough storage") && installedId() == 24, "no room at all: refused, the old map stays");
   g_fs.capacity = 0;
+
+  // A request longer than any map is refused at its start, before the room
+  // check can delete the rain frames.
+  g_fs.files["/rain/f0.raw"] = std::vector<uint8_t>(400000, 1);
+  g_fs.capacity = g_fs.used() + 60000;
+  g_declared = RAIN_PACK_MAX_BYTES + 5000;
+  post(&other);
+  g_declared = 0;
+  CHECK(g_code == 400 && has("larger than the limit") && LittleFS.exists("/rain/f0.raw"),
+        "declared too large: refused, the rain frames kept");
+  g_fs.capacity = 0;
+  LittleFS.remove("/rain/f0.raw");
 
   // A write that comes up short is reported as storage, not as size.
   g_fs.shortAfter = 10;

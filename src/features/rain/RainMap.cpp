@@ -246,19 +246,12 @@ static bool boxEdge(const Pack& p, uint16_t a, uint16_t b) {
   return false;
 }
 
-// The crossings a row keeps: only those on the screen. One left of it only
-// flips the parity the row starts with; one right of it changes nothing
-// that is drawn. So a row across a long archipelago, with many crossings
-// over the whole box, still fills right.
-static const int MAX_XS = W;
-
 static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const MapKey& key) {
   const uint32_t t0 = millis();
   const uint16_t np = pk.info.points, nr = pk.info.rings;
   uint8_t* buf = (uint8_t*)calloc(ROW_BYTES * H, 1);   // all sea
   float* xy = (float*)malloc(sizeof(float) * 2 * (np ? np : 1));
-  float* xs = (float*)malloc(sizeof(float) * MAX_XS);
-  if (!buf || !xy || !xs) { free(buf); free(xy); free(xs); return false; }
+  if (!buf || !xy) { free(buf); free(xy); return false; }
   for (uint16_t i = 0; i < np; i++) {
     const uint8_t* q = pk.point(i);
     proj(ctx, (pk.info.lat0 + smalltv::rainPackU16(q)) / 10000.0f,
@@ -268,9 +261,14 @@ static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const 
   // Land: even-odd scanline fill over the land and lake rings together, so a
   // lake (a ring inside the land) comes out as water. A pixel x is inside
   // when an odd number of crossings lie at or left of it.
+  //
+  // Only that parity matters, so a row keeps one bit per pixel column rather
+  // than a list of crossings: a crossing at x flips the fill from pixel
+  // ceil(x) on (from 0 for one at or left of the screen; one right of it
+  // changes nothing drawn). Any number of crossings fits, in any ring order.
+  uint8_t flip[(W + 7) / 8];
   for (int y = 0; y < H; y++) {
-    int n = 0;
-    bool insideAt0 = false;   // parity of the crossings left of the screen
+    memset(flip, 0, sizeof(flip));
     for (uint16_t r = 0; r < nr; r++) {
       const uint8_t* rg = pk.ring(r);
       if (rg[4] == smalltv::RAIN_PACK_BORDER) continue;
@@ -281,27 +279,18 @@ static bool build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L, const 
         if ((y1 <= y) == (y2 <= y)) continue;
         const float x1 = xy[2 * a], x2 = xy[2 * b];
         const float x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
-        if (x <= 0) insideAt0 = !insideAt0;          // fills from pixel 0 on
-        else if (x < W && n < MAX_XS) xs[n++] = x;    // at most one per pixel column matters
+        if (x >= W) continue;
+        const int c = x <= 0 ? 0 : (int)ceilf(x);
+        if (c < W) flip[c >> 3] ^= (uint8_t)(1u << (c & 7));
       }
     }
-    for (int i = 1; i < n; i++) {   // insertion sort: a few crossings per row
-      float v = xs[i];
-      int j = i - 1;
-      while (j >= 0 && xs[j] > v) { xs[j + 1] = xs[j]; j--; }
-      xs[j + 1] = v;
-    }
-    bool inside = insideAt0;
-    int from = 0;
-    for (int i = 0; i <= n; i++) {
-      const int to = i < n ? (int)ceilf(xs[i]) : W;   // pixels from..to-1 share one parity
-      if (inside) for (int x = from; x < to && x < W; x++) plot(buf, x, y, RMAP_LAND);
-      from = to;
-      inside = !inside;
+    bool inside = false;
+    for (int x = 0; x < W; x++) {
+      if (flip[x >> 3] & (1u << (x & 7))) inside = !inside;
+      if (inside) plot(buf, x, y, RMAP_LAND);
     }
     if ((y & 15) == 15) yield();
   }
-  free(xs);
 
   // Coast and lake shores, then the borders over them.
   for (int pass = 0; pass < 2; pass++) {

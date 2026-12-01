@@ -663,6 +663,7 @@ static void handleRainMapUpload() {
   part.buf = up.buf;
   part.size = up.currentSize;
   part.total = up.totalSize;
+  part.declared = up.status == UPLOAD_FILE_START ? (size_t)max(0, server.clientContentLength()) : 0;
   rainMapWebUpload(part);
 }
 #elif WITH_RAIN
