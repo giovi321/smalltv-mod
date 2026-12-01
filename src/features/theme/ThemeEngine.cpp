@@ -1246,7 +1246,7 @@ __attribute__((noinline)) static bool reserveCounted(ManifestSource& json, const
     JsonDocument doc;
     ManifestReader reader(json, range.begin, range.end);
     auto err = deserializeJson(doc, reader, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(6));
-    if (jsonFailed(err, reader, error, filter.overflowed())) return false;
+    if (jsonFailed(err, reader, error)) return false;
     for (JsonPairConst p : doc["value"].as<JsonObjectConst>())
       if (languageIndex(p.key().c_str(), p.key().size()) > 0) ++count;
     rules += doc["show"].as<JsonArrayConst>().size();
