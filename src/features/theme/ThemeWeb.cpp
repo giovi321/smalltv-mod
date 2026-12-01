@@ -28,6 +28,9 @@ const char* staging = "/themes/.upload";
 // The web server's upload object is alive while finishUpload() parses the
 // package; platformio.ini sets its buffer to 1 KB to leave the heap for that.
 static_assert(HTTP_UPLOAD_BUFLEN <= 1024, "HTTP_UPLOAD_BUFLEN: see build_flags in platformio.ini");
+// Free heap and largest block at the start of the validation of the last
+// install (finishUpload), for /api/status. 0 = no install since boot.
+uint16_t uploadHeap = 0, uploadBlk = 0;
 #endif
 // Every theme API route replies with the same small JSON shape: `{"id":...}`
 // on success, `{"error":...}` otherwise, keyed by whether `code` is a success
@@ -238,6 +241,13 @@ void finishUpload() {
   // Validation parses a second theme; free the running one first if the heap
   // is short (issue #30).
   g_themeMode.release();
+#if defined(SMALLTV_ESP8266)
+  // The reading asked for on #130: what the validation starts with. The
+  // upload object still holds its buffer here. One counter read and one heap
+  // walk per install; the values go to /api/status.
+  uploadHeap = uint16_t(std::min<uint32_t>(ESP.getFreeHeap(), 65535u));
+  uploadBlk = uint16_t(std::min<uint32_t>(platformMaxFreeBlock(), 65535u));
+#endif
   smalltv::Theme theme;
   std::string error;
   bool valid = false;
@@ -553,6 +563,12 @@ void deleteTheme() {
   reply(200, id);
 }
 }
+#if defined(SMALLTV_ESP8266)
+void themeUploadReading(uint16_t& heap, uint16_t& blk) {
+  heap = uploadHeap;
+  blk = uploadBlk;
+}
+#endif
 // Registers the theme API routes on the shared web server; `requireAuth`
 // is the same digest-auth check every other route in the device uses, so
 // theme install/select/delete get identical protection without duplicating it.
