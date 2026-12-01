@@ -2,18 +2,27 @@
 // machine: no Arduino headers, so tests/button runs it on a PC.
 //
 // main.cpp feeds it from a task of its own (buttonTask) every
-// BTN_SAMPLE_MS, with three touchRead() counts per sample, whatever the
-// main loop is doing: a loop pass that waits seconds on the network (#167)
-// no longer swallows a tap. The loop then runs the action of each press.
+// BTN_SAMPLE_MS, one touchRead() count per sample, whatever the main loop is
+// doing: a loop pass that waits seconds on the network (#167) no longer
+// swallows a tap. The loop then runs the action of each press.
 //
-//   calibration  the first BTN_CALIB_SAMPLES samples (and again after the
+// One read, every 30 ms: on the classic ESP32 the core runs the touch sensor
+// in timer mode, and touchRead() returns its last measurement without
+// starting one. With the core's 0x1000 sleep cycles at the 150 kHz RTC slow
+// clock, a new measurement comes about every 28 ms. More reads in one sample,
+// or samples closer together, would see the same measurement again: a single
+// glitched measurement would then count two or three times, and BTN_CONFIRM
+// would take it for a press. At 30 ms each sample is a new measurement, so
+// BTN_CONFIRM agreeing samples are that many measurements, and the shortest
+// tap that counts is about 90 ms.
+//
+//   calibration  the first CALIB_SAMPLES samples (and again after the
 //                sensitivity changes) average an idle baseline; pressed is
 //                a count under baseline * sens / 100, released one over
 //                baseline * (sens + 5) / 100 (the hysteresis band)
-//   median       of the three counts: ESP32 touchRead() emits isolated
-//                low-going glitches, and a median rejects any single one
 //   debounce     BTN_CONFIRM samples in a row must agree before the state
-//                flips, so a short burst of noise is ignored too
+//                flips, so a glitched measurement, or a short burst of
+//                them, is ignored
 //   press        decided on release: held >= longMs is a long press
 #pragma once
 #include <stdint.h>
@@ -29,10 +38,9 @@ class ButtonDebounce {
   // confirm: samples that must agree (>= 1); longMs: a long press.
   ButtonDebounce(uint8_t confirm, uint32_t longMs) : confirm_(confirm ? confirm : 1), longMs_(longMs) {}
 
-  // One sample: three counts, the time (ms) and the sensitivity setting.
+  // One sample: the count, the time (ms) and the sensitivity setting.
   // Returns the press that ended with it, if any.
-  ButtonPress sample(uint16_t a, uint16_t b, uint16_t c, uint32_t nowMs, uint8_t sens) {
-    const uint16_t m = median(a, b, c);
+  ButtonPress sample(uint16_t m, uint32_t nowMs, uint8_t sens) {
     if (sens != sens_) {   // first sample, or the setting changed: calibrate again
       sens_ = sens;
       calibN_ = 0;
@@ -64,10 +72,6 @@ class ButtonDebounce {
   bool down() const { return stable_; }
   uint16_t thrDown() const { return thrDown_; }
   uint16_t thrUp() const { return thrUp_; }
-
-  static uint16_t median(uint16_t a, uint16_t b, uint16_t c) {
-    return a > b ? (b > c ? b : (a > c ? c : a)) : (a > c ? a : (b > c ? c : b));
-  }
 
  private:
   uint8_t  confirm_;

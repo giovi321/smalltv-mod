@@ -269,10 +269,7 @@ static void buttonTask(void*) {
   smalltv::ButtonDebounce db(BTN_CONFIRM, BTN_LONG_MS);
   TickType_t last = xTaskGetTickCount();
   for (;;) {
-    const uint16_t a = touchRead(BTN_PIN);
-    const uint16_t b = touchRead(BTN_PIN);
-    const uint16_t c = touchRead(BTN_PIN);
-    const uint8_t press = db.sample(a, b, c, millis(), g_btnSens);
+    const uint8_t press = db.sample(touchRead(BTN_PIN), millis(), g_btnSens);
     if (press != smalltv::BUTTON_NONE) xQueueSend(g_btnQueue, &press, 0);   // queue full: dropped
     vTaskDelayUntil(&last, pdMS_TO_TICKS(BTN_SAMPLE_MS));
   }

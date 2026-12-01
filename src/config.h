@@ -164,7 +164,7 @@
 #define BTN_INFO_MS       4000 // how long the network-info screen stays up
 #define BTN_WAKE_MS       5000 // how long a wake press keeps the screen lit
 #define BTN_CONFIRM          3 // consecutive agreeing samples required to flip state
-#define BTN_SAMPLE_MS       10 // the button task samples the pad this often (3 reads, a median)
+#define BTN_SAMPLE_MS       30 // the button task reads the pad this often (one read: see ButtonDebounce.h)
 #define BTN_QUEUE_LEN        4 // presses waiting for the loop to run their actions
 #define BTN_TASK_STACK    2048 // bytes
 #define BTN_TASK_PRIO        2 // above the Arduino loop task (1)
