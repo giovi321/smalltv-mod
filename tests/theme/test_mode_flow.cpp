@@ -393,6 +393,45 @@ static void testASettingsChangeEndsTheWait() {
   frames(200);
   CHECK(g_gfx.rows > rows);                       // loaded at once, no delay
 }
+// Follow-up of #147 (note 2 of the review): "Waiting for free memory" is drawn
+// when its text comes up, not again at every retry while nothing else was drawn.
+static unsigned waitingDraws() {
+  unsigned n = 0;
+  for (const Message& m : screen) if (m.text == Waiting) ++n;
+  return n;
+}
+static void testTheWaitMessageIsDrawnOnceWhileTheTextStays() {
+  reset(MODE_THEME, Heavy);
+  frames(9000);                                   // passes (8 s)
+  CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);
+  g_themeMode.release(UINT32_MAX);                // a request drops it
+  noRoomFor(Heavy);                               // every retry (5 s apart) is refused before the build
+  frames(2000);
+  CHECK(lastText() == Waiting);
+  CHECK(waitingDraws() == 1);
+  frames(30000);                                  // 6 more retries, the same text
+  CHECK(waitingDraws() == 1);
+  CHECK(lastText() == Waiting);
+  CHECK(cfg.themeId == Heavy && saves == 0);
+}
+// What the theme drew over the message is covered by the message again.
+static void testTheWaitMessageIsDrawnAgainAfterTheThemeDrewOverIt() {
+  reset(MODE_THEME, Heavy);
+  frames(9000);
+  g_themeMode.release(UINT32_MAX);
+  noRoomFor(Heavy);
+  frames(2000);
+  CHECK(waitingDraws() == 1);
+  roomFor(Heavy);                                 // the retry loads and draws the theme
+  const unsigned rows = g_gfx.rows;
+  frames(9000);
+  CHECK(g_gfx.rows > rows);
+  g_themeMode.release(UINT32_MAX);                // dropped again, and short again
+  noRoomFor(Heavy);
+  frames(2000);
+  CHECK(waitingDraws() == 2);
+  CHECK(lastText() == Waiting);
+}
 // A text that is new is drawn even when another one was on the screen.
 static void testANewErrorIsDrawnAfterAWait() {
   reset(MODE_THEME, "ghost");                     // no such package
@@ -907,6 +946,8 @@ int main() {
   testASelectClearsAnEarlierRefusal();
   testAFailedSaveOfThePickIsSaid();
   testASettingsChangeEndsTheWait();
+  testTheWaitMessageIsDrawnOnceWhileTheTextStays();
+  testTheWaitMessageIsDrawnAgainAfterTheThemeDrewOverIt();
   testANewErrorIsDrawnAfterAWait();
   testAnotherThemeStartsItsOwnWatch();
   testAPickOfTheRunningThemeIsAFirstLoad();
