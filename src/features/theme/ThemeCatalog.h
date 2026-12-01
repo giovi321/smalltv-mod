@@ -40,6 +40,16 @@ inline InstalledTheme inspectInstalledTheme(Source& source, const std::string& i
   entry.version = theme.version;
   return entry;
 }
+// What POST /api/themes/delete does with a package that is selected and on
+// screen. Keep: answer 409. Remove: clear the stored id and delete the file.
+// CouldNotCheck: the package could not be read for lack of memory, so nobody
+// knows whether it is valid; it stays.
+enum class DeleteVerdict { Keep, Remove, CouldNotCheck };
+// Today's rule: only a package that loads is kept.
+inline DeleteVerdict deleteVerdict(bool running, Source& source, const std::string& id) {
+  (void)running;
+  return inspectInstalledTheme(source, id).valid ? DeleteVerdict::Keep : DeleteVerdict::Remove;
+}
 // Every install already runs the full validator, so it also records the
 // listing fields in one index file for all installed themes; GET /api/themes
 // then reads that instead of loading each package again next to the running

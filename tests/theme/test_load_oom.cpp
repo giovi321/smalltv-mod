@@ -1,17 +1,24 @@
-// What Package::load (through inspectInstalledTheme(), the call the theme
-// list and the theme delete make) does when the heap is short.
+// What the theme list and the theme delete do when the heap is short.
 //
 // The heap is capped the way the ESP8266 charges it: every allocation takes
 // whole 8-byte blocks plus a 4-byte header, and one that would take the live
 // total over the cap fails. A failed malloc returns null (ArduinoJson then
 // reports NoMemory); a failed operator new aborts, as the ESP8266 core does.
-// Every case runs in its own child process, so an abort can be told from a
-// clean "false". Build with -m32 (T56: a double still aligns differently from
-// the device, a few hundred bytes for themes with doubles).
+// Every capped case runs in its own child process, so an abort can be told
+// from a clean answer. Build with -m32 and the two flags in run.sh (T56: a
+// double still aligns differently from the device, a few hundred bytes for
+// themes with doubles).
 //
-//   test_load_oom <package> <id> <cap>   one case, prints the outcome
-//   test_load_oom                        the table of the item UP26 (needs the packages
-//                                        named by OOM_DIR, default reports/agents/mg45-pkg)
+// Item UP26. On the device, deleting the running 32x65 and 26x128 packages
+// (8,912 / 7,208 B free) answered 200 and cleared the stored id; 32x12 (15,784
+// B free) answered 409. The cause: the second load ran out of memory, the load
+// returned false, and the delete read "false" as "invalid package".
+//
+//   test_load_oom                          the checks (run.sh); the packages are
+//                                          made by tools/make_oom_theme.py into
+//                                          OOM_DIR (default /tmp, smalltv-oom-<L>x<C>.stheme)
+//   test_load_oom table                    the numbers of the item, for reading
+//   test_load_oom verdict <pkg|-> <running 0/1> <cap>   one deleteVerdict() case (child)
 #include "ThemeCatalog.h"
 #include "ThemePackage.h"
 #include <cassert>
@@ -22,16 +29,16 @@
 #include <iterator>
 #include <malloc.h>
 #include <new>
+#include <sstream>
 #include <sys/wait.h>
 #include <unistd.h>
 using namespace smalltv;
 
-static size_t live = 0, cap = 0, failedMalloc = 0, failedNew = 0;
+static size_t live = 0, cap = 0, failedMalloc = 0;
 static bool counting = false;
 static size_t charge(void* p) { return p ? (malloc_usable_size(p) + 4 + 7) / 8 * 8 : 0; }
 extern "C" {
 void* __real_malloc(size_t);
-void* __real_realloc(void*, size_t);
 void __real_free(void*);
 void* __wrap_malloc(size_t n) {
   if (!counting) return __real_malloc(n);
@@ -49,7 +56,15 @@ void __wrap_free(void* p) {
   __real_free(p);
 }
 void* __wrap_realloc(void* p, size_t n) {
-  if (!counting) return __real_realloc(p, n);
+  if (!counting) {
+    void* q = __real_malloc(n);
+    if (q && p) {
+      size_t keep = malloc_usable_size(p) < n ? malloc_usable_size(p) : n;
+      memcpy(q, p, keep);
+      __real_free(p);
+    }
+    return q;
+  }
   if (!p) return __wrap_malloc(n);
   // The device's realloc may grow in place; this one always allocates the new
   // block while the old one is still held, which is the stricter reading.
@@ -71,7 +86,6 @@ void* __wrap_realloc(void* p, size_t n) {
 void* operator new(size_t n) {
   void* p = malloc(n);
   if (!p) {
-    ++failedNew;
     fprintf(stderr, "ABORT: new(%zu) failed with %zu B live of %zu\n", n, live, cap);
     _exit(77);
   }
@@ -94,24 +108,49 @@ struct FileSource : Source {
   }
 };
 
-// Exit codes of a case.
-enum { Valid = 0, Invalid = 1, Aborted = 77 };
+// Exit codes of a child: the verdict, or one of these.
+enum { Aborted = 77, Unreadable = 99 };
+static const char* verdictName(int code) {
+  switch (code) {
+    case 0: return "Keep (409)";
+    case 1: return "Remove (200, clears the id)";
+    case 2: return "CouldNotCheck";
+    case Aborted: return "ABORT";
+    default: return "other";
+  }
+}
+static_assert(static_cast<int>(DeleteVerdict::Keep) == 0 && static_cast<int>(DeleteVerdict::Remove) == 1 &&
+                  static_cast<int>(DeleteVerdict::CouldNotCheck) == 2, "exit codes");
 
-// The call deleteTheme() and the list make for one package.
-static int oneCase(const char* path, const char* id, size_t limit) {
-  FileSource source(path);
-  if (source.bytes.empty()) { fprintf(stderr, "cannot read %s\n", path); return 2; }
-  std::string name = id;   // before counting starts
+// One deleteVerdict() call on a package that is selected and on screen, with
+// the heap capped as the call starts. "-" is a package that really is invalid.
+static int verdictCase(const char* path, bool running, size_t limit) {
+  FileSource source(!strcmp(path, "-") ? "/nonexistent" : path);
+  if (!strcmp(path, "-")) source.bytes = "STH1 not a package at all";
+  else if (source.bytes.empty()) { fprintf(stderr, "cannot read %s\n", path); return Unreadable; }
+  const std::string id = "oom-test";
   live = 0;
   cap = limit;
+  failedMalloc = 0;
   counting = true;
-  InstalledTheme info = inspectInstalledTheme(source, name);
+  DeleteVerdict v = deleteVerdict(running, source, id);
   counting = false;
-  printf("valid=%d error='%s' failedMalloc=%zu\n", info.valid, info.error.c_str(), failedMalloc);
-  return info.valid ? Valid : Invalid;
+  printf("verdict=%d failedMalloc=%zu\n", static_cast<int>(v), failedMalloc);
+  return static_cast<int>(v);
 }
 
-static int runChild(const char* self, const char* path, const char* id, size_t limit, std::string& out) {
+// A segfault in a child is reported with its stack, so it can be told from a
+// plain "other".
+#include <csignal>
+#include <execinfo.h>
+static void onSegv(int) {
+  void* frames[24];
+  int n = backtrace(frames, 24);
+  backtrace_symbols_fd(frames, n, 2);
+  _exit(139);
+}
+
+static int runChild(const char* self, const char* path, bool running, size_t limit, std::string& out) {
   char capText[32];
   snprintf(capText, sizeof capText, "%zu", limit);
   int pipefd[2];
@@ -121,8 +160,8 @@ static int runChild(const char* self, const char* path, const char* id, size_t l
     dup2(pipefd[1], 1);
     dup2(pipefd[1], 2);
     close(pipefd[0]);
-    execl(self, self, path, id, capText, (char*)nullptr);
-    _exit(99);
+    execl(self, self, "verdict", path, running ? "1" : "0", capText, (char*)nullptr);
+    _exit(Unreadable);
   }
   close(pipefd[1]);
   char buf[512];
@@ -135,72 +174,110 @@ static int runChild(const char* self, const char* path, const char* id, size_t l
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
-// The answer deleteTheme() gives today for a package that is selected and on
-// screen (ThemeWeb.cpp:531-551 on 35cdc95), written out by hand because the
-// real function needs the Arduino web server: it answers 409 only when
-// inspectInstalledTheme() says valid, otherwise it clears the stored id and
-// removes the file (answer 200). Phase 2 replaces this copy with the real
-// decision, moved out of ThemeWeb.cpp into a function the host can call.
-static int deleteAnswerToday(const InstalledTheme& info) { return info.valid ? 409 : 200; }
+static int failures = 0;
+#define CHECK(cond, ...) do { if (!(cond)) { ++failures; printf("FAIL %s:%d: %s -- ", __FILE__, __LINE__, #cond); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-// "wrong-delete <package> <id> <cap>": the package IS valid (the uncapped
-// call says so) and is selected, so the right answer is 409. Exit 0 = right
-// answer, 1 = it would answer 200 and clear the id.
-static int wrongDelete(const char* path, const char* id, size_t limit) {
-  FileSource source(path);
-  std::string name = id;
-  InstalledTheme whole = inspectInstalledTheme(source, name);
-  if (!whole.valid) { printf("package is not valid even with all the heap\n"); return 2; }
-  live = 0;
-  cap = limit;
-  counting = true;
-  InstalledTheme info = inspectInstalledTheme(source, name);
-  counting = false;
-  int answer = deleteAnswerToday(info);
-  printf("cap %zu: inspect valid=%d error='%s' -> delete answers %d (want 409)\n", limit, info.valid,
-         info.error.c_str(), answer);
-  return answer == 409 ? 0 : 1;
+static std::string slurp(const char* path) {
+  std::ifstream f(path);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+// The text of the function that starts with `head`, up to its closing brace in column 0.
+static std::string body(const std::string& src, const std::string& head) {
+  const size_t at = src.find(head);
+  if (at == std::string::npos) return "";
+  const size_t end = src.find("\n}", at);
+  return src.substr(at, end == std::string::npos ? std::string::npos : end - at);
+}
+static bool before(const std::string& s, const std::string& a, const std::string& b) {
+  const size_t pa = s.find(a), pb = s.find(b);
+  return pa != std::string::npos && pb != std::string::npos && pa < pb;
+}
+
+static std::string package(const char* name) {
+  const char* dir = getenv("OOM_DIR") ? getenv("OOM_DIR") : "/tmp";
+  return std::string(dir) + "/smalltv-oom-" + name + ".stheme";
+}
+
+// The numbers the item asks for: the smallest cap at which a package loads.
+// (A host figure: see the notes in reports/agents/tl50.md.)
+static size_t loadsFrom(const char* self, const std::string& path) {
+  std::string out;
+  size_t lo = 0, hi = 1u << 24;
+  while (hi - lo > 8) {
+    size_t mid = (lo + hi) / 2;
+    if (runChild(self, path.c_str(), false, mid, out) == 0) hi = mid; else lo = mid;
+  }
+  return hi;
+}
+
+static void testDelete(const char* self) {
+  struct Row { const char* pkg; size_t cap; };
+  // The device's free heap with the theme running, from the item.
+  const Row rows[] = {{"32x65", 8912}, {"26x128", 7208}, {"32x12", 15784}};
+  for (const Row& r : rows) {
+    const std::string path = package(r.pkg);
+    std::string out;
+    // Not running, all the heap there is: every one of them is valid.
+    int whole = runChild(self, path.c_str(), false, 1u << 24, out);
+    CHECK(whole == 0, "%s with all the heap: %s %s", r.pkg, verdictName(whole), out.c_str());
+    // Running: the answer is 409, and the call must not parse at all. A cap of
+    // 1 byte lets no allocation through, so any parse would fail or abort.
+    int running = runChild(self, path.c_str(), true, 1, out);
+    CHECK(running == 0, "%s running, 1 B of heap: %s %s", r.pkg, verdictName(running), out.c_str());
+    CHECK(out.find("failedMalloc=0") != std::string::npos, "%s running: the call allocated: %s", r.pkg, out.c_str());
+    // Running, at the device's own free heap.
+    int atDevice = runChild(self, path.c_str(), true, r.cap, out);
+    CHECK(atDevice == 0, "%s running at %zu B: %s %s", r.pkg, r.cap, verdictName(atDevice), out.c_str());
+  }
+}
+
+// The device code that the host cannot run: what the two handlers do about the
+// running theme before they read a package.
+static void testWiring() {
+  const std::string web = slurp("src/features/theme/ThemeWeb.cpp");
+  const std::string del = body(web, "void deleteTheme()");
+  CHECK(!del.empty(), "deleteTheme() not found");
+  // The decision is the shared one, not an inspect of its own.
+  CHECK(del.find("smalltv::deleteVerdict(") != std::string::npos, "delete does not call deleteVerdict()");
+  CHECK(del.find("inspectInstalledTheme(") == std::string::npos, "delete still inspects by itself");
+  // The running theme is asked first; only a theme that is not running is
+  // freed (with no floor: the whole heap) and read.
+  CHECK(del.find("g_themeMode.runs(id.c_str())") != std::string::npos, "delete does not ask if the theme runs");
+  CHECK(del.find("g_themeMode.release(UINT32_MAX)") != std::string::npos, "delete does not release everything");
+  CHECK(del.find("g_themeMode.release();") == std::string::npos, "delete still releases at the default floor");
+  CHECK(before(del, "g_themeMode.runs(", "g_themeMode.release(UINT32_MAX)"), "release comes before the question");
+  CHECK(before(del, "g_themeMode.release(UINT32_MAX)", "smalltv::deleteVerdict("), "release comes after the verdict");
+  const std::string list = body(web, "void listThemes()");
+  CHECK(!list.empty(), "listThemes() not found");
+  // Once, before the first package the index does not cover.
+  CHECK(list.find("g_themeMode.release(UINT32_MAX)") != std::string::npos, "list does not release everything");
+  CHECK(list.find("g_themeMode.release();") == std::string::npos, "list still releases at the default floor");
+  CHECK(before(list, "g_themeMode.release(UINT32_MAX)", "inspectInto(list[i])"), "list reads a package before it releases");
+  const std::string head = slurp("src/features/theme/ThemeMode.h");
+  CHECK(head.find("bool runs(const char* id) const") != std::string::npos, "ThemeMode has no runs()");
 }
 
 int main(int argc, char** argv) {
-  if (argc == 5 && !strcmp(argv[1], "wrong-delete")) return wrongDelete(argv[2], argv[3], strtoul(argv[4], nullptr, 10));
-  if (argc == 4) return oneCase(argv[1], argv[2], strtoul(argv[3], nullptr, 10));
-  const char* dir = getenv("OOM_DIR") ? getenv("OOM_DIR") : "reports/agents/mg45-pkg";
-  struct Row { const char* file; size_t cap; const char* label; };
-  // Free heap read on the device with the running theme loaded (item UP26).
-  const Row rows[] = {
-      {"oom-32x65", 8912, "32x65 at the device's 8,912 B free"},
-      {"oom-26x128", 7208, "26x128 at 7,208 B free"},
-      {"oom-32x12", 15784, "32x12 at 15,784 B free (control)"},
-  };
-  int bad = 0;
-  for (const Row& r : rows) {
-    std::string path = std::string(dir) + "/" + r.file + ".stheme";
-    // No cap: the package must be valid, or the table means nothing.
-    std::string out;
-    int free_ = runChild(argv[0], path.c_str(), "oom-test", 1u << 24, out);
-    printf("%-40s uncapped: exit %d %s", r.label, free_, out.c_str());
-    if (free_ != Valid) ++bad;
-    // Smallest cap at which the package loads, by bisection on the cap.
-    size_t lo = 0, hi = 1u << 24;
-    while (hi - lo > 8) {
-      size_t mid = (lo + hi) / 2;
-      if (runChild(argv[0], path.c_str(), "oom-test", mid, out) == Valid) hi = mid; else lo = mid;
+  signal(SIGSEGV, onSegv);
+  if (argc == 5 && !strcmp(argv[1], "verdict")) return verdictCase(argv[2], argv[3][0] == '1', strtoul(argv[4], nullptr, 10));
+  if (argc == 2 && !strcmp(argv[1], "table")) {
+    for (const char* p : {"32x65", "26x128", "32x12"}) {
+      std::string path = package(p), out;
+      printf("%s: loads from a cap of %zu B\n", p, loadsFrom(argv[0], path));
+      printf("%s sweep, cap 512.. step 128 (K keep, R remove, N could not check, A abort, ? other): ", p);
+      for (size_t c = 512; c <= 10240; c += 128) {
+        int k = runChild(argv[0], path.c_str(), false, c, out);
+        putchar(k == 0 ? 'K' : k == 1 ? 'R' : k == 2 ? 'N' : k == Aborted ? 'A' : '?');
+      }
+      putchar('\n');
     }
-    printf("%-40s loads from a cap of %zu B\n", "", hi);
-    // Every cap from 512 B up in steps of 128 B: V valid, I invalid (clean
-    // false), A abort of new, ? anything else.
-    printf("%-40s sweep 512..%zu step 128: ", "", hi + 256);
-    for (size_t c = 512; c <= hi + 256; c += 128) {
-      int k = runChild(argv[0], path.c_str(), "oom-test", c, out);
-      putchar(k == Valid ? 'V' : k == Invalid ? 'I' : k == Aborted ? 'A' : '?');
-    }
-    putchar('\n');
-    int code = runChild(argv[0], path.c_str(), "oom-test", r.cap, out);
-    printf("%-40s cap %5zu: exit %d (%s) %s", r.label, r.cap, code,
-           code == Valid ? "valid" : code == Invalid ? "INVALID" : code == Aborted ? "ABORT" : "other", out.c_str());
+    return 0;
   }
-  if (bad) { printf("FAIL: an uncapped load was not valid\n"); return 1; }
-  printf("table done\n");
+  testDelete(argv[0]);
+  testWiring();
+  if (failures) { printf("test_load_oom: %d FAILED\n", failures); return 1; }
+  printf("test_load_oom: all checks passed\n");
   return 0;
 }
