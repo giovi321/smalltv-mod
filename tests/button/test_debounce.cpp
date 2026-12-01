@@ -11,7 +11,7 @@ using namespace smalltv;
 
 // As src/config.h has them (config.h itself needs the board headers).
 static const uint8_t  CONFIRM = 3;     // BTN_CONFIRM
-static const uint32_t LONG_MS = 600;   // BTN_LONG_MS
+static const uint32_t LONG_MS = 1000;  // BTN_LONG_MS
 static const uint32_t SAMPLE_MS = 30;  // BTN_SAMPLE_MS
 
 static int g_checks = 0, g_fail = 0;
@@ -52,12 +52,20 @@ int main() {
     p.hold(IDLE, 100);
     CHECK(p.presses.size() == 1 && p.presses[0] == BUTTON_SHORT, "a tap is a short press");
   }
-  {  // Held past LONG_MS: a long press.
+  {  // Held for LONG_MS: a long press then, while still held; once; nothing
+     // on release; and the next tap is a short press again.
     Pad p;
     p.calibrate();
-    p.hold(TOUCH, LONG_MS + 100);
+    p.hold(TOUCH, LONG_MS - 100);
+    CHECK(p.presses.empty(), "held under LONG_MS: nothing yet");
+    p.hold(TOUCH, 100 + (CONFIRM + 1) * SAMPLE_MS);
+    CHECK(p.presses.size() == 1 && p.presses[0] == BUTTON_LONG && p.db.down(), "held for LONG_MS: a long press, finger still on");
+    p.hold(TOUCH, 3000);
+    p.hold(IDLE, 200);
+    CHECK(p.presses.size() == 1 && !p.db.down(), "held on, then released: nothing more");
+    p.hold(TOUCH, 150);
     p.hold(IDLE, 100);
-    CHECK(p.presses.size() == 1 && p.presses[0] == BUTTON_LONG, "a long hold is a long press");
+    CHECK(p.presses.size() == 2 && p.presses[1] == BUTTON_SHORT, "then a tap is a short press");
   }
   {  // The shortest tap the debounce takes: CONFIRM samples down, then up.
     Pad p;
