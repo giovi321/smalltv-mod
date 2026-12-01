@@ -10,6 +10,7 @@ Switch **Display → Mode** to **Rain** (or tick **Rain** in the carousel list, 
 - range rings and a crosshair
 - the radar field in RainViewer's own *Universal Blue* colours: light echoes in grey-brown, rain from light to dark blue, then yellow, orange, red and magenta as it gets heavier, and snow in cyan to blue
 - nearby cities as hollow red diamonds, and a green dot for your position
+- on the SmallTV Pro, once you download it, a map under the rain: land, sea, coastlines and borders (see [Map under the radar](#map-under-the-radar))
 - a timeline at the bottom spanning the last 2 hours
 
 The frames loop as an animation between refreshes, and the whole set refreshes every 15 minutes (10-minute radar steps).
@@ -52,6 +53,19 @@ On Large the headers and city names stay at 16 px. The built-in font scales only
 
 **Nearby cities** toggles the reference markers (hollow red diamonds with white labels). The cities of France and Europe are embedded in the firmware from [GeoNames](https://www.geonames.org) `cities5000` ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), also credited in the README), filtered by the range, with the most populous ones labelled.
 
+## Map under the radar
+
+On the SmallTV Pro the rain can sit on a map: land and sea in dark tones, coastlines and lake shores as thin lines, and country borders dashed. The plane radar shows the same map (see [Plane radar](/smalltv-mod/features/radar/#display-options)). The map is not built into the firmware, so it works anywhere:
+
+1. Set and save the radar location (and, for the plane radar, its location and range)
+2. In the **Rain** tab press **Download map for the radar location**
+
+Your browser downloads three files of [Natural Earth](https://www.naturalearthdata.com) 1:10m data (land, lakes and land borders, public domain, about 17 MB) from GitHub, keeps the area within about 175 km of the rain radar's location, grown to cover the plane radar's screen when both fit, simplifies it, and uploads a file of a few KB to the device. Your location goes only to the device: GitHub sees three plain file requests. The status line under the button says how big the map is and whether it covers each screen.
+
+The device checks the whole file before it keeps it, then draws each screen's map once, in that screen's own projection, and redraws it only when the location or range changes (about 0.2 s). Without a map, or when the map does not cover a screen, that screen looks as before. After a factory reset, a new location or a larger plane radar range, press the button again. **Remove map** deletes it, and the **Map under the radar** boxes in the Rain and Radar tabs hide it without deleting it.
+
+The map needs the SmallTV Pro: the ESP8266 boards have no heap to draw it, and the 4 MB ESP32 boards have no flash to spare for it in their update slot, so the button is hidden there. The page fetches the map builder from the device (`/rainmap.js`) when you press the button, so the boards without the map do not carry it.
+
 ## How it works
 
 Data comes from [RainViewer](https://www.rainviewer.com) with no API key, under their [personal-use terms](https://www.rainviewer.com/api/weather-maps-api.html). Those terms require attribution: the screen credits RainViewer in a corner, and this page names the source. Each device fetches for its own owner. The API is free and its availability is not guaranteed, so RainViewer can change or stop it at any time. If that happens, the screen says **Radar data unavailable**, with the reason underneath, instead of looping old frames. Frames older than the refresh period plus one hour are never shown.
@@ -77,6 +91,7 @@ The frames live in LittleFS under `/rain`, 57.6 KB each (64 KB on the ESP8266's 
 - Installing a theme deletes the rain frames first, so the package gets the space they held. The next refresh downloads them again, around the new theme
 - When room is short, the oldest frames are deleted to make room for newer ones. The loop gets shorter but always ends on the latest radar image (installed themes leave room for fewer frames). Only when that cannot help does the status say **storage full**
 - `/api/status` reports the free space seen by the last check (`rain.fsFree`)
+- The map, once downloaded, is kept outside `/rain`: the uploaded file `/rainmap.dat` (at most 41 KB, a few KB for most places) and a 14.4 KB layer for each screen that draws it, `/rainmap.bin` and `/radarmap.bin`. An upload needs room for the largest file, both layers and the same 48 KB reserve; when the rain frames hold that room they are deleted first, as for a theme install, and the next refresh fetches them again. Both layers are drawn right after the upload. A layer that cannot be drawn (no memory, no room) is tried again after 10 minutes, or at once after a new location or range. A factory reset removes the map and both layers
 - `/rain` is created by the first fetch. It is deleted, with everything in it, at the next settings save or boot after rain is turned off (neither the mode nor ticked in the carousel)
 
 ### PNG decoding

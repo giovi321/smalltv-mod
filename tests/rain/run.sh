@@ -155,3 +155,26 @@ for kind in fixed dynamic; do
 done
 [ "$fail" = 0 ] || exit 1
 echo "rain decoder vs zlib reference: all passed"
+
+# The rain map: the map file check, its install and the raster built from it
+# (RainMap.cpp with the map switched on, as on the ESP32 boards).
+g++ -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-maybe-uninitialized \
+  -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -DSMALLTV_ESP8266 -DRAIN_MAP_SUPPORTED=1 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -DARDUINOJSON_ENABLE_ARDUINO_STREAM=1 \
+  -include tests/rain/shim/rain_host.h \
+  -Itests/rain/shim -Itests/fuzz/shim -Isrc -Isrc/features/rain -I"$THEME_JSON_INCLUDE" \
+  tests/rain/test_map.cpp src/features/rain/RainMap.cpp src/features/rain/RainClient.cpp src/Settings.cpp \
+  -o "$OUT/test_map"
+"$OUT/test_map"
+# The /api/rain/map routes: no login, too large, a raw body, an abort, no room.
+g++ -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-maybe-uninitialized \
+  -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -DSMALLTV_ESP8266 -DRAIN_MAP_SUPPORTED=1 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -DARDUINOJSON_ENABLE_ARDUINO_STREAM=1 \
+  -include tests/rain/shim/rain_host.h \
+  -Itests/rain/shim -Itests/fuzz/shim -Isrc -Isrc/features/rain -I"$THEME_JSON_INCLUDE" \
+  tests/rain/test_map_web.cpp src/features/rain/RainMapWeb.cpp src/features/rain/RainMap.cpp \
+  src/features/rain/RainClient.cpp src/Settings.cpp \
+  -o "$OUT/test_map_web"
+"$OUT/test_map_web"
+node tests/rain/test_map_webui.js
+echo "rain map tests: all passed"

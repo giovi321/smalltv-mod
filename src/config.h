@@ -13,7 +13,7 @@
 // Firmware identity
 // ---------------------------------------------------------------------------
 #define FW_NAME     "smalltv-mod"
-#define FW_VERSION  "3.14.1"
+#define FW_VERSION  "3.14.2"
 
 // Project / update references (shown in the web UI; used by the GitHub self-update)
 #define REPO_URL      "https://github.com/giovi321/smalltv-mod"
@@ -443,6 +443,14 @@
 // that cannot help does the fetch stop with "storage full". Turning rain off
 // deletes /rain.
 #define RAIN_FS_KEEP_FREE  49152
+// The map under the radars (RainMap.h), outside RAIN_DIR because that folder
+// holds only the frame set. factoryReset() removes all four: the map's box
+// gives away the location it was made for.
+#define RAIN_MAP_PACK_PATH    "/rainmap.dat"   // the uploaded map file
+#define RAIN_MAP_STAGE_PATH   "/rainmap.tmp"   // an upload in progress
+#define RAIN_MAP_LAYER_PATH   "/rainmap.bin"   // the rain screen's layer
+#define RADAR_MAP_LAYER_PATH  "/radarmap.bin"  // the plane radar's layer
+#define RAIN_MAP_RETRY_MS     600000UL         // a failed layer build waits this long (unless its key changes)
 #define RAIN_PNG_SIZE_GUESS 32768          // when the server sends no Content-Length
                                            // (the download then stops at this size)
 #define RAIN_PNG_MAX       262144          // a tile announced larger is refused
