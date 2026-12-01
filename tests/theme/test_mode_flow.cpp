@@ -773,6 +773,17 @@ static void testAConfigChangeBetweenTheAcceptAndTheFixEndsIt() {
   frames(12000);
   CHECK(saves == 0);
 }
+// The guard of applyAccepted on its own: a settings change that the modes were
+// not told about (no invalidate, so no unload) must not be saved as the pick.
+// The real paths all invalidate; this guard is the second line of defence.
+static void testASelectionThatMovedOnWithoutInvalidateIsNotSaved() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Light);
+  serviceOnly(12000);                             // accepted, the save is due
+  cfg.themeId = Other;                            // moved on, the mode is not told
+  g_themeMode.applyAccepted(cfg);
+  CHECK(saves == 0);
+}
 static void testASelectRefusalPutsThePreviousModeBack() {
   reset(MODE_STOCKS, "");
   selectTheme(Heavy);
@@ -831,6 +842,7 @@ int main() {
   testASelectBetweenTheAcceptAndTheFixIsNotSaved();
   testTheSameThemeSelectedAgainWaitsForItsOwnPass();
   testAConfigChangeBetweenTheAcceptAndTheFixEndsIt();
+  testASelectionThatMovedOnWithoutInvalidateIsNotSaved();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
     return 1;
