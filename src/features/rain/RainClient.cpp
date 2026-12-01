@@ -789,9 +789,16 @@ static bool fetchFrame(const Settings& s, const String& host, uint8_t i) {
   const int len = http.getSize();
   const size_t pngLen = (len > 0 && len <= RAIN_PNG_MAX) ? (size_t)len : (size_t)RAIN_PNG_SIZE_GUESS;
   if (len > RAIN_PNG_MAX) { http.end(); S->stage = RAIN_HTTP_ERROR; return false; }
-  // The body's deadline runs from here, GET() done. One byte past the room
-  // comes through, so a tile longer than announced is still seen as such.
-  DeadlineStream in(http.getStream(), pngLen + 1, RAIN_TILE_DEADLINE_MS, s.httpTimeout);
+  // The body's deadline runs from here, GET() done. With a Content-Length the
+  // read stops at exactly that many bytes: asking for one more made every
+  // tile end in a full httpTimeout wait, because the ESP32 client reads a
+  // closed connection as "no data yet" (it checks FIONREAD, never sees the
+  // FIN) and only gives up at the timeout, with the main loop held the whole
+  // time. A longer body is still caught: bytes already waiting after the
+  // announced end are checked below, without a wait. Without a
+  // Content-Length, one byte past the room comes through, as before.
+  const size_t cap = (len > 0) ? pngLen : pngLen + 1;
+  DeadlineStream in(http.getStream(), cap, RAIN_TILE_DEADLINE_MS, s.httpTimeout);
   if (!makeRoom(i, pngLen)) { http.end(); S->stage = RAIN_FS_FULL; return false; }
 
   // Stream to /rain/tmp.png (sequential writes; ~3-12 KB).
@@ -810,16 +817,17 @@ static bool fetchFrame(const Settings& s, const String& host, uint8_t i) {
     if (tmp.write(dlBuf, (size_t)n) != (size_t)n) { full = true; break; }   // FS full
     total += (uint32_t)n;
   }
+  // More than announced: what is already here past the Content-Length (no wait).
+  if (!full && !tooBig && len > 0 && total == (uint32_t)len && http.getStream().available() > 0) tooBig = true;
   free(dlBuf);
   http.end();
   httpOwner.reset();   // its Strings are not needed for the decode
   tmp.close();
   // Past the deadline: the server is too slow, the tile is dropped (the set
-  // stays as it is, the next poll asks again). Unless every announced byte
-  // came: the deadline then ran out in the last wait, for a byte after the
-  // end (both cores' readBytes() wait the idle timeout there, even once the
-  // server has closed).
-  const bool slowServer = in.expired() && !(len > 0 && total == (uint32_t)len);
+  // stays as it is, the next poll asks again). With the read capped at the
+  // Content-Length there is no wait after the last byte any more, so the
+  // deadline can only run out while announced bytes are still missing.
+  const bool slowServer = in.expired();
   if (tooBig) { LittleFS.remove(RAIN_PATH("/tmp.png")); S->stage = RAIN_HTTP_ERROR; return false; }
   if (full) { LittleFS.remove(RAIN_PATH("/tmp.png")); S->stage = RAIN_FS_FULL; return false; }
   if (slowServer) { LittleFS.remove(RAIN_PATH("/tmp.png")); S->stage = RAIN_SLOW_SERVER; return false; }
