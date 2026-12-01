@@ -647,9 +647,19 @@ static void testAPickOrABootStartsTheCountOver() {
   for (unsigned i = 0; i < PassedTheme::BootWaitCap; ++i) h.waited("big");
   h.loadStarts("big");
   CHECK(!h.waitsOnRefusal("big", false));
+  h.passed("big");                           // it ran in the boot before
   h.heldAtBoot("big");                       // setup() again: a new boot
   h.loadStarts("big");
   CHECK(h.waitsOnRefusal("big", false));
+  for (unsigned i = 0; i < PassedTheme::BootWaitCap; ++i) h.waited("other");   // another theme's waits are not its own
+  CHECK(h.waitsOnRefusal("big", false));
+  h.passed("other");
+  CHECK(h.waitsOnRefusal("big", false));
+  h.passed("big");                           // (and a run of the new boot is a run)
+  h.heldAtBoot("big");
+  h.loadStarts("big");
+  for (unsigned i = 0; i < PassedTheme::BootWaitCap; ++i) h.waited("big");
+  CHECK(!h.waitsOnRefusal("big", false));    // a run of the boot before is not a run of this one
   for (unsigned i = 0; i < PassedTheme::BootWaitCap; ++i) h.waited("big");
   h.forget("big");                           // a pick: a first load, no boot theme
   h.loadStarts("big");

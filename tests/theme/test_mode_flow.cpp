@@ -540,11 +540,20 @@ static void testTheRetryAfterABootWaitIsAReload() {
 // Follow-up of #147 (note 1 of the review): the boot theme that only the watch
 // refuses waits a limited number of times. The heap is given back before every
 // frame and falls again in it (heapFallsInTheFrame), so every retry is refused.
+// The waits seen so far in dipsFor(): the times the mode came to "waiting" from
+// something else. Counted here, so the tests do not depend on how often the
+// message is drawn.
+static unsigned waitEdges = 0;
+static unsigned waitsSeen() { return waitEdges; }
 static void dipsFor(unsigned ms) {
   heapFallsInTheFrame = true;
+  bool waiting = g_themeMode.error() == Waiting;
   for (unsigned t = 0; t < ms; t += 100) {
     roomFor(Heavy);
     frames(100);
+    const bool now = g_themeMode.error() == Waiting;
+    if (now && !waiting) ++waitEdges;
+    waiting = now;
   }
   heapFallsInTheFrame = false;
 }
@@ -590,10 +599,13 @@ static void testABootWaitThatTheCheckBeforeTheBuildKeepsRefusingIsClearedAfterTh
 // waits for as long as the heap is short, however many times.
 static void testABootThemeThatRanWaitsWithoutACap() {
   reset(MODE_THEME, Heavy);
+  waitEdges = 0;
   roomFor(Heavy);
   frames(10000);                                  // loads and passes the watch
   CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);
+  g_themeMode.release(UINT32_MAX);                // a request drops it: its load is a reload now
   dipsFor(120000);                                // 20 retries or so
+  CHECK(waitsSeen() >= 7);                        // the test sees more waits than the cap lets a boot theme have
   CHECK(cfg.themeId == Heavy);
   CHECK(saves == 0);
   CHECK(g_themeMode.refusal() == "");
@@ -605,11 +617,14 @@ static void testABootThemeThatRanWaitsWithoutACap() {
 // A theme picked in this boot has no cap either (it is no boot theme).
 static void testAPickedThemeThatRanWaitsWithoutACap() {
   reset(MODE_STOCKS, "");
+  waitEdges = 0;
   selectTheme(Heavy);
   roomFor(Heavy);
   frames(10000);
   CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);
+  g_themeMode.release(UINT32_MAX);
   dipsFor(120000);
+  CHECK(waitsSeen() >= 7);
   CHECK(cfg.themeId == Heavy);
   CHECK(saves == 1);                              // the save of the pick, not a refusal
   CHECK(g_themeMode.refusal() == "");
