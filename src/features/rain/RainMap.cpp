@@ -258,7 +258,8 @@ static bool boxEdge(const Pack& p, uint16_t a, uint16_t b) {
 // at once). That spans 2048 pixels either side of the screen; a point past
 // it is held as FAR (INT16_MIN or INT16_MAX, on its side, so it still
 // compares right against any pixel of the screen), and an edge that needs
-// its exact position projects it again from the map file.
+// its exact position projects it again from the map file held in RAM for
+// the build (no flash read).
 //
 // A held value is the nearest 1/16 pixel, moved one step toward the exact
 // value where it would otherwise decide differently from it: it lies on the
@@ -305,7 +306,7 @@ static inline int fillPixel(float x) { return x >= W ? -1 : (x <= 0 ? 0 : (int)c
 // (0, 9.99) to (200, 10.05) crosses row 10 at x 33, its held ends at x 100.
 // When the pixel the fill starts at could differ anywhere within the bound,
 // or the edge rises less than 4d, both ends are projected again from the
-// map file: the crossing is then the one the exact positions give.
+// map file in RAM: the crossing is then the one the exact positions give.
 static int crossingPixel(const Points& pts, uint16_t a, uint16_t b, int y) {
   float x1, y1, x2, y2;
   const int16_t* pa = pts.xy + 2 * a;
@@ -418,7 +419,8 @@ static const char* build(const Pack& pk, ProjFn proj, const void* ctx, Layer& L,
 }
 
 // The layer for `want`: the one on file when its key matches, else built.
-// A build that failed (no heap, no room on LittleFS) is not tried again for
+// A build that failed (no heap, no room on LittleFS, a map file it cannot
+// read) is not tried again for
 // the same key until RAIN_MAP_RETRY_MS has passed: the screens are redrawn
 // often, and each try reads the map and writes flash.
 static bool layerReady(Layer& L, const MapKey& want, ProjFn proj, const void* ctx) {

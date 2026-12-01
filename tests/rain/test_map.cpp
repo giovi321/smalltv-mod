@@ -412,18 +412,22 @@ static void testFarPoints(Settings& s0) {
 
 #ifdef RAIN_MAP_FILL_ONLY
 // Near-flat edges (built with RAIN_MAP_FILL_ONLY: no coast over the fill).
-// Bands of land across a 25 km plane radar, their top and bottom edges
-// rising 0.05 to 1.5 pixels over 360: from the 1/16 pixel the points are
-// held in, such an edge would cross a row tens of pixels away from where it
-// does. Every pixel must be what the crossings of the exact positions give:
-// a crossing at x starts or ends the land at pixel ceil(x).
+// Bands of land across a 25 km plane radar and the 50 km rain radar, their
+// top and bottom edges rising 0.05 to 1.5 pixels over 360: from the 1/16
+// pixel the points are held in, such an edge would cross a row tens of
+// pixels away from where it does. Every pixel of both layers must be what
+// the crossings of the exact positions give: a crossing at x starts or ends
+// the land at pixel ceil(x).
 static void testNearFlat(Settings& s0) {
   Settings s = s0;
   s.radar.useDevice = true;
   s.radar.rangeKm = 25;
   s.radar.showMap = true;
+  s.rain.rangeKm = 50;
   RadarProj p;
   radarProjInit(p, s);
+  RainProj q;
+  rainProjInit(q, s);
   const double la0 = HLAT - 1.5, lo0 = HLON - 2;
   std::mt19937 g(5);
   std::uniform_int_distribution<int> rise(1, 30), lift(-4500, 4000);
@@ -436,43 +440,51 @@ static void testNearFlat(Settings& s0) {
   const auto b = pack(la0, lo0, HLAT + 1.5, HLON + 2, rings);
   stage(b);
   CHECK(rainMapInstall() == nullptr, "near-flat bands installed");
-  CHECK(radarMapReady(s), "near-flat bands drawn");
-  const auto raster = readFile(radarMapPath());
-  CHECK(raster.size() > (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT, "near-flat bands: raster on file");
-  if (raster.size() <= (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT) { rainMapRemove(); return; }
+  CHECK(radarMapReady(s), "near-flat bands drawn on the plane radar");
+  CHECK(rainMapReady(s), "near-flat bands drawn on the rain radar");
+  for (int layer = 0; layer < 2; layer++) {
+    const bool rain = layer == 1;
+    const auto raster = readFile(rain ? rainMapPath() : radarMapPath());
+    CHECK(raster.size() > (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT, "near-flat bands: raster on file");
+    if (raster.size() <= (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT) continue;
 
-  // The points as RainMap.cpp reads them from the file, projected exactly.
-  std::vector<std::pair<float, float>> xy;
-  for (auto& rg : rings)
-    for (auto& q : rg.pts) {
-      const int32_t dl = (int32_t)(lround(q.first * 1e4) - lround(la0 * 1e4));
-      const int32_t dn = (int32_t)(lround(q.second * 1e4) - lround(lo0 * 1e4));
-      float x, y;
-      radarProject(p, (lround(la0 * 1e4) + dl) / 10000.0f, (lround(lo0 * 1e4) + dn) / 10000.0f, x, y);
-      xy.push_back({x, y});
-    }
-  int wrong = 0, flat = 0;
-  for (int y = 0; y < TFT_HEIGHT; y++) {
-    std::vector<int> flip(TFT_WIDTH + 1, 0);
-    for (size_t r = 0; r < rings.size(); r++)
-      for (int j = 0; j < 4; j++) {
-        const auto& a = xy[4 * r + j];
-        const auto& c = xy[4 * r + (j + 1) % 4];
-        if ((a.second <= y) == (c.second <= y)) continue;
-        const float x = a.first + (y - a.second) * (c.first - a.first) / (c.second - a.second);
-        if (fabsf(c.second - a.second) < 2) flat++;
-        if (x >= TFT_WIDTH) continue;
-        flip[x <= 0 ? 0 : (int)ceilf(x)] ^= 1;
+    // The points as RainMap.cpp reads them from the file, projected exactly.
+    std::vector<std::pair<float, float>> xy;
+    for (auto& rg : rings)
+      for (auto& pt : rg.pts) {
+        const int32_t dl = (int32_t)(lround(pt.first * 1e4) - lround(la0 * 1e4));
+        const int32_t dn = (int32_t)(lround(pt.second * 1e4) - lround(lo0 * 1e4));
+        const float lat = (lround(la0 * 1e4) + dl) / 10000.0f, lon = (lround(lo0 * 1e4) + dn) / 10000.0f;
+        float x, y;
+        if (rain) rainProject(q, lat, lon, x, y);
+        else radarProject(p, lat, lon, x, y);
+        xy.push_back({x, y});
       }
-    bool inside = false;
-    for (int x = 0; x < TFT_WIDTH; x++) {
-      inside ^= flip[x];
-      if (cls(raster, x, y) != (inside ? RMAP_LAND : RMAP_SEA)) wrong++;
+    int wrong = 0, flat = 0;
+    for (int y = 0; y < TFT_HEIGHT; y++) {
+      std::vector<int> flip(TFT_WIDTH + 1, 0);
+      for (size_t r = 0; r < rings.size(); r++)
+        for (int j = 0; j < 4; j++) {
+          const auto& a = xy[4 * r + j];
+          const auto& c = xy[4 * r + (j + 1) % 4];
+          if ((a.second <= y) == (c.second <= y)) continue;
+          const float x = a.first + (y - a.second) * (c.first - a.first) / (c.second - a.second);
+          if (fabsf(c.second - a.second) < 2) flat++;
+          if (x >= TFT_WIDTH) continue;
+          flip[x <= 0 ? 0 : (int)ceilf(x)] ^= 1;
+        }
+      bool inside = false;
+      for (int x = 0; x < TFT_WIDTH; x++) {
+        inside ^= flip[x];
+        if (cls(raster, x, y) != (inside ? RMAP_LAND : RMAP_SEA)) wrong++;
+      }
     }
+    CHECK(flat >= 12, rain ? "near-flat bands, rain radar: near-flat edges cross rows"
+                           : "near-flat bands, plane radar: near-flat edges cross rows");
+    CHECK(wrong == 0, rain ? "near-flat bands, rain radar: the land is where the exact edges put it"
+                           : "near-flat bands, plane radar: the land is where the exact edges put it");
+    if (wrong) printf("  %s: %d pixels differ\n", rain ? "rain" : "plane", wrong);
   }
-  CHECK(flat >= 12, "near-flat bands: near-flat edges cross rows");
-  CHECK(wrong == 0, "near-flat bands: the land is where the exact edges put it");
-  if (wrong) printf("  %d pixels differ\n", wrong);
   rainMapRemove();
 }
 #endif
