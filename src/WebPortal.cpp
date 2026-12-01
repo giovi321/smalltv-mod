@@ -25,6 +25,7 @@
 #if WITH_RAIN
 #include "RainClient.h"
 #include "RainMode.h"
+#include "RainMap.h"
 #endif
 #if WITH_NOTIFY
 #include "NotifyMode.h"
@@ -635,6 +636,109 @@ static void handleScan() {
   sendJson(doc);
 }
 
+#if WITH_RAIN
+// ---- rain map file (RainMap.h) ----------------------------------------------
+// The Rain tab builds the map file in the browser and uploads it here as a
+// multipart form (field "map"). The upload callback only stages the bytes,
+// under the size cap; handleRainMapDone() logs in, then checks the whole file
+// before it replaces the map.
+// The login is checked once, at UPLOAD_FILE_START (UploadLatch.h), as for the
+// firmware upload.
+static UploadLatch g_mapLatch;
+static File   g_mapUpload;
+static size_t g_mapUploaded = 0;
+static bool   g_mapOk = false;      // staged in full, within the cap
+static bool   g_mapHadFile = false;
+
+static void handleRainMapUpload() {
+  if (!server.uploadInProgress()) return;   // not a multipart form (#171)
+  HTTPUpload& up = server.upload();
+  if (up.status == UPLOAD_FILE_START) {
+    g_mapHadFile = true;
+    g_mapUploaded = 0;
+    g_mapLatch.start(guardAllowed() && (!S->auth.pass.length() || loginValid(nullptr)));
+    g_mapOk = g_mapLatch.allows();
+    if (g_mapOk) {
+      LittleFS.remove(rainMapStagingPath());
+      g_mapUpload = LittleFS.open(rainMapStagingPath(), "w");
+      g_mapOk = (bool)g_mapUpload;
+    }
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (!g_mapOk) return;
+    if (g_mapUploaded + up.currentSize > smalltv::RAIN_PACK_MAX_BYTES ||
+        g_mapUpload.write(up.buf, up.currentSize) != up.currentSize) {
+      g_mapOk = false;
+      g_mapUpload.close();
+      LittleFS.remove(rainMapStagingPath());
+      return;
+    }
+    g_mapUploaded += up.currentSize;
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (g_mapUpload) g_mapUpload.close();
+    if (g_mapOk && g_mapUploaded != up.totalSize) g_mapOk = false;
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    if (g_mapUpload) g_mapUpload.close();
+    LittleFS.remove(rainMapStagingPath());
+    g_mapOk = false;
+    g_mapLatch.abort();
+  }
+}
+
+static void sendRainMapInfo(int code) {
+  JsonDocument doc;
+  doc["supported"] = (bool)RAIN_MAP_SUPPORTED;
+  smalltv::RainPackInfo info;
+  size_t bytes = 0;
+  const bool have = rainMapInfo(info, bytes);
+  doc["present"] = have;
+  if (have) {
+    doc["bytes"] = bytes;
+    doc["points"] = info.points;
+    doc["rings"] = info.rings;
+    doc["id"] = info.id;
+    JsonArray box = doc["box"].to<JsonArray>();
+    box.add(info.lat0 / 10000.0f); box.add(info.lon0 / 10000.0f);
+    box.add(info.lat1 / 10000.0f); box.add(info.lon1 / 10000.0f);
+    const long la = lroundf(rainLat(*S) * 10000.0f), lo = lroundf(rainLon(*S) * 10000.0f);
+    doc["homeInside"] = la > info.lat0 && la < info.lat1 && lo > info.lon0 && lo < info.lon1;
+    doc["radarInside"] = radarMapCovers(*S, info);   // the plane radar's whole screen
+  }
+  doc["buildMs"] = rainMapBuildMs();
+  doc["radarBuildMs"] = radarMapBuildMs();
+  sendJson(doc, code);
+}
+
+static void handleRainMapDone() {
+  const bool hadFile = g_mapHadFile, ok = g_mapOk;
+  g_mapHadFile = false;
+  g_mapOk = false;
+  // The upload's own check stands for the request; one without an upload logs in here.
+  if (!g_mapLatch.finish() && !requireAuth()) { LittleFS.remove(rainMapStagingPath()); return; }
+  const char* why = !hadFile ? "No map file in the request"
+                  : !ok      ? "Map upload incomplete or larger than the limit"
+                             : rainMapInstall();
+  if (why) {
+    LittleFS.remove(rainMapStagingPath());
+    JsonDocument doc;
+    doc["error"] = why;
+    sendJson(doc, 400);
+    return;
+  }
+  sendRainMapInfo(200);
+}
+
+static void handleRainMapGet() {
+  if (!requireAuth()) return;
+  sendRainMapInfo(200);
+}
+
+static void handleRainMapDelete() {
+  if (!requireAuth()) return;
+  rainMapRemove();
+  sendRainMapInfo(200);
+}
+#endif
+
 static void handleReboot() {
   if (!requireAuth()) return;
   server.send(200, "application/json", "{\"ok\":true}");
@@ -974,6 +1078,11 @@ void webPortalBegin(Settings& settings) {
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/api/reboot", HTTP_POST, handleReboot);
+#if WITH_RAIN
+  server.on("/api/rain/map", HTTP_GET, handleRainMapGet);
+  server.on("/api/rain/map", HTTP_POST, handleRainMapDone, handleRainMapUpload);
+  server.on("/api/rain/map", HTTP_DELETE, handleRainMapDelete);
+#endif
   server.on("/api/factory", HTTP_POST, handleFactory);
   server.on("/api/crash/clear", HTTP_POST, handleCrashClear);
   server.on("/api/refresh", HTTP_POST, handleRefresh);

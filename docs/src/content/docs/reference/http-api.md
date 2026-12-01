@@ -22,6 +22,9 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `GET /api/scan` | A WiFi scan: a list of up to 25 `{"ssid","rssi","enc"}` |
 | `POST /api/refresh` | Fetches every ticker now |
 | `POST /api/reboot` | Restarts the device |
+| `GET /api/rain/map` | The map under the radars: `supported` (false on the ESP8266), `present`, and with a map `bytes`, `points`, `rings`, `id`, `box` (`[lat0,lon0,lat1,lon1]`), `homeInside` (the rain radar's location), `radarInside` (the plane radar's whole screen); `buildMs` and `radarBuildMs`, the last draw of each layer. Builds with rain only. See [Map under the radar](/smalltv-mod/features/rain/#map-under-the-radar) |
+| `POST /api/rain/map` | Installs a map file, one multipart file in the field `map` (the layout is in `src/features/rain/RainMapPack.h`). The whole file is checked before it replaces the map: `400` with `{"error":...}` otherwise, else the same reply as the `GET` |
+| `DELETE /api/rain/map` | Removes the map |
 | `POST /api/factory` | Erases every setting and restarts in SETUP MODE |
 | `POST /api/crash/clear` | Clears the last-crash record (v3.5.0 or later) |
 | `GET /api/export` | Downloads `config.json`, with the WiFi passwords and the WireGuard private key in clear text |

@@ -22,6 +22,7 @@ The Radar tab's **What to show** card has separate toggles for the callsign and 
 - **Marker and label size** (Small, Medium, Large) scales the triangles, markers and text together. Medium is the default. Large is readable from across the room, and Small keeps a busy sky uncluttered
 - **Radar colors** has four separate controls: aircraft markers, rings and crosshairs, radar text (callsigns, altitudes, north indicator, distance and aircraft count), and airport names and diamonds. The controls wrap to fit narrow screens. The defaults match the original palette. Reset fills in the controls, and Save settings applies them. Other screens keep their colours
 - **Hide aircraft below (ft)** drops ground and low traffic. At `500`, planes taxiing at the airport disappear. `0` shows everything
+- **Map under the radar** (ESP32 boards) draws land, sea, coastlines and borders behind the scope, from the map downloaded in the Rain tab. It shows once that map covers the whole screen; after a larger range or a new location, download it again. See [Map under the radar](/smalltv-mod/features/rain/#map-under-the-radar)
 
 Callsigns are placed nearest first, and a label that would overlap one already on screen is skipped, so a crowded scope stays readable. The triangle still shows when its label is dropped.
 

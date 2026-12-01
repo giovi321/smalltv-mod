@@ -1,0 +1,250 @@
+// The rain map: the map file check (RainMapPack.h), its install, and the
+// raster RainMap.cpp builds from it, against the in-memory LittleFS.
+// Built by tests/rain/run.sh with -DRAIN_MAP_SUPPORTED=1.
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "LittleFS.h"
+#include "ESP8266HTTPClient.h"
+#include "Settings.h"
+#include "RainMap.h"
+#include "RainPng.h"
+
+using namespace smalltv;
+
+// The shims' globals (tests/rain/shim), as test_frameset.cpp has them.
+uint32_t g_fakeMillis = 1000;
+FakeFs   g_fs;
+FSClass  LittleFS;
+FakeHttp g_net;
+WiFiClass WiFi;
+MDNSClass MDNS;
+UpdateClass Update;
+EspClass ESP;
+// RainClient.cpp links against the decoder; this test never downloads.
+bool rainDecodeToFs(File&, File&, int, int, uint8_t*, RainHistory*) { return false; }
+bool rainDecodeNoMem() { return false; }
+bool rainDecodeLowHeap() { return false; }
+bool rainDecodeTimedOut() { return false; }
+bool rainDecodeWriteFail() { return false; }
+
+static int g_checks = 0, g_fail = 0;
+#define CHECK(c, msg) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d %s\n", __FILE__, __LINE__, msg); } } while (0)
+
+static const double HLAT = 48.39, HLON = -4.49;   // Brest, the docs' example
+
+struct Ring { uint8_t kind; std::vector<std::pair<double, double>> pts; };
+
+static void put16(std::vector<uint8_t>& b, uint16_t v) { b.push_back(v & 255); b.push_back(v >> 8); }
+static void put32(std::vector<uint8_t>& b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back((v >> (8 * i)) & 255); }
+
+// A map file as the page packs it: box lat0, lon0, lat1, lon1 in degrees.
+static std::vector<uint8_t> pack(double la0, double lo0, double la1, double lo1, const std::vector<Ring>& rings, uint32_t id = 7) {
+  std::vector<uint8_t> b;
+  const int32_t o[4] = {(int32_t)lround(la0 * 1e4), (int32_t)lround(lo0 * 1e4), (int32_t)lround(la1 * 1e4), (int32_t)lround(lo1 * 1e4)};
+  size_t np = 0;
+  for (auto& r : rings) np += r.pts.size();
+  put32(b, RAIN_PACK_MAGIC);
+  for (int i = 0; i < 4; i++) put32(b, (uint32_t)o[i]);
+  put16(b, (uint16_t)np);
+  put16(b, (uint16_t)rings.size());
+  put32(b, id);
+  uint16_t first = 0;
+  for (auto& r : rings) { put16(b, first); put16(b, (uint16_t)r.pts.size()); b.push_back(r.kind); b.push_back(0); first += r.pts.size(); }
+  for (auto& r : rings)
+    for (auto& p : r.pts) { put16(b, (uint16_t)(lround(p.first * 1e4) - o[0])); put16(b, (uint16_t)(lround(p.second * 1e4) - o[1])); }
+  return b;
+}
+
+static Ring square(uint8_t kind, double clat, double clon, double h) {
+  return {kind, {{clat - h, clon - h}, {clat - h, clon + h}, {clat + h, clon + h}, {clat + h, clon - h}}};
+}
+
+static void stage(const std::vector<uint8_t>& b) {
+  File f = LittleFS.open(rainMapStagingPath(), "w");
+  f.write(b.data(), b.size());
+  f.close();
+}
+
+static std::vector<uint8_t> readFile(const char* path) {
+  std::vector<uint8_t> out;
+  File f = LittleFS.open(path, "r");
+  if (!f) return out;
+  out.resize(f.size());
+  f.read(out.data(), out.size());
+  f.close();
+  return out;
+}
+
+static int cls(const std::vector<uint8_t>& raster, int x, int y) {
+  const size_t head = raster.size() - (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT;
+  return (raster[head + y * (TFT_WIDTH / 4) + (x >> 2)] >> ((x & 3) * 2)) & 3;
+}
+
+static void testCheck() {
+  RainPackInfo info;
+  const auto good = pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {square(RAIN_PACK_LAND, HLAT, HLON, 0.1)});
+  CHECK(rainPackCheck(good.data(), good.size(), info) == nullptr, "a valid file passes");
+  CHECK(info.points == 4 && info.rings == 1 && info.id == 7, "header fields read back");
+
+  auto bad = good; bad[0] ^= 1;
+  CHECK(rainPackCheck(bad.data(), bad.size(), info) != nullptr, "wrong magic is refused");
+  bad = good; bad.pop_back();
+  CHECK(rainPackCheck(bad.data(), bad.size(), info) != nullptr, "a short file is refused");
+  bad = good; bad[RAIN_PACK_HEAD + 2] = 9;   // ring count past the point list
+  CHECK(rainPackCheck(bad.data(), bad.size(), info) != nullptr, "a ring past the points is refused");
+  bad = good; bad[RAIN_PACK_HEAD + 4] = 5;   // unknown kind
+  CHECK(rainPackCheck(bad.data(), bad.size(), info) != nullptr, "an unknown kind is refused");
+  bad = good; bad[bad.size() - 1] = 0xFF; bad[bad.size() - 2] = 0xFF;   // lon offset past the box
+  CHECK(rainPackCheck(bad.data(), bad.size(), info) != nullptr, "a point past the box is refused");
+  const auto wide = pack(HLAT - 1, HLON - 4, HLAT + 1, HLON + 4, {square(RAIN_PACK_LAND, HLAT, HLON, 0.1)});
+  CHECK(rainPackCheck(wide.data(), wide.size(), info) != nullptr, "a box over 6.5 degrees is refused");
+  const auto line1 = pack(HLAT - 1, HLON - 1, HLAT + 1, HLON + 1, {{RAIN_PACK_BORDER, {{HLAT, HLON}}}});
+  CHECK(rainPackCheck(line1.data(), line1.size(), info) != nullptr, "a one-point border is refused");
+}
+
+static void testInstallAndRaster(Settings& s) {
+  // Not installed: nothing.
+  CHECK(!rainMapReady(s), "no map file, no map");
+
+  // An invalid upload leaves no map.
+  std::vector<uint8_t> junk(40, 0x55);
+  stage(junk);
+  CHECK(rainMapInstall() != nullptr, "an invalid upload is refused");
+  CHECK(!LittleFS.exists(rainMapPackPath()) && !LittleFS.exists(rainMapStagingPath()), "nothing kept after a refusal");
+
+  // An island around home, a lake in its north half, a border line south of home.
+  const auto file = pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {
+      square(RAIN_PACK_LAND, HLAT, HLON, 0.15),
+      square(RAIN_PACK_LAKE, HLAT + 0.08, HLON, 0.03),
+      {RAIN_PACK_BORDER, {{HLAT - 0.08, HLON - 0.4}, {HLAT - 0.08, HLON + 0.4}}}});
+  stage(file);
+  CHECK(rainMapInstall() == nullptr, "a valid upload installs");
+  RainPackInfo info;
+  size_t bytes = 0;
+  CHECK(rainMapInfo(info, bytes) && bytes == file.size() && info.rings == 3, "the installed map reads back");
+
+  CHECK(rainMapReady(s), "the raster builds");
+  const auto raster = readFile(rainMapPath());
+  CHECK(raster.size() > (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT, "raster on file");
+  if (raster.size() <= (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT) return;
+
+  RainProj p;
+  rainProjInit(p, s);
+  float hx, hy;
+  rainProject(p, (float)HLAT, (float)HLON, hx, hy);
+  CHECK(fabsf(hx - 119.5f) < 3 && fabsf(hy - 119.5f) < 3, "home lands at the screen centre");
+
+  CHECK(cls(raster, (int)hx, (int)hy) == RMAP_LAND, "home is on land");
+  CHECK(cls(raster, 3, 3) == RMAP_SEA && cls(raster, 236, 236) == RMAP_SEA, "far corners are sea");
+  float lx, ly;
+  rainProject(p, (float)(HLAT + 0.08), (float)HLON, lx, ly);
+  CHECK(cls(raster, (int)lroundf(lx), (int)lroundf(ly)) == RMAP_SEA, "the lake is water");
+  CHECK(ly < hy, "north is up");
+
+  // The island's west coast: a coast pixel on home's row near its edge.
+  float ex, ey;
+  rainProject(p, (float)HLAT, (float)(HLON - 0.15), ex, ey);
+  bool coast = false;
+  for (int dx = -1; dx <= 1; dx++) coast |= cls(raster, (int)lroundf(ex) + dx, (int)lroundf(hy)) == RMAP_COAST;
+  CHECK(coast, "the coastline is drawn at the island's edge");
+
+  // The border: dashed, on its row, over land and sea alike.
+  float bx, by;
+  rainProject(p, (float)(HLAT - 0.08), (float)HLON, bx, by);
+  int on = 0, off = 0;
+  for (int x = 20; x < 220; x++) (cls(raster, x, (int)lroundf(by)) == RMAP_BORDER ? on : off)++;
+  CHECK(on > 60 && off > 60, "the border is a dashed line");
+
+  // The raster is kept: a second call does not rebuild (same key).
+  const auto again = readFile(rainMapPath());
+  CHECK(rainMapReady(s) && again == raster, "the raster is reused");
+
+  // Map off, or home outside the file's box: no map.
+  s.rain.showMap = false;
+  CHECK(!rainMapReady(s), "map off");
+  s.rain.showMap = true;
+  s.clock.lat = (float)(HLAT + 2);
+  CHECK(!rainMapReady(s), "home outside the map file");
+  s.clock.lat = (float)HLAT;
+
+  rainMapRemove();
+  CHECK(!rainMapReady(s) && !LittleFS.exists(rainMapPackPath()), "removed");
+}
+
+// The plane radar: its own raster from the same file, in its own projection.
+static void testRadar(Settings& s) {
+  const auto file = pack(HLAT - 1.5, HLON - 2, HLAT + 1.5, HLON + 2, {
+      square(RAIN_PACK_LAND, HLAT, HLON, 0.3),
+      {RAIN_PACK_BORDER, {{HLAT - 0.08, HLON - 0.4}, {HLAT - 0.08, HLON + 0.4}}}});
+  stage(file);
+  CHECK(rainMapInstall() == nullptr, "installed for the radar");
+  s.radar.useDevice = true;
+  s.radar.rangeKm = 15;
+  s.radar.showMap = true;
+
+  RainPackInfo info;
+  size_t bytes;
+  rainMapInfo(info, bytes);
+  CHECK(radarMapCovers(s, info), "a 15 km radar is inside the file");
+  CHECK(radarMapReady(s), "the radar raster builds");
+  const auto raster = readFile(radarMapPath());
+  CHECK(raster.size() > (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT, "radar raster on file");
+  if (raster.size() <= (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT) return;
+  CHECK(LittleFS.exists(rainMapPath()) == false || readFile(rainMapPath()) != raster, "a raster of its own");
+
+  // The projection matches RadarMode's polar(): 15 km north is the ring top.
+  RadarProj p;
+  radarProjInit(p, s);
+  float x, y;
+  radarProject(p, (float)(HLAT + 15.0 / 111.0), (float)HLON, x, y);
+  CHECK(fabsf(x - 120) < 0.5f && fabsf(y - (120 - RADAR_MAP_RING_PX)) < 0.5f, "15 km north is on the ring");
+  const double e = 15.0 / (111.0 * cos(HLAT * M_PI / 180.0));
+  radarProject(p, (float)HLAT, (float)(HLON + e), x, y);
+  CHECK(fabsf(x - (120 + RADAR_MAP_RING_PX)) < 0.5f && fabsf(y - 120) < 0.5f, "15 km east is on the ring");
+
+  // 0.3 degree each way is past the 15 km screen: all land, but the border
+  // (8.9 km south) crosses it.
+  CHECK(cls(raster, 120, 120) == RMAP_LAND && cls(raster, 2, 2) == RMAP_LAND, "home and the corners are land");
+  radarProject(p, (float)(HLAT - 0.08), (float)HLON, x, y);
+  int on = 0;
+  for (int xx = 0; xx < 240; xx++) on += cls(raster, xx, (int)lroundf(y)) == RMAP_BORDER;
+  CHECK(on > 60, "the border crosses the radar");
+  CHECK(radarMapReady(s) && readFile(radarMapPath()) == raster, "the radar raster is reused");
+
+  s.radar.rangeKm = 25;
+  CHECK(radarMapReady(s) && readFile(radarMapPath()) != raster, "a new range rebuilds it");
+  s.radar.rangeKm = 300;
+  CHECK(!radarMapCovers(s, info) && !radarMapReady(s), "a 300 km radar is past the file: no map");
+  s.radar.rangeKm = 15;
+  s.radar.showMap = false;
+  CHECK(!radarMapReady(s), "radar map off");
+  s.radar.showMap = true;
+
+  // The rows reader, as RadarMode draws them (the 15 km raster again).
+  CHECK(radarMapReady(s) && readFile(radarMapPath()) == raster, "back to 15 km: the same raster");
+  uint8_t rows[2 * TFT_WIDTH / 4];
+  CHECK(rainMapRows(radarMapPath(), 119, 2, rows) &&
+        memcmp(rows, raster.data() + raster.size() - (size_t)(TFT_WIDTH / 4) * (TFT_HEIGHT - 119), sizeof rows) == 0,
+        "rows read back from the end of the file");
+  CHECK(!rainMapRows(radarMapPath(), TFT_HEIGHT - 1, 2, rows), "no rows past the bottom");
+
+  rainMapRemove();
+  CHECK(!LittleFS.exists(radarMapPath()) && !radarMapReady(s), "removing the map removes the radar raster");
+}
+
+int main() {
+  Settings s;
+  s.setDefaults();
+  s.clock.lat = (float)HLAT;
+  s.clock.lon = (float)HLON;
+  s.rain.useDevice = true;
+  s.rain.rangeKm = 50;
+  s.rain.showMap = true;
+  testCheck();
+  testInstallAndRaster(s);
+  testRadar(s);
+  printf("%d checks, %d failed\n", g_checks, g_fail);
+  return g_fail ? 1 : 0;
+}

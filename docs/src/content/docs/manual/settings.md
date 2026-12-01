@@ -72,7 +72,7 @@ Two fields: the address of the daemon on your PC (the small program that reads y
 
 **Range & data**: how far the scope reaches, in kilometres or miles, how often it refreshes, and the aircraft data source: the free adsb.lol or adsb.fi services (no setup needed) or your own webhook. [Plane radar](/smalltv-mod/features/radar/) explains all three sources. On the ESP8266 the two free services no longer work directly, so it needs the webhook and a [relay](/smalltv-mod/features/radar-relay/). On the ESP8266, 3.14.0 sends no radar request at all, the webhook's included, so every poll ends in `connect failed` with `http` -2. The fix ([#161](https://github.com/giovi321/smalltv-mod/pull/161)) is in 3.14.1. Firmware up to 3.13.1 is not affected.
 
-**What to show**: the size of the markers and labels, a minimum altitude below which aircraft are hidden (to filter out ground traffic at a nearby airport), and separate toggles for callsign/altitude labels, speed vectors and the rim dots for traffic beyond the outer ring.
+**What to show**: the size of the markers and labels, a minimum altitude below which aircraft are hidden (to filter out ground traffic at a nearby airport), separate toggles for callsign/altitude labels, speed vectors and the rim dots for traffic beyond the outer ring, and on the ESP32 boards the map under the scope (downloaded in the Rain tab).
 
 **Airports**: up to six, each an ICAO code (for example `LSZH` for Zurich) with its own latitude and longitude, drawn as small markers on the scope.
 
@@ -84,7 +84,7 @@ The rain radar: the last 2 hours of rain around a point, from RainViewer, looped
 
 **Range & cadence**: the outer ring radius (10 to 100 km), kilometres or miles, how often the frames are fetched (900 seconds by default, 600 at least), and how long each frame stays on screen in the loop.
 
-**What to show**: the size of the texts and city markers (Small, Medium or Large), the nearby cities as reference markers, and the wind arrow (off, at cloud level or at the ground) with its speed unit. The wind arrow makes one more request per refresh, to Open-Meteo.
+**What to show**: the size of the texts and city markers (Small, Medium or Large), the nearby cities as reference markers, and the wind arrow (off, at cloud level or at the ground) with its speed unit. The wind arrow makes one more request per refresh, to Open-Meteo. On the ESP32 boards, **Download map for the radar location** puts land, sea, coastlines and borders under the rain and the plane radar. See [Map under the radar](/smalltv-mod/features/rain/#map-under-the-radar).
 
 ## Home Assistant
 

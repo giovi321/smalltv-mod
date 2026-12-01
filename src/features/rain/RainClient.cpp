@@ -282,7 +282,7 @@ bool rainFramePath(uint8_t i, char* out, size_t n) {
 }
 
 
-static uint8_t cropFor(float lat, uint16_t rangeKm);
+uint8_t cropFor(float lat, uint16_t rangeKm);
 static RainKey keyFor(const Settings& s) {
   RainKey k;
   k.la = (int32_t)lroundf(rainLat(s) * 100.0f);
@@ -377,7 +377,7 @@ void rainFreeForRequest() {}
 
 // Crop size for the configured range at this latitude: the 240px output
 // must span about twice the range ring.
-static uint8_t cropFor(float lat, uint16_t rangeKm) {
+uint8_t cropFor(float lat, uint16_t rangeKm) {   // also used by RainMap.cpp
   float kmPerPx = 40075.0f * cosf(lat * (float)PI / 180.0f) / 32768.0f;  // z7, 256 px
   float k = 2.0f * (float)rangeKm / kmPerPx;
   int ki = (int)lroundf(k);

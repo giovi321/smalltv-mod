@@ -9,6 +9,7 @@
 #include "Clock.h"
 #include "RainClient.h"
 #include "rain_cities.h"
+#include "RainMap.h"
 #include "RainWind.h"
 #if !defined(WITH_RAIN) || WITH_RAIN   // compiled out with -D WITH_RAIN=0
 
@@ -313,6 +314,9 @@ class BandGfx : public Arduino_GFX {
 // the blit holds none of it between renders (and none while the mode is off).
 struct BlitBuf {
   uint16_t pal[RAIN_COLOR_COUNT];   // palette tinted through the display colour correction
+  uint16_t palMap[2][RAIN_COLOR_COUNT];   // the same over sea / land (map on)
+  uint16_t line[2];                 // coast, border
+  uint8_t  map[TFT_WIDTH / 2];      // two rows of the map layer, 2 bits per pixel
   uint8_t  idx[TFT_WIDTH * 2];      // two rows per LittleFS read
   uint16_t row[TFT_WIDTH * 2];
   BandGfx  band;
@@ -320,7 +324,19 @@ struct BlitBuf {
 
 // False when there is no heap for the buffers (the caller draws the empty scope).
 // `ov`, when set: the layers, replayed onto the rows on their way to the panel.
-static bool blitFrame(uint8_t idx, const Overlay* ov) {
+// Per-channel max of two RGB565 colours: a faint echo over the map shows the
+// lighter of the two, so the land does not turn into dark holes where it drizzles.
+static uint16_t max565(uint16_t a, uint16_t b) {
+  uint16_t r = (a & 0xF800) > (b & 0xF800) ? (a & 0xF800) : (b & 0xF800);
+  uint16_t g = (a & 0x07E0) > (b & 0x07E0) ? (a & 0x07E0) : (b & 0x07E0);
+  uint16_t l = (a & 0x001F) > (b & 0x001F) ? (a & 0x001F) : (b & 0x001F);
+  return (uint16_t)(r | g | l);
+}
+static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
+  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+static bool blitFrame(uint8_t idx, const Overlay* ov, bool withMap) {
   char path[24];
   if (!rainFramePath(idx, path, sizeof path)) return false;
   void* mem = malloc(sizeof(BlitBuf));
@@ -332,16 +348,34 @@ static bool blitFrame(uint8_t idx, const Overlay* ov) {
     // ESP8266 — memcpy_P works.
     uint8_t col[3];
     memcpy_P(col, kRainColors[i], sizeof col);
-    b->pal[i] = gfxTint((uint16_t)(((col[0] >> 3) << 11) | ((col[1] >> 2) << 5) | (col[2] >> 3)));
+    const uint16_t c = rgb565(col[0], col[1], col[2]);
+    b->pal[i] = gfxTint(c);
+    // Map on: no echo shows the ground; a faint echo (premultiplied on
+    // black, so dark) is merged with it; real rain covers it.
+    const uint8_t bright = col[0] > col[1] ? (col[0] > col[2] ? col[0] : col[2]) : (col[1] > col[2] ? col[1] : col[2]);
+    static const uint16_t kGround[2] = { rgb565(4, 12, 30), rgb565(30, 34, 26) };   // sea, land
+    for (int g = 0; g < 2; g++)
+      b->palMap[g][i] = gfxTint(i == 0 ? kGround[g] : (bright < 48 ? max565(c, kGround[g]) : c));
   }
+  b->line[0] = gfxTint(rgb565(120, 140, 165));   // coast
+  b->line[1] = gfxTint(rgb565(175, 145, 70));    // border
   File f = LittleFS.open(path, "r");
   if (!f) { b->~BlitBuf(); free(mem); return false; }
+  File m;
+  if (withMap) {
+    m = LittleFS.open(rainMapPath(), "r");
+    if (m && !m.seek(m.size() - (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT)) m.close();   // skip the key
+  }
   gfxBlitBegin();
   for (int y = 0; y < TFT_HEIGHT; y += 2) {
     int rows = (int)(f.read(b->idx, TFT_WIDTH * 2) / TFT_WIDTH);
+    const bool mapRows = m && m.read(b->map, TFT_WIDTH / 2) == TFT_WIDTH / 2;
     for (int x = 0; x < rows * TFT_WIDTH; x++) {
       uint8_t k = b->idx[x];
-      b->row[x] = k < RAIN_COLOR_COUNT ? b->pal[k] : 0;   // a damaged file shows black
+      if (k >= RAIN_COLOR_COUNT) { b->row[x] = 0; continue; }   // a damaged file shows black
+      if (!mapRows) { b->row[x] = b->pal[k]; continue; }
+      const uint8_t cls = (b->map[x >> 2] >> ((x & 3) * 2)) & 3;
+      b->row[x] = cls >= RMAP_COAST ? b->line[cls - RMAP_COAST] : b->palMap[cls][k];   // lines stay over the rain
     }
     if (ov && rows > 0) {
       b->band.y0 = (int16_t)y;
@@ -353,6 +387,7 @@ static bool blitFrame(uint8_t idx, const Overlay* ov) {
   }
   gfxBlitEnd();
   f.close();
+  if (m) m.close();
   b->~BlitBuf();
   free(mem);
   return true;
@@ -393,18 +428,23 @@ static bool buildCityCache(const Settings& s) {
   const float range = (float)s.rain.rangeKm;
   CityCache& cc = *V->cities;
   cc.n = 0;
+  // Placed with the frame's own projection (RainMap.h), so a city sits on
+  // the rain and the map under it.
+  RainProj pr;
+  rainProjInit(pr, s);
   for (uint16_t i = 0; i < kRainCityCount && cc.n < RAIN_CITY_CACHE_MAX; i++) {
+    const RainCity* src = &kRainCities[i];
     RainCity c;
-    memcpy_P(&c, &kRainCities[i], sizeof c);
+    memcpy_P(&c, src, sizeof c);
     float d, b;
     geo(hLat, hLon, c.lat100 / 100.0f, c.lon100 / 100.0f, d, b);
     if (d > range) continue;
     RainCityPos& p = cc.pos[cc.n++];
-    int px, py;
-    polar(d / range * RR, b, px, py);
-    p.x = (int16_t)px; p.y = (int16_t)py;
+    float fx, fy;
+    rainProject(pr, c.lat100 / 100.0f, c.lon100 / 100.0f, fx, fy);
+    p.x = (int16_t)lroundf(fx); p.y = (int16_t)lroundf(fy);
     p.popK = c.popK;
-    p.name = kRainCities[i].name;
+    p.name = src->name;
     p.nameLen = (uint8_t)strlen_P(p.name);
   }
   cc.lat = hLat; cc.lon = hLon;      // even with n == 0 the projection is done:
@@ -430,6 +470,12 @@ static void drawCities(const Settings& s, Arduino_GFX* gfx) {
   Pt used[24];
   uint8_t nUsed = 0;
   uint8_t labeled = 0;
+  // Names placed so far: a name goes right of its marker, else left, and only
+  // where it overlaps no other name, the header row or the timeline labels.
+  struct Box { int16_t x0, y0, x1, y1; };
+  Box names[6];
+  const int topY = 3 + 8 * nt + 2;               // under the range / time header
+  const int botY = 226 - 4 - 8 * rainTxt(s) - 2;  // above the timeline labels (drawTimeline)
 
   for (uint8_t i = 0; i < V->cities->n; i++) {
     const RainCityPos& c = V->cities->pos[i];
@@ -452,17 +498,26 @@ static void drawCities(const Settings& s, Arduino_GFX* gfx) {
     int16_t h = sz / 2;
     dlDiamondOp(gfx, x, y, h, C_RED);
     if (labeled < 6 && c.popK >= 20) {
-      labeled++;
       char name[40];
       uint8_t len = c.nameLen < sizeof name - 1 ? c.nameLen : (uint8_t)(sizeof name - 1);
       memcpy_P(name, c.name, len);   // byte reads only from flash (see blitFrame)
       name[len] = 0;
-      int lw = (int)len * GFX_FONT_W * nt;
-      int lx = x + sz / 2 + 3;
-      if (lx + lw > TFT_WIDTH - 2) lx = x - sz / 2 - 3 - lw;
-      if (lx < 2) lx = 2;
-      int ly = y - 4 * nt;               // keep the taller label centred on the square
-      textOutlined(gfx, lx, ly < 1 ? 1 : ly, name, nt, C_WHITE);
+      const int lw = (int)len * GFX_FONT_W * nt, lh = 8 * nt;
+      const int ly = y - 4 * nt;         // keep the taller label centred on the square
+      if (ly < topY || ly + lh > botY) continue;
+      const int cand[2] = { x + sz / 2 + 3, x - sz / 2 - 3 - lw };
+      for (int side = 0; side < 2; side++) {
+        const int lx = cand[side];
+        if (lx < 2 || lx + lw > TFT_WIDTH - 2) continue;
+        bool hit = false;
+        for (uint8_t j = 0; j < labeled && !hit; j++)
+          hit = lx - 2 < names[j].x1 && lx + lw + 2 > names[j].x0 && ly - 1 < names[j].y1 && ly + lh + 1 > names[j].y0;
+        if (hit) continue;
+        names[labeled] = { (int16_t)lx, (int16_t)ly, (int16_t)(lx + lw), (int16_t)(ly + lh) };
+        labeled++;
+        textOutlined(gfx, lx, ly, name, nt, C_WHITE);
+        break;
+      }
     }
   }
 }
@@ -640,7 +695,8 @@ static void drawRain(const Settings& s, uint8_t animIdx) {
   // black is only for the "Waiting for radar data" state. Order matters:
   // drawBase after blitFrame would erase the frame with its fillScreen.
   uint32_t tBlit = millis();
-  bool blitted = n > 0 && blitFrame(animIdx, ov);
+  const bool withMap = n > 0 && rainMapReady(s);   // built once per location/range
+  bool blitted = n > 0 && blitFrame(animIdx, ov, withMap);
   if (!blitted) drawBase(gfx);
   V->blitMs = millis() - tBlit;
 

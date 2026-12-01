@@ -423,6 +423,7 @@ void RadarSettings::setDefaults() {
   showLabels = true;
   showVectors = true;
   showRimDots = true;
+  showMap = true;
   uiScale = 1;            // medium
   minAltFt = 0;           // show all
   markerColor = 0xFF0000;  // original red aircraft markers
@@ -449,6 +450,7 @@ void RadarSettings::toJson(JsonObject o) const {
   o["showLabels"]  = showLabels;
   o["showVectors"] = showVectors;
   o["showRimDots"] = showRimDots;
+  o[F("showMap")] = showMap;
   o["uiScale"]     = uiScale;
   o["minAltFt"]    = minAltFt;
   writeColor(o, "markerColor", markerColor);
@@ -492,6 +494,7 @@ void RadarSettings::fromJson(JsonObjectConst o) {
   if (o["showLabels"].is<bool>())  showLabels = o["showLabels"];
   if (o["showVectors"].is<bool>()) showVectors = o["showVectors"];
   if (o["showRimDots"].is<bool>()) showRimDots = o["showRimDots"];
+  if (o[F("showMap")].is<bool>()) showMap = o[F("showMap")];
   if (o["uiScale"].is<int>())      uiScale = constrain((int)o["uiScale"], 0, 2);
   if (o["minAltFt"].is<int>())     minAltFt = constrain((int)o["minAltFt"], 0, 60000);
   readColor(o["markerColor"], markerColor);
@@ -527,6 +530,7 @@ void RainSettings::setDefaults() {
   animSec = DEFAULT_RAIN_ANIM_SEC;
   unitsMi = false;
   showCities = true;
+  showMap = true;
   uiScale = 1;            // medium
   wind = 0;               // opt in: one more third-party request per poll
   windUnit = 0;           // as the distances: km/h, or mph with miles
@@ -541,6 +545,7 @@ void RainSettings::toJson(JsonObject o) const {
   o[F("animSec")]    = animSec;
   o["unitsMi"]    = unitsMi;
   o[F("showCities")] = showCities;
+  o[F("showMap")]    = showMap;
   o["uiScale"]    = uiScale;
   o[F("wind")]       = wind;
   o[F("windUnit")]   = windUnit;
@@ -559,6 +564,7 @@ void RainSettings::fromJson(JsonObjectConst o) {
   if (o[F("animSec")].is<int>())    animSec = constrain((int)o[F("animSec")], 3, 30);
   if (o["unitsMi"].is<bool>())   unitsMi = o["unitsMi"];
   if (o[F("showCities")].is<bool>()) showCities = o[F("showCities")];
+  if (o[F("showMap")].is<bool>())    showMap = o[F("showMap")];
   if (o["uiScale"].is<int>())     uiScale = constrain((int)o["uiScale"], 0, 2);
   if (o[F("wind")].is<int>())        wind = constrain((int)o[F("wind")], 0, 2);   // RAIN_WIND_*
   if (o[F("windUnit")].is<int>())    windUnit = constrain((int)o[F("windUnit")], 0, 4);   // RAIN_WUNIT_*
