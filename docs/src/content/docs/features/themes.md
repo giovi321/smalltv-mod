@@ -1191,7 +1191,13 @@ earlier boot) is treated in between:
   fetched values, it waits like a reload: the settings stay as they are, and it
   is tried again every 5 seconds. A dip of the heap in the first seconds (a
   request, a fetch) does not take a working theme out of the settings. Its
-  retry counts as a reload.
+  retry counts as a reload. It waits at most 6 times in a row (about 30
+  seconds of retries): the seventh refusal is a refusal like the first one: the
+  settings no longer name the theme, and the screen shows the reason. So a theme
+  that the check before the build lets through, and that only the watch
+  refuses, does not load and drop itself every 5 seconds until the next boot.
+  A theme that has run through its watch once in this boot waits without a
+  limit, as any reload does.
 
 A first load in the same boot (a select or an install, as opposed to a reload
 after the theme was freed) keeps the rule above. Its second check, after the
