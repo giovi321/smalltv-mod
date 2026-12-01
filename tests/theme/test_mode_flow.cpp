@@ -537,6 +537,83 @@ static void testTheRetryAfterABootWaitIsAReload() {
   frames(10000);
   CHECK(g_gfx.rows > rows);
 }
+// Follow-up of #147 (note 1 of the review): the boot theme that only the watch
+// refuses waits a limited number of times. The heap is given back before every
+// frame and falls again in it (heapFallsInTheFrame), so every retry is refused.
+static void dipsFor(unsigned ms) {
+  heapFallsInTheFrame = true;
+  for (unsigned t = 0; t < ms; t += 100) {
+    roomFor(Heavy);
+    frames(100);
+  }
+  heapFallsInTheFrame = false;
+}
+static void testABootThemeTheWatchKeepsRefusingIsClearedAfterTheCap() {
+  reset(MODE_THEME, Heavy);
+  cfg.carouselTheme = true;
+  dipsFor(20000);                                 // 3 or 4 retries so far
+  CHECK(cfg.themeId == Heavy && cfg.carouselTheme);
+  CHECK(saves == 0);
+  CHECK(g_themeMode.refusal() == "");
+  dipsFor(60000);                                 // far past 6 waits of 5 s
+  CHECK(cfg.themeId == "");                       // taken out of the settings, as a theme that never fits
+  CHECK(!cfg.carouselTheme);
+  CHECK(cfg.mode == MODE_THEME);                  // at boot nothing is remembered: the mode stays
+  CHECK(saves == 1);
+  CHECK(g_themeMode.refusal() == Refused);
+  CHECK(lastText() == Refused);
+  roomFor(Heavy);
+  const unsigned rows = g_gfx.rows;
+  frames(20000);                                  // and it does not come back
+  CHECK(g_gfx.rows == rows);
+  CHECK(saves == 1);
+  CHECK(cfg.themeId == "");
+}
+// The retry before the build counts too: a theme that the watch refused once
+// and that the check before the build refuses afterwards is cleared at the cap.
+static void testABootWaitThatTheCheckBeforeTheBuildKeepsRefusingIsClearedAfterTheCap() {
+  reset(MODE_THEME, Heavy);
+  roomFor(Heavy);
+  heapFallsInTheFrame = true;
+  frames(1000);                                   // the watch refuses: the first wait
+  heapFallsInTheFrame = false;
+  CHECK(cfg.themeId == Heavy && saves == 0);
+  noRoomFor(Heavy);                               // from now on the check before the build refuses
+  frames(20000);
+  CHECK(cfg.themeId == Heavy && saves == 0);      // 3 or 4 waits are not enough
+  frames(60000);
+  CHECK(cfg.themeId == "");
+  CHECK(saves == 1);
+  CHECK(g_themeMode.refusal() == Refused);
+}
+// The reload rule is unchanged: a boot theme that has run through its watch
+// waits for as long as the heap is short, however many times.
+static void testABootThemeThatRanWaitsWithoutACap() {
+  reset(MODE_THEME, Heavy);
+  roomFor(Heavy);
+  frames(10000);                                  // loads and passes the watch
+  CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);
+  dipsFor(120000);                                // 20 retries or so
+  CHECK(cfg.themeId == Heavy);
+  CHECK(saves == 0);
+  CHECK(g_themeMode.refusal() == "");
+  roomFor(Heavy);
+  frames(10000);
+  CHECK(g_themeMode.error().length() == 0);       // and it runs again (a loaded theme draws nothing more)
+  CHECK(cfg.themeId == Heavy && saves == 0);
+}
+// A theme picked in this boot has no cap either (it is no boot theme).
+static void testAPickedThemeThatRanWaitsWithoutACap() {
+  reset(MODE_STOCKS, "");
+  selectTheme(Heavy);
+  roomFor(Heavy);
+  frames(10000);
+  CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);
+  dipsFor(120000);
+  CHECK(cfg.themeId == Heavy);
+  CHECK(saves == 1);                              // the save of the pick, not a refusal
+  CHECK(g_themeMode.refusal() == "");
+}
 // Choosing the boot theme again (a select) is a first load of this boot.
 static void testAPickOfTheBootThemeIsAFirstLoad() {
   reset(MODE_THEME, Heavy);
@@ -824,6 +901,10 @@ int main() {
   testASavedThemeRefusedByTheWatchAtBootWaitsAndComesBack();
   testADipSixSecondsAfterBootIsAWait();
   testTheRetryAfterABootWaitIsAReload();
+  testABootThemeTheWatchKeepsRefusingIsClearedAfterTheCap();
+  testABootWaitThatTheCheckBeforeTheBuildKeepsRefusingIsClearedAfterTheCap();
+  testABootThemeThatRanWaitsWithoutACap();
+  testAPickedThemeThatRanWaitsWithoutACap();
   testAPickOfTheBootThemeIsAFirstLoad();
   testAnotherThemeThanTheBootThemeIsAFirstLoad();
   testUnloadEndsAPendingAccept();

@@ -580,6 +580,83 @@ static void testAReloadWaitsAtBothPlaces() {
   CHECK(!h.waitsOnRefusal("big", false));
 }
 
+// Follow-up of #147 (note 1 of the review): the theme the settings held at boot
+// waits only BootWaitCap times. The next refusal is a refusal, also when it is
+// the retry of a wait (a reload), and the settings are put right.
+static void testTheBootThemeWaitsOnlyBootWaitCapTimes() {
+  PassedTheme h;
+  h.heldAtBoot("big");
+  for (unsigned i = 0; i < PassedTheme::BootWaitCap; ++i) {
+    h.loadStarts("big");
+    CHECK(h.waitsOnRefusal("big", false));
+    h.waited("big");                          // refuseForMemory(): its retry is a reload
+  }
+  h.loadStarts("big");
+  CHECK(h.reload());
+  CHECK(!h.waitsOnRefusal("big", false));    // the next one is a refusal, at both places
+  CHECK(!h.waitsOnRefusal("big", true));
+  Selection s = sel("big", kTheme, true);
+  CHECK(h.refused(s, false, 0, "", "big", kTheme));   // a reload, and still saved
+  CHECK(s.themeId == "");
+  CHECK(!s.carouselTheme);
+}
+static void testTheCapIsSix() { CHECK(PassedTheme::BootWaitCap == 6); }
+// A wait of the retry before the build counts as well: it is a wait of the boot theme.
+static void testABootWaitBeforeTheBuildCountsToo() {
+  PassedTheme h;
+  h.heldAtBoot("big");
+  h.loadStarts("big");
+  CHECK(h.waitsOnRefusal("big", false));
+  h.waited("big");
+  for (unsigned i = 1; i < PassedTheme::BootWaitCap; ++i) {
+    h.loadStarts("big");
+    CHECK(h.waitsOnRefusal("big", true));
+    h.waited("big");
+  }
+  h.loadStarts("big");
+  CHECK(!h.waitsOnRefusal("big", true));
+}
+// A boot theme that has run (the watch ended) is a reload for good: no cap.
+static void testABootThemeThatRanWaitsWithoutACap() {
+  PassedTheme h;
+  h.heldAtBoot("big");
+  h.loadStarts("big");
+  h.passed("big");
+  for (unsigned i = 0; i < 4 * PassedTheme::BootWaitCap; ++i) {
+    h.loadStarts("big");
+    CHECK(h.waitsOnRefusal("big", i % 2 == 0));
+    h.waited("big");
+  }
+}
+// A reload of a theme picked in this boot has no cap either.
+static void testAReloadOfAPickedThemeHasNoCap() {
+  PassedTheme h;
+  h.heldAtBoot("boot");
+  h.loadStarts("big");
+  h.passed("big");
+  for (unsigned i = 0; i < 4 * PassedTheme::BootWaitCap; ++i) {
+    h.loadStarts("big");
+    CHECK(h.waitsOnRefusal("big", true));
+    h.waited("big");
+  }
+}
+// The count belongs to the boot theme: a pick of it again, or a new boot, starts it over.
+static void testAPickOrABootStartsTheCountOver() {
+  PassedTheme h;
+  h.heldAtBoot("big");
+  for (unsigned i = 0; i < PassedTheme::BootWaitCap; ++i) h.waited("big");
+  h.loadStarts("big");
+  CHECK(!h.waitsOnRefusal("big", false));
+  h.heldAtBoot("big");                       // setup() again: a new boot
+  h.loadStarts("big");
+  CHECK(h.waitsOnRefusal("big", false));
+  for (unsigned i = 0; i < PassedTheme::BootWaitCap; ++i) h.waited("big");
+  h.forget("big");                           // a pick: a first load, no boot theme
+  h.loadStarts("big");
+  CHECK(!h.waitsOnRefusal("big", false));
+  CHECK(!h.waitsOnRefusal("big", true));
+}
+
 // Review of #147, point 1: a refused reload is a wait with a retry after a delay.
 static void testLoadRetryWaitsForItsDelay() {
   LoadRetry r;
@@ -1096,8 +1173,10 @@ static void testReloadWiring() {
   CHECK(before(refuse, waitIf, "refusedId_ = loadedId_;"));
   CHECK(before(refuse, waitIf, "refusalPending_ = true;"));
   // The retry of that wait is a reload: a short heap before the build is a wait again.
-  CHECK(before(refuse, "passedTheme_.passed(loadedId_.c_str());", "retry_.wait(millis());"));
-  CHECK(before(refuse, waitIf, "passedTheme_.passed(loadedId_.c_str());"));
+  // Follow-up: it also counts the wait (the cap of the boot theme), and does not count as a run.
+  CHECK(before(refuse, "passedTheme_.waited(loadedId_.c_str());", "retry_.wait(millis());"));
+  CHECK(before(refuse, waitIf, "passedTheme_.waited(loadedId_.c_str());"));
+  CHECK(refuse.find("passedTheme_.passed(") == std::string::npos);
   // The watch's refusal says it is not before the build; setup() says what the settings held.
   CHECK(check.find("refuseForMemory(false);") != std::string::npos);
   const std::string begin = body(mode, "void ThemeMode::begin(");
@@ -1274,6 +1353,11 @@ static void testDocsSayWhatTheCodeDoes() {
   // renders inside it (found in the review of round 3).
   const std::string raw = slurp("docs/src/content/docs/features/themes.md");
   CHECK(raw.find("\n\n`tools/make_oom_theme.py` writes test packages") != std::string::npos);
+  // Follow-up: the cap on the waits of the boot theme.
+  CHECK(doc.find("It waits at most 6 times in a row") != std::string::npos);
+  CHECK(doc.find("the seventh refusal is a refusal like the first one: the settings no longer name the theme, and the screen shows the reason") != std::string::npos);
+  CHECK(doc.find("A theme that has run through its watch once in this boot waits without a limit") != std::string::npos);
+  CHECK(raw.find("\n\nA first load in the same boot") != std::string::npos);
 }
 
 static void testStatusWiring() {
@@ -1342,6 +1426,12 @@ int main() {
   testNoBootThemeMeansNoWait();
   testAPickEndsTheBootTheme();
   testAReloadWaitsAtBothPlaces();
+  testTheBootThemeWaitsOnlyBootWaitCapTimes();
+  testTheCapIsSix();
+  testABootWaitBeforeTheBuildCountsToo();
+  testABootThemeThatRanWaitsWithoutACap();
+  testAReloadOfAPickedThemeHasNoCap();
+  testAPickOrABootStartsTheCountOver();
   testLoadRetryWaitsForItsDelay();
   testLoadRetryAcrossTheClockWrap();
   testLoadRetryIsOverForGood();
