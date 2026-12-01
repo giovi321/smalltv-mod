@@ -1102,10 +1102,10 @@ bool parseTheme(const std::string& json, Theme& out, std::string& error) {
 __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, BlockList<std::string>& ids, std::string& error);
 // A JSON pass's failure as a diagnostic: an unreadable source, or the
 // ArduinoJson error with the absolute byte it stopped at.
-// `overflowed`: a document or filter ran out of memory. ArduinoJson then keeps
-// what it could and may still report success, so a key or value is missing and
-// the manifest looks invalid ("spec: expected an integer"); say NoMemory
-// instead, as it does when it reports the failure itself.
+// `overflowed`: the filter ran out of memory. ArduinoJson then reports success
+// and the keys the filter lost are missing, so the manifest looks invalid
+// ("spec: expected an integer"); say NoMemory instead, as it does when a
+// document runs out (which it reports itself).
 static bool jsonFailed(DeserializationError err, const ManifestReader& reader, std::string& error, bool overflowed = false) {
   if (reader.failed()) error = "theme.json: could not be read";
   else if (err) error = "theme.json: " + std::string(err.c_str()) + " at byte " + std::to_string(reader.position());
@@ -1126,7 +1126,7 @@ __attribute__((noinline)) static bool readHeader(ManifestSource& json, JsonDocum
   for (const char* key : {"spec", "theme", "display", "data"}) filter[key] = true;
   ManifestReader reader(json, 0, json.size());
   auto err = deserializeJson(doc, reader, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(8));
-  if (jsonFailed(err, reader, error, filter.overflowed() || doc.overflowed())) return false;
+  if (jsonFailed(err, reader, error, filter.overflowed())) return false;
   for (int c; (c = reader.read()) >= 0;) {
     if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
       error = "theme.json: trailing content after manifest";
@@ -1226,7 +1226,7 @@ __attribute__((noinline)) static bool readLayer(ManifestSource& json, const Mani
   // value here changes no test result); this keeps a layer's parse from
   // depending on that.
   auto err = deserializeJson(doc, reader, DeserializationOption::NestingLimit(6));
-  return !jsonFailed(err, reader, error, doc.overflowed());
+  return !jsonFailed(err, reader, error);
 }
 // A spec 2 theme's translations are counted before its layers are parsed, so
 // the list reserves exactly that many entries. Left to open its blocks as the
@@ -1246,7 +1246,7 @@ __attribute__((noinline)) static bool reserveCounted(ManifestSource& json, const
     JsonDocument doc;
     ManifestReader reader(json, range.begin, range.end);
     auto err = deserializeJson(doc, reader, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(6));
-    if (jsonFailed(err, reader, error, filter.overflowed() || doc.overflowed())) return false;
+    if (jsonFailed(err, reader, error, filter.overflowed())) return false;
     for (JsonPairConst p : doc["value"].as<JsonObjectConst>())
       if (languageIndex(p.key().c_str(), p.key().size()) > 0) ++count;
     rules += doc["show"].as<JsonArrayConst>().size();

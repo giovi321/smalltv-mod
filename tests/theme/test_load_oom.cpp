@@ -128,7 +128,14 @@ static int verdictCase(const char* path, bool running, size_t limit) {
   FileSource source(!strcmp(path, "-") ? "/nonexistent" : path);
   if (!strcmp(path, "-")) source.bytes = "STH1 not a package at all";
   else if (source.bytes.empty()) { fprintf(stderr, "cannot read %s\n", path); return Unreadable; }
-  const std::string id = "oom-test";
+  // The id is the file's name, as installed; the test packages are all "oom-test".
+  std::string id = "oom-test";
+  const std::string name = path;
+  if (name.find("smalltv-oom-") == std::string::npos && name != "-") {
+    const size_t slash = name.rfind('/');
+    id = name.substr(slash == std::string::npos ? 0 : slash + 1);
+    id = id.substr(0, id.rfind(".stheme"));
+  }
   live = 0;
   cap = limit;
   failedMalloc = 0;
@@ -244,11 +251,13 @@ static void testDelete(const char* self) {
 // It is not running here, so it is read; the heap is cut a little at a time
 // from "enough" down to "far too little".
 static void testCouldNotCheck(const char* self) {
-  for (const char* pkg : {"32x65", "26x128", "32x12"}) {
-    const std::string path = package(pkg);
+  // The bundled spec 2 theme goes through the translation-counting pass too.
+  for (const char* pkg : {"32x65", "26x128", "32x12", "bundled"}) {
+    const std::string path = !strcmp(pkg, "bundled") ? "examples/themes/bebas-clock.stheme" : package(pkg);
     std::string out;
     const size_t needs = loadsFrom(self, path);
     CHECK(needs > 2048 && needs < 16384, "%s: the load needs %zu B, not a sensible number", pkg, needs);
+    if (needs <= 2048 || needs >= 16384) continue;   // no sweep over a package that never loads
     size_t clean = 0, removed = 0;
     // From 512 B: even a heap far below what a device has must not turn a
     // valid package into a removable one. (Aborts and crashes inside
