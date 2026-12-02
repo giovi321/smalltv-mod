@@ -1,8 +1,15 @@
 // Peak heap of loading a theme package, counted the way the ESP8266 heap
 // (umm_malloc) charges it: every allocation takes whole 8-byte blocks plus a
-// 4-byte header. Build with -m32 so pointers, std::string and std::vector have
-// the device's sizes. The device has roughly 6.5 KiB free while a theme runs,
+// 4-byte header. Build with -m32 -malign-double so pointers, std::string and
+// std::vector have the device's sizes and a double sits on an 8-byte boundary
+// as it does there. The device has roughly 6.5 KiB free while a theme runs,
 // and listing or installing a theme loads a second one next to it.
+
+// The host build must lay out a double as the ESP8266 does (8-byte aligned);
+// plain -m32 uses 4 and every record with a double comes out too small.
+struct DoubleLayoutProbe { char c; double d; };
+static_assert(sizeof(DoubleLayoutProbe) == 16, "build this test with -m32 -malign-double (tests/theme/run.sh)");
+
 #include "BlockList.h"
 #include "ThemeCatalog.h"
 #include "ThemeData.h"
@@ -152,6 +159,25 @@ constexpr size_t DeviceFreeHigh = 15600 + 8900;
 // run.sh builds this test without -malign-double (T56), so its "running" is
 // up to 0.6 KB under the device's: the examples are charged that much more.
 constexpr size_t AlignDoubleSlack = 600;
+
+// The two sums the checks below make from that model, as functions of their
+// inputs only (so testModelArithmetic() can hold them to fixed numbers).
+// The free heap at the check before the build: what the device leaves free
+// with no theme, less what the loaded theme holds while it runs (the host's
+// "running" bytes), plus what the engine then adds (counted as the device
+// charges it). Nothing else goes into it.
+static long freeHeapAtCheck(size_t deviceFree, size_t running, long added) {
+  return long(deviceFree) - long(running) + added;
+}
+// What a bundled theme leaves free on the device: no engine bytes are added,
+// because the theme is already running.
+static long bundledLeftFree(size_t deviceFree, size_t running) {
+  return long(deviceFree) - long(running);
+}
+// A bundled theme must leave at least the Wi-Fi reserve (exactly the reserve is enough).
+static bool bundledFits(size_t deviceFree, size_t running) {
+  return bundledLeftFree(deviceFree, running) >= long(WifiReserveFreeHeap);
+}
 
 struct NoDisplay : Display {
   uint8_t glyphColumn(uint8_t, uint8_t) const override { return 0x7f; }
@@ -1236,6 +1262,52 @@ static std::string textManifest(int layers, const std::function<std::string(int)
   }
   return json + "]}";
 }
+
+// The sums of freeHeapAtCheck(), bundledLeftFree() and bundledFits(), held to
+// fixed numbers worked out by hand. The test packages never sit near a limit,
+// so a term added to either sum (the 600 B the host build once lacked for
+// doubles) would not change a verdict there; here it changes a result.
+static int modelChecks = 0;
+static void expectLong(const char* what, long got, long want) {
+  ++modelChecks;
+  if (got != want) fprintf(stderr, "model arithmetic %s: got %ld, expected %ld\n", what, got, want);
+  assert(got == want);
+}
+static void expectBool(const char* what, bool got, bool want) {
+  ++modelChecks;
+  if (got != want) fprintf(stderr, "model arithmetic %s: got %d, expected %d\n", what, int(got), int(want));
+  assert(got == want);
+}
+static void testModelArithmetic() {
+  const long reserve = long(WifiReserveFreeHeap);
+  const MarginLimits limits{uint32_t(WifiReserveFreeHeap), 1536};
+  // The sum before the build: free - running + added.
+  expectLong("free 23000, running 9000, added 1500", freeHeapAtCheck(23000, 9000, 1500), 15500);
+  expectLong("free 23000, running 9000, added 0", freeHeapAtCheck(23000, 9000, 0), 14000);
+  expectLong("free 23000, running 0, added 0", freeHeapAtCheck(23000, 0, 0), 23000);
+  expectLong("free 23000, running 0, added 700", freeHeapAtCheck(23000, 0, 700), 23700);
+  expectLong("free 1000, running 3000, added 500 (below zero)", freeHeapAtCheck(1000, 3000, 500), -1500);
+  // What the check decides on that sum: 15500 free at the check, so a package
+  // predicted at 15500 - reserve leaves exactly the reserve (let through), one
+  // byte more leaves one byte under it (refused).
+  const long atCheck = freeHeapAtCheck(23000, 9000, 1500);
+  const uint32_t exact = uint32_t(atCheck - reserve);
+  expectLong("leaves exactly the reserve", atCheck - long(exact), reserve);
+  expectBool("predicted leaving exactly the reserve is let through", tooBigToBuild(uint32_t(atCheck), 8192, exact, limits), false);
+  expectBool("predicted leaving reserve - 1 is refused", tooBigToBuild(uint32_t(atCheck), 8192, exact + 1, limits), true);
+  expectBool("predicted leaving reserve + 1 is let through", tooBigToBuild(uint32_t(atCheck), 8192, exact - 1, limits), false);
+  // The bundled-theme sum: free - running, nothing added.
+  expectLong("bundled free 23000, running 9000", bundledLeftFree(23000, 9000), 14000);
+  expectLong("bundled free 23000, running 0", bundledLeftFree(23000, 0), 23000);
+  expectLong("bundled free 1000, running 3000 (below zero)", bundledLeftFree(1000, 3000), -2000);
+  // exactly the reserve is enough, one byte less is not.
+  expectBool("bundled leaving 14000 fits", bundledFits(23000, 9000), true);
+  expectBool("bundled leaving exactly the reserve fits", bundledFits(23000, size_t(23000 - reserve)), true);
+  expectBool("bundled leaving reserve - 1 does not fit", bundledFits(23000, size_t(23000 - reserve + 1)), false);
+  expectBool("bundled leaving reserve + 1 fits", bundledFits(23000, size_t(23000 - reserve - 1)), true);
+  printf("model arithmetic: %d checks\n", modelChecks);
+}
+
 static void testEstimate() {
   // One layer, every length a manifest allows: the steps at 15, 30, 60 and 120.
   for (int length = 1; length <= 128; ++length) {
@@ -1347,7 +1419,7 @@ int main(int argc, char** argv) {
       // device charges it), so what the theme leaves is what the model says,
       // less any excess in the estimate. Low end: also the 0.6 KB the host's
       // build lacks for doubles (T56).
-      const long freeAtCheck = long(refused ? DeviceFreeHigh : DeviceFreeLow - AlignDoubleSlack) - long(u.running) + u.added;
+      const long freeAtCheck = freeHeapAtCheck(refused ? DeviceFreeHigh : DeviceFreeLow - AlignDoubleSlack, u.running, u.added);
       const bool tooBig = tooBigToBuild(uint32_t(freeAtCheck), 8192, uint32_t(u.predicted), limits);
       printf("%-36s free at the check %6ld B  predicted %5zu B  leaves %6ld B  reserve %u B  %s\n", argv[i], freeAtCheck,
              u.predicted, freeAtCheck - long(u.predicted), unsigned(WifiReserveFreeHeap), tooBig ? "refused" : "accepted");
@@ -1356,6 +1428,7 @@ int main(int argc, char** argv) {
     std::cout << (refused ? "refused-before-build tests passed\n" : "accepted-before-build tests passed\n");
     return 0;
   }
+  testModelArithmetic();
   testEstimate();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.
@@ -1409,10 +1482,10 @@ int main(int argc, char** argv) {
     assert(u.running <= RunningBudget);
     // A bundled theme must leave at least the Wi-Fi reserve, or the load
     // margin would refuse it on the device.
-    const long left = long(DeviceFreeLow) - long(u.running) - long(AlignDoubleSlack);
-    if (left < long(WifiReserveFreeHeap))
+    const long left = bundledLeftFree(DeviceFreeLow - AlignDoubleSlack, u.running);
+    if (!bundledFits(DeviceFreeLow - AlignDoubleSlack, u.running))
       fprintf(stderr, "%s: leaves about %ld B free, the reserve is %u B\n", path, left, unsigned(WifiReserveFreeHeap));
-    assert(left >= long(WifiReserveFreeHeap));
+    assert(bundledFits(DeviceFreeLow - AlignDoubleSlack, u.running));
   }
   std::cout << "theme memory tests passed\n";
 }
