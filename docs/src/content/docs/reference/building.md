@@ -231,16 +231,18 @@ The env inherits `smalltv_esp32` through `extends` and interpolates that env's `
 
 ## Footprint
 
-Measured as the flashable `firmware.bin` of the v3.14.0 release assets, which CI builds, and which an OTA slot must hold:
+Measured as the flashable `firmware.bin` of the v3.15.0 release assets, which CI builds, and which an OTA slot must hold:
 
 | Build | `firmware.bin` | Slot | Used | Free |
 |-------|---------------|------|------|------|
-| `smalltv` | 948,000 B | 1,044,464 B | 90.8% | 96,464 B |
-| `smalltv_lean` | 779,072 B | 1,044,464 B | 74.6% | 265,392 B |
-| `smalltv_c2` | 1,561,648 B | 1,572,864 B | 99.3% | 11,216 B |
-| `smalltv_esp32` | 1,549,680 B | 1,572,864 B | 98.5% | 23,184 B |
-| `smalltv_esp32_wg` | 1,541,888 B | 1,572,864 B | 98.0% | 30,976 B |
-| `smalltv_esp32_8mb` | 1,628,080 B | 2,228,224 B | 73.1% | 600,144 B |
+| `smalltv` | 955,888 B | 1,044,464 B | 91.5% | 88,576 B |
+| `smalltv_lean` | 783,584 B | 1,044,464 B | 75.0% | 260,880 B |
+| `smalltv_c2` | 1,564,592 B | 1,572,864 B | 99.5% | 8,272 B |
+| `smalltv_esp32` | 1,552,736 B | 1,572,864 B | 98.7% | 20,128 B |
+| `smalltv_esp32_wg` | 1,544,640 B | 1,572,864 B | 98.2% | 28,224 B |
+| `smalltv_esp32_8mb` | 1,646,768 B | 2,228,224 B | 73.9% | 581,456 B |
+
+The C2 image is within 80 bytes of the 8,192-byte floor below, so a change that adds code to it has to make room on the C2 first.
 
 The loader, `smalltv-mod-loader.bin`, is 315,920 B.
 
