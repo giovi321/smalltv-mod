@@ -156,9 +156,6 @@ constexpr size_t RunningBudget = 3840;
 // differ, move these two.
 constexpr size_t DeviceFreeLow = 14600 + 8400;
 constexpr size_t DeviceFreeHigh = 15600 + 8900;
-// run.sh builds this test without -malign-double (T56), so its "running" is
-// up to 0.6 KB under the device's: the examples are charged that much more.
-constexpr size_t AlignDoubleSlack = 600;
 
 // The two sums the checks below make from that model, as functions of their
 // inputs only (so testModelArithmetic() can hold them to fixed numbers).
@@ -1417,9 +1414,8 @@ int main(int argc, char** argv) {
       // host's "running", charged as this host's malloc charges). The heap at
       // the check is that plus what the engine then adds (counted as the
       // device charges it), so what the theme leaves is what the model says,
-      // less any excess in the estimate. Low end: also the 0.6 KB the host's
-      // build lacks for doubles (T56).
-      const long freeAtCheck = freeHeapAtCheck(refused ? DeviceFreeHigh : DeviceFreeLow - AlignDoubleSlack, u.running, u.added);
+      // less any excess in the estimate.
+      const long freeAtCheck = freeHeapAtCheck(refused ? DeviceFreeHigh : DeviceFreeLow, u.running, u.added);
       const bool tooBig = tooBigToBuild(uint32_t(freeAtCheck), 8192, uint32_t(u.predicted), limits);
       printf("%-36s free at the check %6ld B  predicted %5zu B  leaves %6ld B  reserve %u B  %s\n", argv[i], freeAtCheck,
              u.predicted, freeAtCheck - long(u.predicted), unsigned(WifiReserveFreeHeap), tooBig ? "refused" : "accepted");
@@ -1482,10 +1478,10 @@ int main(int argc, char** argv) {
     assert(u.running <= RunningBudget);
     // A bundled theme must leave at least the Wi-Fi reserve, or the load
     // margin would refuse it on the device.
-    const long left = bundledLeftFree(DeviceFreeLow - AlignDoubleSlack, u.running);
-    if (!bundledFits(DeviceFreeLow - AlignDoubleSlack, u.running))
+    const long left = bundledLeftFree(DeviceFreeLow, u.running);
+    if (!bundledFits(DeviceFreeLow, u.running))
       fprintf(stderr, "%s: leaves about %ld B free, the reserve is %u B\n", path, left, unsigned(WifiReserveFreeHeap));
-    assert(bundledFits(DeviceFreeLow - AlignDoubleSlack, u.running));
+    assert(bundledFits(DeviceFreeLow, u.running));
   }
   std::cout << "theme memory tests passed\n";
 }

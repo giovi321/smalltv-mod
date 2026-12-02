@@ -61,13 +61,17 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme tests/theme/test_ma
 # system and screen: the states a refusal and a reload go through (#132).
 c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_mode_flow.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-mode-flow-tests
 /tmp/smalltv-mode-flow-tests
-# 32-bit, so allocation sizes match the ESP8266; the wraps let the test count
-# ArduinoJson's malloc calls as well as operator new.
-c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_memory.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-memory-tests
+# 32-bit, so allocation sizes match the ESP8266, and a double aligned to 8 as
+# there (-malign-double); the wraps let the test count ArduinoJson's malloc
+# calls as well as operator new.
+# A build without -malign-double must not compile: the test's static_assert
+# says so. The pipe is intended: the compile must fail AND name the flag.
+c++ -m32 -std=c++11 -fsyntax-only -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_memory.cpp 2>&1 | grep -q 'malign-double' || { echo "the memory test builds without -malign-double"; exit 1; }
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_memory.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-memory-tests
 /tmp/smalltv-theme-memory-tests
 # The same at the raised layer limit: the largest block stays in its budget, what
 # one more layer costs stays in its bound, and the load peak is printed.
-c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=40 -DEXPECTED_MAX_LAYERS=40 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_memory.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-memory-40-tests
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=40 -DEXPECTED_MAX_LAYERS=40 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_memory.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-memory-40-tests
 /tmp/smalltv-theme-memory-40-tests
 # The Wi-Fi reserve: the largest test packages (32 and 31 layers of 128
 # characters) must leave less than the reserve, so they are refused. Since the
