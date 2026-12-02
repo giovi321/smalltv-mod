@@ -71,6 +71,9 @@ Not every image has every feature. The lean ESP8266 image, for example, leaves o
 | WireGuard VPN | no, the chip has neither the flash nor the heap | no, same chip | no, same chip | yes | yes, in the separate `-esp32-wg` image; the default image leaves it out to keep flash headroom | yes, the 8 MB layout has room to spare |
 | Tell-tale | ESP8266 module, no USB-serial chip | stock firmware branded "Ultra", OTA of this image fails with "Not Enough Space" | stock firmware `SDPro_V1.x`, whose update page refuses a file name not starting with `SDP`; USB-C is power only | CH340C chip next to the USB-C port | PCB reads "NM-TV-Miner" | sold as "SmallTV Pro", touch button on top |
 
+> [!WARNING]
+> **SmallTV (ESP32-C2): the firmware image is almost full.** It has 8 KB left in its 1.5 MB slot, and the slot cannot grow without flashing every device again over USB. Until room is made, new features can reach the C2 later than the other boards. If a feature ever has to leave the C2 image to make room, the release notes will say so. Progress is tracked in [#187](https://github.com/giovi321/smalltv-mod/issues/187).
+
 The binary and the install method differ per device, so check yours first: [Hardware and variants](https://giovi321.github.io/smalltv-mod/getting-started/hardware/) has photos, the tell-tale signs of each board and the pin maps. Back up the stock image before you flash; the [Flashing guide](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) has the commands. After the first install, every device updates from the web UI's System tab.
 
 ## Get started
