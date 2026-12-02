@@ -182,7 +182,9 @@ __attribute__((noinline)) static void dropTheme(smalltv::Theme& theme) {
 //    as they are, the fetched values stay for the retry, and the load is
 //    tried again after LoadRetry::DelayMs (the screen says "Waiting for free
 //    memory"). The retry counts as a reload, so a short heap before its build
-//    is a wait too.
+//    is a wait too. The boot theme waits at most PassedTheme::BootWaitCap
+//    times before it has run through its watch once; the next refusal is a
+//    refusal, as below (a theme that never fits leaves the settings).
 //  - Anything else is a refusal: the app is told to put the settings right
 //    (main.cpp), so no boot loads the theme again. The heap is free again
 //    before that call, which saves the settings. `loadedId_` and `attempted_`
@@ -191,7 +193,7 @@ __attribute__((noinline)) static void dropTheme(smalltv::Theme& theme) {
 // Nothing here ends the program: the device goes on with the previous mode.
 __attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
   if (passedTheme_.waitsOnRefusal(loadedId_.c_str(), beforeBuild)) {
-    passedTheme_.passed(loadedId_.c_str());   // its retry is a reload
+    passedTheme_.waited(loadedId_.c_str());   // its retry is a reload; the boot theme counts its waits
     dropPackage();
     error_ = WaitingForMemory;
     retry_.wait(millis());   // attempted_ is false again: the load starts when the delay is over
