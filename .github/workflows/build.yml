@@ -284,6 +284,11 @@ jobs:
       - name: Test touch button
         run: sh tests/button/run.sh
 
+      # Long texts on the message screen are wrapped at spaces (20 characters
+      # a line at text size 2), never cut off at the edge of the display.
+      - name: Test wrapping of screen messages
+        run: sh tests/message/run.sh
+
       # One app image per target (web-UI OTA + GitHub self-update), the merged
       # factory images for first-time USB flashing of the ESP32 boards, and the
       # minimal loader used to install onto a SmallTV-ultra. Two boards get a
