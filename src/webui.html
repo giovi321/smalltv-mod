@@ -367,7 +367,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <div class="chk" style="margin-top:12px"><input id="showLabels" type="checkbox"><label>Callsign &amp; altitude labels</label></div>
    <div class="chk"><input id="showVectors" type="checkbox"><label>Speed / heading vectors</label></div>
    <div class="chk"><input id="showRimDots" type="checkbox"><label>Off-screen traffic dots on the rim</label></div>
-   <div class="chk" id="radarShowMapRow" style="display:none"><input id="radarShowMap" type="checkbox"><label>Map under the radar: land, sea, coast and borders (download it in the Rain tab)</label></div>
+   <div id="radarMapSlot"></div>
   </div>
   <div class="card"><h2>Airports</h2>
    <table id="apTable"></table>
@@ -402,12 +402,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <label>Text &amp; city size</label>
    <select id="rainUiScale"><option value="0">Small</option><option value="1">Medium</option><option value="2">Large</option></select>
    <div class="chk" style="margin-top:12px"><input id="rainShowCities" type="checkbox"><label>Nearby cities as reference markers (France &amp; Europe)</label></div>
-   <div class="chk" id="rainShowMapRow" style="display:none"><input id="rainShowMap" type="checkbox"><label>Map under the radar: land, sea, coast and borders</label></div>
-   <div id="rainMapRow" style="display:none">
-    <div class="row"><button class="btn sec" id="rainMapBtn" onclick="rmStart()">Download map for the radar location</button><button class="btn sec" onclick="rmDelete()">Remove map</button></div>
-    <small class="hint" id="rainMapStatus"></small>
-    <small class="hint">The map comes from Natural Earth (public domain). Your browser downloads about 17 MB from GitHub, keeps the area around the saved rain and plane radar locations, and sends the device a small map file. The plane radar shows it too. Save a new location first, then download the map again.</small>
-   </div>
+   <div id="rainMapSlot"></div>
    <label>Wind arrow</label>
    <select id="rainWind"><option value="0">Off</option><option value="1">Cloud level (where the rain goes)</option><option value="2">Ground (10 m)</option></select>
    <label>Wind speed unit</label>
@@ -666,7 +661,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('radarPollSec',r.pollSec);
  sv('radarSource',r.source||'adsblol'); radarSrcChanged();
  sv('radarWebhookUrl',r.webhookUrl);
- sc('showLabels',r.showLabels); sc('showVectors',r.showVectors); sc('showRimDots',r.showRimDots); sc('radarShowMap',r.showMap!==false);
+ sc('showLabels',r.showLabels); sc('showVectors',r.showVectors); sc('showRimDots',r.showRimDots); 
  sv('radarUiScale',r.uiScale!=null?r.uiScale:1);
  sv('radarMinAlt',r.minAltFt!=null?r.minAltFt:0);
  sv('radarMarkerColor',r.markerColor||'#ff0000');
@@ -682,7 +677,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('rainUnitsMi',rn.unitsMi?'true':'false');
  sv('rainPollSec',rn.pollSec||900);
  sv('rainAnimSec',rn.animSec||8);
- sc('rainShowCities',rn.showCities!==false); sc('rainShowMap',rn.showMap!==false); rmInfo();   // shows the map controls (both tabs) where the board has the map
+ sc('rainShowCities',rn.showCities!==false); rmInfo();   // the map controls (both tabs), where the board has the map
  sv('rainUiScale',rn.uiScale!=null?rn.uiScale:1);
  sv('rainWind',rn.wind||0);
  sv('rainWindUnit',rn.windUnit||0);
@@ -744,28 +739,15 @@ function radarSrcChanged(){if(!$('radarSource'))return;var v=$('radarSource').va
  :(v==='adsbfi') ?'The device fetches <b>adsb.fi</b> directly over HTTPS (no API key, ~1 req/s). On ESP8266, TLS record size and low heap can prevent updates. ESP32 has more memory but can still report request errors.'
  :'Use a LAN proxy or a local receiver aircraft.json URL. The device appends <code>lat</code>, <code>lon</code> and <code>dist</code> query parameters; static receiver files ignore them. Plain HTTP avoids TLS memory use on ESP8266.';}
 
-// rainmap begin (the rain map file; tested by tests/rain/test_map_webui.js)
-// The builder (src/rainmap.js) is a separate file, served only on a board
-// with the map, and loaded on the first press.
+// rainmap begin (the rain map; tested by tests/rain/test_map_webui.js)
+// The map's controls (Rain and Radar tabs) and its builder are in
+// src/rainmap.js, which only a board with the map serves (the SmallTV Pro):
+// the page asks the device first, and loads it only there. Every other board
+// carries none of it.
 var rmJs=null;
 function rmLoad(){if(!rmJs)rmJs=new Promise(function(ok,no){var s=document.createElement('script');s.src='/rainmap.js';s.onload=ok;
- s.onerror=function(){rmJs=null;s.remove();no(new Error('Cannot load the map builder'))};document.head.appendChild(s)});return rmJs}
-function rmStart(){rmLoad().then(function(){rmBuild()}).catch(function(e){$('rainMapStatus').textContent=e.message;toast(e.message)})}
-// The map's controls show only on a board that has the map (the SmallTV
-// Pro, with rain): elsewhere the checkboxes would do nothing.
-function rmShow(d){
- var st=$('rainMapStatus');if(!st)return;
- var on=!!(d&&d.supported);
- ['rainMapRow','rainShowMapRow','radarShowMapRow'].forEach(function(id){var e=$(id);if(e)e.style.display=on?'':'none'});
- if(!on)return;
- if(!d.present){st.textContent='No map on the device yet.';return}
- st.textContent='Map on the device: '+d.points+' points, '+(d.bytes/1024).toFixed(1)+' KB, '
-  +d.box[0].toFixed(2)+','+d.box[1].toFixed(2)+' to '+d.box[2].toFixed(2)+','+d.box[3].toFixed(2)
-  +(d.homeInside?'':' (the radar location is outside it: download it again)')
-  +(d.radarInside?'; the plane radar shows it too':'; the plane radar is outside it (location or range changed: download it again)');
-}
-function rmInfo(){var st=$('rainMapStatus');if(!st)return;j('/api/rain/map').then(rmShow).catch(function(){rmShow({supported:false})})}
-function rmDelete(){if(!confirm('Remove the map from the device?'))return;j('/api/rain/map',{method:'DELETE'}).then(function(d){rmShow(d);toast('Map removed')}).catch(function(e){toast(e.message)})}
+ s.onerror=function(){rmJs=null;s.remove();no(new Error('Cannot load the map controls'))};document.head.appendChild(s)});return rmJs}
+function rmInfo(){j('/api/rain/map').then(function(d){if(d&&d.supported)return rmLoad().then(function(){rmMount(d)})}).catch(function(){})}
 // rainmap end
 // password begin (the Password card; tested by tests/auth/test_webui.js)
 function authProblem(){
@@ -863,7 +845,7 @@ function collect(){
    rangeKm:parseInt(gv('rangeKm'))||20, unitsMi:gv('unitsMi')==='true',
    pollSec:parseInt(gv('radarPollSec'))||0, source:gv('radarSource'),
    webhookUrl:gv('radarWebhookUrl'),
-   showLabels:gc('showLabels'), showVectors:gc('showVectors'), showRimDots:gc('showRimDots'), showMap:gc('radarShowMap'),
+   showLabels:gc('showLabels'), showVectors:gc('showVectors'), showRimDots:gc('showRimDots'), showMap:$('radarShowMap')?gc('radarShowMap'):undefined,
    uiScale:parseInt(gv('radarUiScale'))||0, minAltFt:parseInt(gv('radarMinAlt'))||0,
    markerColor:gv('radarMarkerColor')||'#ff0000',
    lineColor:gv('radarLineColor')||'#424142',
@@ -881,7 +863,7 @@ function collect(){
   var rn={useDevice:gc('rainUseDevice'), lat:parseFloat(gv('rainLat'))||0, lon:parseFloat(gv('rainLon'))||0,
    rangeKm:parseInt(gv('rainRangeKm'))||50, unitsMi:gv('rainUnitsMi')==='true',
    pollSec:parseInt(gv('rainPollSec'))||900, animSec:parseInt(gv('rainAnimSec'))||8,
-   showCities:gc('rainShowCities'), showMap:gc('rainShowMap'), uiScale:parseInt(gv('rainUiScale'))||0,
+   showCities:gc('rainShowCities'), showMap:$('rainShowMap')?gc('rainShowMap'):undefined, uiScale:parseInt(gv('rainUiScale'))||0,
    wind:parseInt(gv('rainWind'))||0, windUnit:parseInt(gv('rainWindUnit'))||0};
   o.rain=rn;
  }

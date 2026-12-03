@@ -1,7 +1,8 @@
 // rainmap.js - the Rain tab's map builder. The device serves it gzipped at
 // /rainmap.js (src/rainmap_js.h, made by tools/gzip_webui.py), only on a board
-// with the map, and the page loads it when the download button is pressed.
-// It runs in the page: $, j and toast are the page's own.
+// with the map, and the page loads it when the device says it has the map.
+// It holds the map's controls too, so the page every board carries has none
+// of them. It runs in the page: $, j, sc, C and toast are the page's own.
 // Tested by tests/rain/test_map_webui.js.
 // The browser builds the map: Natural Earth land, lakes and land borders
 // (public domain), clipped to a box around the radar's home, simplified, and
@@ -125,3 +126,29 @@ function rmBuild(){
  .catch(function(e){st.textContent=e.message;toast(e.message)})
  .finally(function(){btn.disabled=false});
 }
+
+// The map's controls: the page has an empty slot for each (Rain and Radar
+// tabs) and calls rmMount() once this file is loaded, after each loadConfig().
+var RM_RAIN_HTML='<div class="chk"><input id="rainShowMap" type="checkbox"><label>Map under the radar: land, sea, coast and borders</label></div>'+
+ '<div>'+
+ '<div class="row"><button class="btn sec" id="rainMapBtn" onclick="rmBuild()">Download map for the radar location</button><button class="btn sec" onclick="rmDelete()">Remove map</button></div>'+
+ '<small class="hint" id="rainMapStatus"></small>'+
+ '<small class="hint">The map comes from Natural Earth (public domain). Your browser downloads about 17 MB from GitHub, keeps the area around the saved rain and plane radar locations, and sends the device a small map file. The plane radar shows it too. Save a new location first, then download the map again.</small>'+
+ '</div>';
+var RM_RADAR_HTML='<div class="chk"><input id="radarShowMap" type="checkbox"><label>Map under the radar: land, sea, coast and borders (download it in the Rain tab)</label></div>';
+function rmMount(d){
+ var r=$('rainMapSlot'),p=$('radarMapSlot');
+ if(r&&!$('rainShowMap'))r.innerHTML=RM_RAIN_HTML;
+ if(p&&!$('radarShowMap'))p.innerHTML=RM_RADAR_HTML;
+ sc('rainShowMap',(C.rain||{}).showMap!==false);sc('radarShowMap',(C.radar||{}).showMap!==false);
+ rmShow(d);
+}
+function rmShow(d){
+ var st=$('rainMapStatus');if(!st||!d)return;
+ if(!d.present){st.textContent='No map on the device yet.';return}
+ st.textContent='Map on the device: '+d.points+' points, '+(d.bytes/1024).toFixed(1)+' KB, '
+  +d.box[0].toFixed(2)+','+d.box[1].toFixed(2)+' to '+d.box[2].toFixed(2)+','+d.box[3].toFixed(2)
+  +(d.homeInside?'':' (the radar location is outside it: download it again)')
+  +(d.radarInside?'; the plane radar shows it too':'; the plane radar is outside it (location or range changed: download it again)');
+}
+function rmDelete(){if(!confirm('Remove the map from the device?'))return;j('/api/rain/map',{method:'DELETE'}).then(function(d){rmShow(d);toast('Map removed')}).catch(function(e){toast(e.message)})}
