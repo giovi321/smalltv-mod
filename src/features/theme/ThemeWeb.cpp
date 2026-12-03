@@ -462,15 +462,17 @@ void listThemes() {
   dir.close();
   // Then the index; any package it does not cover is inspected. Inspecting
   // a package parses it; before the first one that needs it, free the
-  // running theme if the heap is short (issue #30). Its error is already
-  // copied above.
+  // running theme (issue #30, UP26). Its error is already copied above.
   bool rewrite = false;  // the index needs writing again
   const uint32_t listed = fillFromIndex(list, rewrite);
   bool released = false;
   for (unsigned i = 0; i < list.size(); ++i) {
     if (listed & (1u << i)) continue;
     if (!released) {
-      g_themeMode.release();
+      // The whole running theme goes, not only when the heap is short: a
+      // package read next to it can run out of memory, and then the list
+      // would show a valid package as invalid (UP26).
+      g_themeMode.release(UINT32_MAX);
       released = true;
     }
     if (inspectInto(list[i])) rewrite = true;
@@ -534,14 +536,23 @@ void deleteTheme() {
   }
   bool onScreen = settings->mode == MODE_THEME || (settings->mode == MODE_CAROUSEL && settings->carouselTheme);
   if (settings->themeId == id && onScreen) {
-    // Inspecting parses the package; free the running copy first if the heap
-    // is short (issue #30).
-    g_themeMode.release();
+    // The theme that runs is kept without parsing it. Another one is read
+    // with the running copy freed: a second load next to it ran out of memory
+    // for the heavy themes (UP26), and a load that fails must not read as an
+    // invalid package.
+    const bool running = g_themeMode.runs(id.c_str());
     ThemeFile file;
-    file.open(path);
-    auto info = smalltv::inspectInstalledTheme(file, id.c_str());
-    if (info.valid) {
+    if (!running) {
+      g_themeMode.release(UINT32_MAX);
+      file.open(path);
+    }
+    const smalltv::DeleteVerdict verdict = smalltv::deleteVerdict(running, file, id.c_str());
+    if (verdict == smalltv::DeleteVerdict::Keep) {
       reply(409, "Switch away from theme mode or untick it in the carousel before removing this theme");
+      return;
+    }
+    if (verdict == smalltv::DeleteVerdict::CouldNotCheck) {
+      reply(503, "Not enough memory to check this theme; nothing was removed. Try again.");
       return;
     }
   }

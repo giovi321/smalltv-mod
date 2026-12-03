@@ -1102,9 +1102,14 @@ bool parseTheme(const std::string& json, Theme& out, std::string& error) {
 __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, BlockList<std::string>& ids, std::string& error);
 // A JSON pass's failure as a diagnostic: an unreadable source, or the
 // ArduinoJson error with the absolute byte it stopped at.
-static bool jsonFailed(DeserializationError err, const ManifestReader& reader, std::string& error) {
+// `overflowed`: the filter ran out of memory. ArduinoJson then reports success
+// and the keys the filter lost are missing, so the manifest looks invalid
+// ("spec: expected an integer"); say NoMemory instead, as it does when a
+// document runs out (which it reports itself).
+static bool jsonFailed(DeserializationError err, const ManifestReader& reader, std::string& error, bool overflowed = false) {
   if (reader.failed()) error = "theme.json: could not be read";
   else if (err) error = "theme.json: " + std::string(err.c_str()) + " at byte " + std::to_string(reader.position());
+  else if (overflowed) error = "theme.json: NoMemory at byte " + std::to_string(reader.position());
   else return false;
   return true;
 }
@@ -1121,7 +1126,7 @@ __attribute__((noinline)) static bool readHeader(ManifestSource& json, JsonDocum
   for (const char* key : {"spec", "theme", "display", "data"}) filter[key] = true;
   ManifestReader reader(json, 0, json.size());
   auto err = deserializeJson(doc, reader, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(8));
-  if (jsonFailed(err, reader, error)) return false;
+  if (jsonFailed(err, reader, error, filter.overflowed())) return false;
   for (int c; (c = reader.read()) >= 0;) {
     if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
       error = "theme.json: trailing content after manifest";

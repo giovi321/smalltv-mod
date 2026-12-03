@@ -95,3 +95,8 @@ BUNDLED="examples/themes/pixel-room.stheme examples/themes/live-status.stheme ex
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
 /tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-32x128.stheme /tmp/smalltv-oom-31x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
+# The theme list and delete with a short heap (UP26): the 32 x 65, 26 x 128 and
+# 32 x 12 packages from the series above, with the heap capped at what a device
+# had free next to the running theme. Float JSON, as the device parses numbers.
+c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_load_oom.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-load-oom-tests
+/tmp/smalltv-theme-load-oom-tests

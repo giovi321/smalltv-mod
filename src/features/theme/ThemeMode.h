@@ -52,6 +52,8 @@ class ThemeMode : public DisplayMode {
   // fetch schedule stay: the next service() call loads the theme again and
   // repaints it with the same values, and no source is fetched early.
   void release(uint32_t needFree = ParseFreeHeap, uint32_t needLargestBlock = ParseLargestBlock);
+  // True while the theme `id` is loaded: its package is open and not released.
+  bool runs(const char* id) const { return package_ && loadedId_ == id; }
   // DisplayMode::freeForRequest(), before a settings read, save or import.
   // A save needs about 7 KB of heap (#35's measurement on a SmallTV-Ultra)
   // plus the same 1 KB of network slack as ParseFreeHeap, and builds a
