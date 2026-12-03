@@ -1176,7 +1176,9 @@ settings save, a web request, an install or a carousel page change can free
 it, and it is loaded again at the next frame. If the heap of that moment is too
 short, the cause is that moment and not the theme: the screen shows "Waiting
 for free memory", the settings stay as they are, and the load is tried again
-every 5 seconds until it fits. The same holds when a reload is short of heap
+every 5 seconds until it fits. The message is drawn once when it comes up, and
+again only after something else was drawn over it (the theme itself, for
+instance), not at every retry. The same holds when a reload is short of heap
 after its first frame. Installing or removing another theme does not make its
 next load count as a first one.
 
