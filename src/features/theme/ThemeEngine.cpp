@@ -166,7 +166,11 @@ int resolveNumericBinding(const NumericBinding& binding, double value, int lo, i
   if (std::isnan(mapped)) return clampInteger(binding.output0, lo, hi);
   if (mapped <= lo) return lo;
   if (mapped >= hi) return hi;
-  return static_cast<int>(std::round(mapped));
+  // Round half away from zero, as std::round does, without calling roundl():
+  // in the ESP32-C2 toolchain's newlib, roundl() calls itself until the loop
+  // stack overflows (#173). The cast truncates toward zero, and mapped lies
+  // strictly between lo and hi, so the result fits an int.
+  return static_cast<int>(mapped < 0 ? mapped - 0.5L : mapped + 0.5L);
 }
 // Picks the last stop whose `at` is <= value; a value below the first stop
 // uses the first stop's color. Stops are parsed in strictly increasing `at`
