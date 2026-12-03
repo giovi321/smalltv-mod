@@ -61,14 +61,18 @@ Not every image has every feature. The lean ESP8266 image, for example, leaves o
 
 ## Supported devices
 
-| Device | Chip | First install |
-|---|---|---|
-| SmallTV | ESP8266 | Upload `smalltv-mod-firmware.bin` on the stock web UI's update page |
-| SmallTV-ultra | ESP8266 | Upload `smalltv-mod-loader.bin` first, then the firmware ([why](https://giovi321.github.io/smalltv-mod/getting-started/flashing/)) |
-| SDPro Smart Weather Clock | ESP8266 | The loader renamed `SDP_loader.bin`, then the firmware ([#76](https://github.com/giovi321/smalltv-mod/issues/76)) |
-| SmallTV, "smart weather clock" look | ESP32-C2 | `smalltv-mod-firmware-c2.factory.bin` over USB-C with esptool |
-| NMMiner NM-TV-154 | ESP32 | `smalltv-mod-firmware-esp32.factory.bin` over USB with esptool ([#1](https://github.com/giovi321/smalltv-mod/issues/1)) |
-| GeekMagic SmallTV Pro | ESP32, 8 MB | Upload `smalltv-mod-firmware-esp32-pro.bin` on the stock web UI's update page |
+| | SmallTV (ESP8266) | SmallTV-ultra | SDPro Smart Weather Clock | SmallTV (ESP32-C2) | NM-TV-154 (ESP32) | SmallTV Pro (ESP32) |
+|---|---|---|---|---|---|---|
+| Photo | <img src="docs/public/assets/product-8266.png" alt="The SmallTV (ESP8266)" width="240"> | <img src="docs/public/assets/product-ultra.png" alt="The SmallTV-ultra" width="240"> | <img src="docs/public/assets/product-sdpro.png" alt="The SDPro Smart Weather Clock" width="240"> | <img src="docs/public/assets/product-c2.png" alt="The SmallTV (ESP32-C2)" width="240"> | <img src="docs/public/assets/product-esp32.png" alt="The NM-TV-154 (ESP32)" width="240"> | <img src="docs/public/assets/product-pro.png" alt="The GeekMagic SmallTV Pro" width="240"> |
+| MCU | ESP-12F (ESP8266), 4 MB flash | same ESP-12F (ESP8266), 4 MB flash | ESP-12 (ESP8266), 4 MB flash | ESP32-C2 / ESP8684, 4 MB flash | ESP32-WROOM-32E, 4 MB flash | classic ESP32, 8 MB flash |
+| Build env | `smalltv`, or `smalltv_lean` | `smalltv` (same image, `smalltv_loader` to install) | `smalltv` (same image, `smalltv_loader` to install) | `smalltv_c2` | `smalltv_esp32`, or `smalltv_esp32_wg` | `smalltv_esp32_8mb` |
+| Display | 1.54" 240×240 IPS ST7789 | same panel | same panel and pin map | same panel, RGB order | same panel | same panel |
+| Flashing | OTA from the stock web UI, or UART header | two-step [loader](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) then OTA, or UART | the same two steps with the loader renamed to `SDP…`, or UART | USB-C via the onboard CH340C (esptool) | USB via esptool | OTA from the stock web UI, or UART header |
+| WireGuard VPN | no, the chip has neither the flash nor the heap | no, same chip | no, same chip | yes | yes, in the separate `-esp32-wg` image; the default image leaves it out to keep flash headroom | yes, the 8 MB layout has room to spare |
+| Tell-tale | ESP8266 module, no USB-serial chip | stock firmware branded "Ultra", OTA of this image fails with "Not Enough Space" | stock firmware `SDPro_V1.x`, whose update page refuses a file name not starting with `SDP`; USB-C is power only | CH340C chip next to the USB-C port | PCB reads "NM-TV-Miner" | sold as "SmallTV Pro", touch button on top |
+
+> [!WARNING]
+> **SmallTV (ESP32-C2): the firmware image is almost full.** It has 8 KB left in its 1.5 MB slot, and the slot cannot grow without flashing every device again over USB. Until room is made, new features can reach the C2 later than the other boards. If a feature ever has to leave the C2 image to make room, the release notes will say so. Progress is tracked in [#187](https://github.com/giovi321/smalltv-mod/issues/187).
 
 The binary and the install method differ per device, so check yours first: [Hardware and variants](https://giovi321.github.io/smalltv-mod/getting-started/hardware/) has photos, the tell-tale signs of each board and the pin maps. Back up the stock image before you flash; the [Flashing guide](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) has the commands. After the first install, every device updates from the web UI's System tab.
 
@@ -100,7 +104,7 @@ A flat desk case with a stand is in [case/](case/), as an STL ready to slice.
   - [Puddle of Code, My Own GeekMagic SmallTV](https://puddleofcode.com/story/my-own-geekmagic-smalltv/)
   - [NMMiner's NM-TV-154 custom firmware guide](https://www.nmminer.com/2026/03/02/how-to-develop-nm-tv-custom-firmware/), which documents the NM-TV-154 pin map
 - The plane radar's look reimplements [MatixYo/ESP32-Plane-Radar](https://github.com/MatixYo/ESP32-Plane-Radar): heading triangles, speed vectors, callsign and altitude tags, and rim dots for out-of-range traffic
-- Rain radar data by [RainViewer](https://www.rainviewer.com) ([personal use](https://www.rainviewer.com/api/weather-maps-api.html), attribution required). The city reference dots embed [GeoNames](https://www.geonames.org) `cities5000` ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The wind arrow uses [Open-Meteo](https://open-meteo.com) data ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/))
+- Rain radar data by [RainViewer](https://www.rainviewer.com) ([personal use](https://www.rainviewer.com/api/weather-maps-api.html), attribution required). The city reference dots embed [GeoNames](https://www.geonames.org) `cities5000` ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The wind arrow uses [Open-Meteo](https://open-meteo.com) data ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The map under the radars is made in the browser from [Natural Earth](https://www.naturalearthdata.com) data (public domain)
 - The Claude usage mode reimplements [clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) for this hardware. The mascot frames come from [claudepix](https://claudepix.vercel.app)
 - Libraries: [Arduino_GFX](https://github.com/moononournation/Arduino_GFX), [ArduinoJson](https://arduinojson.org/)
 

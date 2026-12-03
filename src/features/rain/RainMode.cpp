@@ -9,6 +9,7 @@
 #include "Clock.h"
 #include "RainClient.h"
 #include "rain_cities.h"
+#include "RainMap.h"
 #include "RainWind.h"
 #if !defined(WITH_RAIN) || WITH_RAIN   // compiled out with -D WITH_RAIN=0
 
@@ -313,6 +314,11 @@ class BandGfx : public Arduino_GFX {
 // the blit holds none of it between renders (and none while the mode is off).
 struct BlitBuf {
   uint16_t pal[RAIN_COLOR_COUNT];   // palette tinted through the display colour correction
+#if RAIN_MAP_SUPPORTED   // the ESP8266 has no map: its blit keeps its old size
+  uint16_t palMap[2][RAIN_COLOR_COUNT];   // the same over sea / land (map on)
+  uint16_t line[2];                 // coast, border
+  uint8_t  map[TFT_WIDTH / 2];      // two rows of the map layer, 2 bits per pixel
+#endif
   uint8_t  idx[TFT_WIDTH * 2];      // two rows per LittleFS read
   uint16_t row[TFT_WIDTH * 2];
   BandGfx  band;
@@ -320,7 +326,22 @@ struct BlitBuf {
 
 // False when there is no heap for the buffers (the caller draws the empty scope).
 // `ov`, when set: the layers, replayed onto the rows on their way to the panel.
-static bool blitFrame(uint8_t idx, const Overlay* ov) {
+static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
+  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+#if RAIN_MAP_SUPPORTED
+// Per-channel max of two RGB565 colours: a faint echo over the map shows the
+// lighter of the two, so the land does not turn into dark holes where it drizzles.
+static uint16_t max565(uint16_t a, uint16_t b) {
+  uint16_t r = (a & 0xF800) > (b & 0xF800) ? (a & 0xF800) : (b & 0xF800);
+  uint16_t g = (a & 0x07E0) > (b & 0x07E0) ? (a & 0x07E0) : (b & 0x07E0);
+  uint16_t l = (a & 0x001F) > (b & 0x001F) ? (a & 0x001F) : (b & 0x001F);
+  return (uint16_t)(r | g | l);
+}
+#endif
+
+// `withMap`: blend the map layer (RainMap.h) under the echoes.
+static bool blitFrame(uint8_t idx, const Overlay* ov, bool withMap) {
   char path[24];
   if (!rainFramePath(idx, path, sizeof path)) return false;
   void* mem = malloc(sizeof(BlitBuf));
@@ -332,16 +353,51 @@ static bool blitFrame(uint8_t idx, const Overlay* ov) {
     // ESP8266 — memcpy_P works.
     uint8_t col[3];
     memcpy_P(col, kRainColors[i], sizeof col);
-    b->pal[i] = gfxTint((uint16_t)(((col[0] >> 3) << 11) | ((col[1] >> 2) << 5) | (col[2] >> 3)));
+    const uint16_t c = rgb565(col[0], col[1], col[2]);
+    b->pal[i] = gfxTint(c);
+#if RAIN_MAP_SUPPORTED
+    // Map on: no echo shows the ground; a faint echo (premultiplied on
+    // black, so dark) is merged with it; real rain covers it.
+    if (withMap) {
+      const uint8_t bright = col[0] > col[1] ? (col[0] > col[2] ? col[0] : col[2]) : (col[1] > col[2] ? col[1] : col[2]);
+      static const uint16_t kGround[2] = { rgb565(4, 12, 30), rgb565(30, 34, 26) };   // sea, land
+      for (int g = 0; g < 2; g++)
+        b->palMap[g][i] = gfxTint(i == 0 ? kGround[g] : (bright < 48 ? max565(c, kGround[g]) : c));
+    }
+#endif
   }
+#if RAIN_MAP_SUPPORTED
+  b->line[0] = gfxTint(rgb565(120, 140, 165));   // coast
+  b->line[1] = gfxTint(rgb565(175, 145, 70));    // border
+#endif
   File f = LittleFS.open(path, "r");
   if (!f) { b->~BlitBuf(); free(mem); return false; }
+#if RAIN_MAP_SUPPORTED
+  File m;
+  if (withMap) {
+    m = LittleFS.open(rainMapPath(), "r");
+    if (m && !m.seek(m.size() - (size_t)(TFT_WIDTH / 4) * TFT_HEIGHT)) m.close();   // skip the key
+  }
+#else
+  (void)withMap;
+#endif
   gfxBlitBegin();
   for (int y = 0; y < TFT_HEIGHT; y += 2) {
     int rows = (int)(f.read(b->idx, TFT_WIDTH * 2) / TFT_WIDTH);
+#if RAIN_MAP_SUPPORTED
+    const bool mapRows = m && m.read(b->map, TFT_WIDTH / 2) == TFT_WIDTH / 2;
+#endif
     for (int x = 0; x < rows * TFT_WIDTH; x++) {
       uint8_t k = b->idx[x];
-      b->row[x] = k < RAIN_COLOR_COUNT ? b->pal[k] : 0;   // a damaged file shows black
+      if (k >= RAIN_COLOR_COUNT) { b->row[x] = 0; continue; }   // a damaged file shows black
+#if RAIN_MAP_SUPPORTED
+      if (mapRows) {
+        const uint8_t cls = (b->map[x >> 2] >> ((x & 3) * 2)) & 3;
+        b->row[x] = cls >= RMAP_COAST ? b->line[cls - RMAP_COAST] : b->palMap[cls][k];   // lines stay over the rain
+        continue;
+      }
+#endif
+      b->row[x] = b->pal[k];
     }
     if (ov && rows > 0) {
       b->band.y0 = (int16_t)y;
@@ -353,6 +409,9 @@ static bool blitFrame(uint8_t idx, const Overlay* ov) {
   }
   gfxBlitEnd();
   f.close();
+#if RAIN_MAP_SUPPORTED
+  if (m) m.close();
+#endif
   b->~BlitBuf();
   free(mem);
   return true;
@@ -640,7 +699,8 @@ static void drawRain(const Settings& s, uint8_t animIdx) {
   // black is only for the "Waiting for radar data" state. Order matters:
   // drawBase after blitFrame would erase the frame with its fillScreen.
   uint32_t tBlit = millis();
-  bool blitted = n > 0 && blitFrame(animIdx, ov);
+  const bool withMap = n > 0 && rainMapReady(s);   // drawn once per location/range
+  bool blitted = n > 0 && blitFrame(animIdx, ov, withMap);
   if (!blitted) drawBase(gfx);
   V->blitMs = millis() - tBlit;
 

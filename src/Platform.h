@@ -171,7 +171,14 @@ typedef CrashSnapshot PlatformCrashRecord;
 // Call once at boot, before anything can reset the chip again. On the ESP8266
 // it also starts the 100 ms sampler of the heap lows.
 void platformCrashRecordBegin();
-// Start the lows over (after a status reply). No-op on the ESP32 targets.
+// Start the lows over: at boot and on POST /api/crash/clear, never on a status
+// read. No-op on the ESP32 targets.
 void platformCrashLowsReset();
+#if defined(SMALLTV_ESP8266)
+// The lows so far, as the sampler holds them (the same values a crash would
+// store): lowest free heap and lowest largest block since boot or the last
+// clear. 0xFFFF each when there is no sample yet. Changes nothing. ESP8266 only.
+void platformLows(uint16_t& heap, uint16_t& blk);
+#endif
 bool platformCrashRecordGet(PlatformCrashRecord& out);
 void platformCrashRecordClear();

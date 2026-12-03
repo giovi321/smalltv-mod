@@ -22,8 +22,12 @@
 #include "SunTimes.h"
 #include "WarmGamma.h"
 #include "WgClient.h"
+#ifdef BTN_PIN
+#include "ButtonDebounce.h"
+#endif
 #if WITH_THEME
 #include "features/theme/ThemeMode.h"
+#include "features/theme/ThemeRefusal.h"
 #endif
 #if WITH_NOTIFY
 #include "NotifyMode.h"
@@ -252,49 +256,41 @@ static void buttonAction(uint8_t act) {
   }
 }
 
-static void buttonService() {
-  static bool     inited   = false;
-  static uint16_t thrDown  = 0;       // press  when median < thrDown
-  static uint16_t thrUp    = 0;       // release when median > thrUp (hysteresis band)
-  static uint8_t  sensSeen = 0;       // sensitivity the thresholds were computed for
-  static bool     stable   = false;   // confirmed (debounced) button state
-  static uint8_t  run      = 0;       // consecutive samples disagreeing with 'stable'
-  static uint32_t downAt   = 0;
+// The pad is sampled by a task of its own, every BTN_SAMPLE_MS, whatever the
+// loop is doing: sampled once per loop pass, a pass that waited seconds on
+// the network (a rain radar refresh, #167) swallowed any tap made meanwhile.
+// The task only reads the pad and debounces (ButtonDebounce.h); each press
+// it completes is queued, and the loop runs its action on its next pass.
+#ifndef ARDUINO_ARCH_ESP32
+#error "The touch button's sampling task needs an ESP32 (FreeRTOS, touchRead)"
+#endif
+static QueueHandle_t    g_btnQueue = nullptr;
+static volatile uint8_t g_btnSens  = DEFAULT_BTN_SENS;   // the setting, for the task
 
-  // Calibrate (or recalibrate when the web UI changes the sensitivity).
-  if (!inited || sensSeen != g_settings.button.sensitivity) {
-    uint32_t sum = 0;
-    for (int i = 0; i < 16; i++) { sum += touchRead(BTN_PIN); delay(2); }
-    uint16_t baseline = sum / 16;
-    uint8_t s = g_settings.button.sensitivity;
-    thrDown = (uint16_t)((uint32_t)baseline * s / 100);
-    uint8_t up = s + 5; if (up > 99) up = 99;            // ~5 % hysteresis band
-    thrUp = (uint16_t)((uint32_t)baseline * up / 100);
-    sensSeen = s;
-    inited = true;
+static void buttonTask(void*) {
+  smalltv::ButtonDebounce db(BTN_CONFIRM, BTN_LONG_MS);
+  TickType_t last = xTaskGetTickCount();
+  for (;;) {
+    const uint8_t press = db.sample(touchRead(BTN_PIN), millis(), g_btnSens);
+    if (press != smalltv::BUTTON_NONE) xQueueSend(g_btnQueue, &press, 0);   // queue full: dropped
+    vTaskDelayUntil(&last, pdMS_TO_TICKS(BTN_SAMPLE_MS));
   }
+}
 
-  // ESP32 touchRead() emits isolated low-going glitch samples; a median of three
-  // reads rejects any single spike, so a lone glitch can no longer be seen as a
-  // press. Hysteresis then keeps the state from chattering near the threshold.
-  uint16_t a = touchRead(BTN_PIN);
-  uint16_t b = touchRead(BTN_PIN);
-  uint16_t c = touchRead(BTN_PIN);
-  uint16_t m = a > b ? (b > c ? b : (a > c ? c : a))
-                     : (a > c ? a : (b > c ? c : b));
-
-  bool wantDown = stable ? (m < thrUp) : (m < thrDown);
-  if (wantDown == stable) { run = 0; return; }
-
-  // Integrator debounce: require BTN_CONFIRM consecutive agreeing samples before
-  // flipping the confirmed state, so a short burst of noise is ignored too.
-  if (++run < BTN_CONFIRM) return;
-  run = 0;
-  stable = wantDown;
-  if (stable) { downAt = millis(); return; }   // press start: decide on release
-  uint32_t held = millis() - downAt;
-  buttonAction(held >= BTN_LONG_MS ? g_settings.button.longAction
-                                   : g_settings.button.shortAction);
+static void buttonService() {
+  static bool started = false;
+  g_btnSens = g_settings.button.sensitivity;   // a change makes the task calibrate again
+  if (!started) {
+    if (!g_btnQueue) g_btnQueue = xQueueCreate(BTN_QUEUE_LEN, sizeof(uint8_t));
+    // Above the loop's priority, on its core: a busy pass cannot starve it.
+    started = g_btnQueue && xTaskCreatePinnedToCore(buttonTask, "button", BTN_TASK_STACK, nullptr,
+                                                    BTN_TASK_PRIO, nullptr, ARDUINO_RUNNING_CORE) == pdPASS;
+    if (!started) return;   // tried again on the next pass
+  }
+  uint8_t press;
+  while (xQueueReceive(g_btnQueue, &press, 0) == pdTRUE)
+    buttonAction(press == smalltv::BUTTON_LONG ? g_settings.button.longAction
+                                               : g_settings.button.shortAction);
 }
 #endif
 
@@ -324,6 +320,39 @@ void appReleaseForTls(uint32_t needFree, uint32_t needBlock) {
   (void)needFree; (void)needBlock;
 #endif
 }
+
+#if WITH_THEME && defined(SMALLTV_FAMILY_ESP8266)
+// Called by ThemeMode after it dropped a theme for lack of memory (ThemeMargin.h):
+// put the settings back to the previous mode, or at least take the theme out of
+// them, and save, so no boot loads it again. Called from the loop with the theme
+// already dropped, so the heap for the save is there (as in MqttClient). The
+// refusal of a reload of a theme that passed changes nothing (ThemeRefusal.h).
+void appThemeRefused(smalltv::PassedTheme& history, bool hasPrev, uint8_t prevMode, const String& prevId, const String& refusedId) {
+  smalltv::Selection sel{g_settings.themeId.c_str(), g_settings.mode, g_settings.carouselTheme};
+  if (!history.refused(sel, hasPrev, prevMode, prevId.c_str(), refusedId.c_str(), MODE_THEME)) return;
+  g_settings.themeId = sel.themeId.c_str();
+  g_settings.mode = sel.mode;
+  g_settings.carouselTheme = sel.carouselTheme;
+  saveSettings(g_settings);   // atomic: a failed save leaves the old file, and the refusal comes again at the next boot
+  appInvalidate();
+}
+#endif
+
+#if WITH_THEME
+// Called by ThemeMode once a theme picked in the web UI has loaded and passed
+// the memory check (ThemeSelection.h): the select request left the setting
+// unsaved, so a crash during the first load could not bring the theme back.
+// Called from the loop, with the theme released when the heap is short.
+void appThemeAccepted() {
+  // Atomic: a failed save leaves the old file, and the old theme comes back at
+  // the next boot. The select request has already answered 200, so the failure
+  // is told here: in the log, and in /api/themes and /api/status (themeError).
+  if (!saveSettings(g_settings)) {
+    Serial.println("[theme] could not save the selected theme");
+    g_themeMode.saveFailed();
+  }
+}
+#endif
 
 static void bootProgress(const char* msg) {
   gfxBoot("SmallTV", msg);
@@ -499,6 +528,19 @@ void loop() {
   // Warm tint while night mode is active, if the setting is on (WarmGamma.h).
   // Written only when it changes.
   gfxSetWarm(smalltv::warmWanted(g_settings.clock.nightWarm, clockNightActive()));
+
+#if WITH_THEME
+  // The settings saves that ThemeMode::service() only asks for, made here at
+  // the top of the loop, not under service()'s frame (a save is deep: LittleFS).
+  // Above the notification block on purpose: an overlay must not delay them.
+#if defined(SMALLTV_FAMILY_ESP8266)
+  // A theme that was refused for lack of memory (service() only dropped it):
+  // put the settings right and save them.
+  g_themeMode.applyRefusal(g_settings);
+#endif
+  // A picked theme that loaded and passed: save the pick.
+  g_themeMode.applyAccepted(g_settings);
+#endif
 
   // On expiry the carousel dwell is credited back the time it was hidden, so it
   // resumes on the same feature with the same remaining slice. heldMs() spans

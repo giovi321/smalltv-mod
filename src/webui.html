@@ -368,6 +368,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <div class="chk" style="margin-top:12px"><input id="showLabels" type="checkbox"><label>Callsign &amp; altitude labels</label></div>
    <div class="chk"><input id="showVectors" type="checkbox"><label>Speed / heading vectors</label></div>
    <div class="chk"><input id="showRimDots" type="checkbox"><label>Off-screen traffic dots on the rim</label></div>
+   <div id="radarMapSlot"></div>
   </div>
   <div class="card"><h2>Airports</h2>
    <table id="apTable"></table>
@@ -402,6 +403,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <label>Text &amp; city size</label>
    <select id="rainUiScale"><option value="0">Small</option><option value="1">Medium</option><option value="2">Large</option></select>
    <div class="chk" style="margin-top:12px"><input id="rainShowCities" type="checkbox"><label>Nearby cities as reference markers (France &amp; Europe)</label></div>
+   <div id="rainMapSlot"></div>
    <label>Wind arrow</label>
    <select id="rainWind"><option value="0">Off</option><option value="1">Cloud level (where the rain goes)</option><option value="2">Ground (10 m)</option></select>
    <label>Wind speed unit</label>
@@ -663,7 +665,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('radarPollSec',r.pollSec);
  sv('radarSource',r.source||'adsblol'); radarSrcChanged();
  sv('radarWebhookUrl',r.webhookUrl);
- sc('showLabels',r.showLabels); sc('showVectors',r.showVectors); sc('showRimDots',r.showRimDots);
+ sc('showLabels',r.showLabels); sc('showVectors',r.showVectors); sc('showRimDots',r.showRimDots); 
  sv('radarUiScale',r.uiScale!=null?r.uiScale:1);
  sv('radarMinAlt',r.minAltFt!=null?r.minAltFt:0);
  sv('radarMarkerColor',r.markerColor||'#ff0000');
@@ -679,7 +681,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('rainUnitsMi',rn.unitsMi?'true':'false');
  sv('rainPollSec',rn.pollSec||900);
  sv('rainAnimSec',rn.animSec||8);
- sc('rainShowCities',rn.showCities!==false);
+ sc('rainShowCities',rn.showCities!==false); rmInfo();   // the map controls (both tabs), where the board has the map
  sv('rainUiScale',rn.uiScale!=null?rn.uiScale:1);
  sv('rainWind',rn.wind||0);
  sv('rainWindUnit',rn.windUnit||0);
@@ -741,6 +743,16 @@ function radarSrcChanged(){if(!$('radarSource'))return;var v=$('radarSource').va
  :(v==='adsbfi') ?'The device fetches <b>adsb.fi</b> directly over HTTPS (no API key, ~1 req/s). On ESP8266, TLS record size and low heap can prevent updates. ESP32 has more memory but can still report request errors.'
  :'Use a LAN proxy or a local receiver aircraft.json URL. The device appends <code>lat</code>, <code>lon</code> and <code>dist</code> query parameters; static receiver files ignore them. Plain HTTP avoids TLS memory use on ESP8266.';}
 
+// rainmap begin (the rain map; tested by tests/rain/test_map_webui.js)
+// The map's controls (Rain and Radar tabs) and its builder are in
+// src/rainmap.js, which only a board with the map serves (the SmallTV Pro):
+// the page asks the device first, and loads it only there. Every other board
+// carries none of it.
+var rmJs=null;
+function rmLoad(){if(!rmJs)rmJs=new Promise(function(ok,no){var s=document.createElement('script');s.src='/rainmap.js';s.onload=ok;
+ s.onerror=function(){rmJs=null;s.remove();no(new Error('Cannot load the map controls'))};document.head.appendChild(s)});return rmJs}
+function rmInfo(){j('/api/rain/map').then(function(d){if(d&&d.supported)return rmLoad().then(function(){rmMount(d)})}).catch(function(){})}
+// rainmap end
 // password begin (the Password card; tested by tests/auth/test_webui.js)
 function authProblem(){
  if(gv('authPass')!==gv('authPass2'))return 'The two passwords are not the same. Nothing was saved.';
@@ -837,7 +849,7 @@ function collect(){
    rangeKm:parseInt(gv('rangeKm'))||20, unitsMi:gv('unitsMi')==='true',
    pollSec:parseInt(gv('radarPollSec'))||0, source:gv('radarSource'),
    webhookUrl:gv('radarWebhookUrl'),
-   showLabels:gc('showLabels'), showVectors:gc('showVectors'), showRimDots:gc('showRimDots'),
+   showLabels:gc('showLabels'), showVectors:gc('showVectors'), showRimDots:gc('showRimDots'), showMap:$('radarShowMap')?gc('radarShowMap'):undefined,
    uiScale:parseInt(gv('radarUiScale'))||0, minAltFt:parseInt(gv('radarMinAlt'))||0,
    markerColor:gv('radarMarkerColor')||'#ff0000',
    lineColor:gv('radarLineColor')||'#424142',
@@ -855,7 +867,7 @@ function collect(){
   var rn={useDevice:gc('rainUseDevice'), lat:parseFloat(gv('rainLat'))||0, lon:parseFloat(gv('rainLon'))||0,
    rangeKm:parseInt(gv('rainRangeKm'))||50, unitsMi:gv('rainUnitsMi')==='true',
    pollSec:parseInt(gv('rainPollSec'))||900, animSec:parseInt(gv('rainAnimSec'))||8,
-   showCities:gc('rainShowCities'), uiScale:parseInt(gv('rainUiScale'))||0,
+   showCities:gc('rainShowCities'), showMap:$('rainShowMap')?gc('rainShowMap'):undefined, uiScale:parseInt(gv('rainUiScale'))||0,
    wind:parseInt(gv('rainWind'))||0, windUnit:parseInt(gv('rainWindUnit'))||0};
   o.rain=rn;
  }
@@ -949,6 +961,16 @@ function haNote(c){
  if(c==='safe')return 'Off: the device is in safe mode after a crash. Restart it.';
  return '';
 }
+// A theme the device refused for lack of memory (the "themeError" field of
+// /api/status). The text comes from the device and goes into innerHTML, so
+// markup characters are dropped. The same field also says that the save of a
+// picked theme failed: the theme runs then, so it gets its own wording (the
+// device text is ThemeMode::saveFailed() in ThemeMode.h).
+function themeNote(e){
+ if(!e)return '';
+ if(e==='could not save the selected theme')return 'The selected theme runs, but the setting was not saved. After a restart the earlier setting comes back.';
+ return 'Not run: '+String(e).replace(/[<>&"]/g,'');
+}
 function showStatus(s){
  $('dot').className='dot'+(s.connected?' ok':'');
  $('hi').textContent=s.mode==='ap'?'setup mode':(s.ip||'');
@@ -970,6 +992,7 @@ function showStatus(s){
   kv('Free heap',s.heap+' B'+(s.maxblk?' ('+s.maxblk+' B largest block)':''))+
   kv('Uptime',fmtUp(s.uptime))+kv('Last reset',s.reset||'-')+
   (haNote(s.ha)?kv('Home Assistant',haNote(s.ha)):'')+
+  (themeNote(s.themeError)?kv('Theme',themeNote(s.themeError)):'')+
   (s.lastCrash?kv('Last crash',crashLine(s.lastCrash)+' <a href="#" onclick="clearCrash();return false">clear</a>'):'')+
   ((s.wg&&s.wg.compiledIn)?kv('VPN',s.wg.held?'held':(s.wg.up?'up':(s.wg.enabled?'connecting':'off'))):'')+
   (s.radar?kv('Radar',radarLine(s.radar)):'');

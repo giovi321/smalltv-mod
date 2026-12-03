@@ -492,7 +492,15 @@ static void testFetchRetry(const char* wiringFile) {
     const size_t releaseEnd = code.find("\n}\n", releaseAt);
     assert(releaseAt != std::string::npos && releaseEnd != std::string::npos);
     const std::string release = code.substr(releaseAt, releaseEnd - releaseAt);
-    assert(release.find("dataTries_") == std::string::npos && release.find("keepData_ = true;") != std::string::npos);
+    // release() frees through dropPackage() (also used by the wait of a refused
+    // reload); that function keeps the fetch state and sets keepData_.
+    const size_t dropAt = code.find("void ThemeMode::dropPackage(");
+    const size_t dropEnd = code.find("\n}\n", dropAt);
+    assert(dropAt != std::string::npos && dropEnd != std::string::npos);
+    const std::string drop = code.substr(dropAt, dropEnd - dropAt);
+    assert(release.find("dropPackage();") != std::string::npos);
+    assert(release.find("dataTries_") == std::string::npos);
+    assert(drop.find("dataTries_") == std::string::npos && drop.find("keepData_ = true;") != std::string::npos);
   }
   std::cout << "theme data fetch retry tests passed\n";
 }

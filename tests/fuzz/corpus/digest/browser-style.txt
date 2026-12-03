@@ -1,0 +1,1 @@
+Digest username="admin", realm="SmallTV", nonce="00001388aabbccddeeff00112233445566778899", uri="/api/config?t=1700000000", algorithm=MD5, response="fedcba9876543210fedcba9876543210", qop=auth, nc=0000000a, cnonce="8f3a1c5d9e7b2406"

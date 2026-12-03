@@ -1,7 +1,7 @@
 #!/bin/sh
 # Optional: the same targets under libFuzzer (needs clang with the fuzzer
 # runtime; the default tests/fuzz/run.sh does not). One binary per target:
-#   sh tests/fuzz/libfuzzer.sh package|manifest|meta|import|font|data|rain [libFuzzer args...]
+#   sh tests/fuzz/libfuzzer.sh package|manifest|meta|import|font|data|rain|map|digest [libFuzzer args...]
 # e.g. sh tests/fuzz/libfuzzer.sh package -max_total_time=60 \
 #        /tmp/corpus-package examples/themes
 set -eu
@@ -19,6 +19,11 @@ if [ "$target" = rain ]; then   # the PNG decoder of the rain radar: fuzz_rain.c
     -Itests/fuzz/shim -Itests/rain -Isrc -Isrc/features/rain \
     tests/fuzz/fuzz_rain.cpp src/features/rain/RainPng.cpp -o "$OUT/fuzz_rain"
   "$OUT/fuzz_rain" "$@"
+  exit
+fi
+if [ "$target" = map ]; then    # the map file check of the radars: fuzz_map.cpp
+  clang++ -m32 -std=c++11 -O1 -g -fno-omit-frame-pointer     -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all     -DFUZZ_LIBFUZZER -Isrc/features/rain tests/fuzz/fuzz_map.cpp -o "$OUT/fuzz_map"
+  "$OUT/fuzz_map" "$@"
   exit
 fi
 clang++ -m32 -std=c++11 -O1 -g -fno-omit-frame-pointer \

@@ -13,7 +13,7 @@
 // Firmware identity
 // ---------------------------------------------------------------------------
 #define FW_NAME     "smalltv-mod"
-#define FW_VERSION  "3.14.1"
+#define FW_VERSION  "3.15.0"
 
 // Project / update references (shown in the web UI; used by the GitHub self-update)
 #define REPO_URL      "https://github.com/giovi321/smalltv-mod"
@@ -160,10 +160,14 @@
 #define BTN_ACT_ACK        6   // acknowledge the active notification (expire it now)
 #define BTN_ACT_MAX        BTN_ACT_ACK
 
-#define BTN_LONG_MS        600 // press held >= this many ms is a long press
+#define BTN_LONG_MS       1000 // held this long: a long press, run then, while still held
 #define BTN_INFO_MS       4000 // how long the network-info screen stays up
 #define BTN_WAKE_MS       5000 // how long a wake press keeps the screen lit
 #define BTN_CONFIRM          3 // consecutive agreeing samples required to flip state
+#define BTN_SAMPLE_MS       30 // the button task reads the pad this often (one read: see ButtonDebounce.h)
+#define BTN_QUEUE_LEN        4 // presses waiting for the loop to run their actions
+#define BTN_TASK_STACK    2048 // bytes
+#define BTN_TASK_PRIO        2 // above the Arduino loop task (1)
 
 #ifdef BTN_TOUCH_RATIO
 #define DEFAULT_BTN_SENS   BTN_TOUCH_RATIO  // press when touchRead < baseline * sens/100
@@ -443,6 +447,14 @@
 // that cannot help does the fetch stop with "storage full". Turning rain off
 // deletes /rain.
 #define RAIN_FS_KEEP_FREE  49152
+// The map under the radars (RainMap.h), outside RAIN_DIR because that folder
+// holds only the frame set. factoryReset() removes all four: the map's box
+// gives away the location it was made for.
+#define RAIN_MAP_PACK_PATH    "/rainmap.dat"   // the uploaded map file
+#define RAIN_MAP_STAGE_PATH   "/rainmap.tmp"   // an upload in progress
+#define RAIN_MAP_LAYER_PATH   "/rainmap.bin"   // the rain screen's layer
+#define RADAR_MAP_LAYER_PATH  "/radarmap.bin"  // the plane radar's layer
+#define RAIN_MAP_RETRY_MS     600000UL         // a failed layer build waits this long (unless its key changes)
 #define RAIN_PNG_SIZE_GUESS 32768          // when the server sends no Content-Length
                                            // (the download then stops at this size)
 #define RAIN_PNG_MAX       262144          // a tile announced larger is refused
