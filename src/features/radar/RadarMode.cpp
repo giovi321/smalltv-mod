@@ -3,10 +3,21 @@
 #include <math.h>
 #include "Gfx.h"
 #include "RadarClient.h"
+#include "config.h"
+#if !defined(WITH_RAIN) || WITH_RAIN
+#include "RainMap.h"
+#define RADAR_HAS_MAP RAIN_MAP_SUPPORTED
+#else
+#define RADAR_HAS_MAP 0
+#endif
 
 RadarMode g_radarMode;
 
 #define C_MAGENTA gfxTint(0x00F81F)   // speed vector (not in the shared palette)
+
+static uint16_t tintRadarColor(uint32_t rgb) {
+  return gfxTint(RGB565(rgb >> 16, rgb >> 8, rgb & 0xFF));
+}
 
 // Radar geometry (square 240x240 panel; the circle leaves the corners empty).
 static const int CX = TFT_WIDTH / 2;
@@ -28,6 +39,42 @@ static void geo(float homeLat, float homeLon, float lat, float lon,
   distKm = sqrtf(dLat * dLat + dLon * dLon);
   brg = atan2f(dLon, dLat) * 180.0f / (float)PI;
   if (brg < 0) brg += 360.0f;
+}
+
+// The background: black, or the map (land, sea, coast, borders) from the
+// map file uploaded in the Rain tab, drawn a band of rows at a time.
+static void drawBackground(Arduino_GFX* gfx, const Settings& s) {
+#if RADAR_HAS_MAP
+  if (radarMapReady(s)) {
+    static const int BAND = 8;
+    uint8_t*  cls = (uint8_t*)malloc(TFT_WIDTH / 4 * BAND);
+    uint16_t* row = (uint16_t*)malloc(sizeof(uint16_t) * TFT_WIDTH);
+    bool ok = cls && row;
+    if (ok) {
+      const uint16_t col[4] = {
+        gfxTint(RGB565(4, 12, 30)),      // sea
+        gfxTint(RGB565(30, 34, 26)),     // land
+        gfxTint(RGB565(70, 85, 105)),    // coast: dimmer than on the rain screen, under the rings
+        gfxTint(RGB565(120, 100, 50)),   // border
+      };
+      for (int y0 = 0; ok && y0 < TFT_HEIGHT; y0 += BAND) {
+        const int n = TFT_HEIGHT - y0 < BAND ? TFT_HEIGHT - y0 : BAND;
+        ok = rainMapRows(radarMapPath(), y0, n, cls);
+        for (int r = 0; ok && r < n; r++) {
+          const uint8_t* c = cls + r * (TFT_WIDTH / 4);
+          for (int x = 0; x < TFT_WIDTH; x++) row[x] = col[(c[x >> 2] >> ((x & 3) * 2)) & 3];
+          gfx->draw16bitRGBBitmap(0, y0 + r, row, TFT_WIDTH, 1);
+        }
+      }
+    }
+    free(cls);
+    free(row);
+    if (ok) return;
+  }
+#else
+  (void)s;
+#endif
+  gfx->fillScreen(C_BLACK);
 }
 
 // Marker radius scaled by the UI-size factor (min 2 px so it stays visible).
@@ -70,14 +117,18 @@ static void drawRadar(const Settings& s) {
   const uint8_t txt = (sc == 0) ? 1 : 2;                          // built-in font scale
   const float   k = (sc == 0) ? 0.65f : (sc == 2 ? 1.5f : 1.0f);  // marker geometry scale
   const int lblDX = scaleR(9, k);
-  gfx->fillScreen(C_BLACK);
+  drawBackground(gfx, s);
 
-  // Range rings + crosshair + N marker.
-  gfx->drawCircle(CX, CY, RR, C_DGRAY);
-  gfx->drawCircle(CX, CY, RR / 2, C_DGRAY);
-  gfx->drawFastVLine(CX, CY - RR, 2 * RR, C_DGRAY);
-  gfx->drawFastHLine(CX - RR, CY, 2 * RR, C_DGRAY);
-  gfxDrawCentered("N", CY - RR + 2, txt, C_GRAY);   // just inside the top of the ring
+  // Independent radar colors; the grid remains one pixel wide.
+  const uint16_t markerColor = tintRadarColor(s.radar.markerColor);
+  const uint16_t gridColor = tintRadarColor(s.radar.lineColor);
+  const uint16_t textColor = tintRadarColor(s.radar.textColor);
+  const uint16_t airportColor = tintRadarColor(s.radar.airportColor);
+  gfx->drawCircle(CX, CY, RR, gridColor);
+  gfx->drawCircle(CX, CY, RR / 2, gridColor);
+  gfx->drawFastVLine(CX, CY - RR, 2 * RR, gridColor);
+  gfx->drawFastHLine(CX - RR, CY, 2 * RR, gridColor);
+  gfxDrawCentered("N", CY - RR + 2, txt, textColor);   // just inside the top of the ring
 
   // Home-area airports (projected like aircraft).
   int ad = scaleR(5, k);
@@ -87,14 +138,14 @@ static void drawRadar(const Settings& s) {
     if (d > range) continue;
     int x, y;
     polar(d / range * RR, b, x, y);
-    // diamond marker
-    gfx->drawLine(x, y - ad, x + ad, y, C_BLUE);
-    gfx->drawLine(x + ad, y, x, y + ad, C_BLUE);
-    gfx->drawLine(x, y + ad, x - ad, y, C_BLUE);
-    gfx->drawLine(x - ad, y, x, y - ad, C_BLUE);
+    // Airport diamonds and names share one color.
+    gfx->drawLine(x, y - ad, x + ad, y, airportColor);
+    gfx->drawLine(x + ad, y, x, y + ad, airportColor);
+    gfx->drawLine(x, y + ad, x - ad, y, airportColor);
+    gfx->drawLine(x - ad, y, x, y - ad, airportColor);
     if (s.radar.airports[i].icao[0]) {
       gfx->setTextSize(txt);
-      gfx->setTextColor(C_BLUE);
+      gfx->setTextColor(airportColor);
       gfx->setCursor(x + ad + 3, y - ad - 1);
       gfx->print(s.radar.airports[i].icao);
     }
@@ -111,7 +162,7 @@ static void drawRadar(const Settings& s) {
       if (!s.radar.showRimDots) continue;
       int x, y;
       polar(RR, a.bearingDeg, x, y);
-      gfx->fillCircle(x, y, scaleR(3, k), C_RED);
+      gfx->fillCircle(x, y, scaleR(3, k), markerColor);
       continue;
     }
 
@@ -126,8 +177,8 @@ static void drawRadar(const Settings& s) {
       gfx->drawLine(x, y, ex, ey, C_MAGENTA);
     }
 
-    if (!isnan(a.track)) planeTri(gfx, x, y, a.track, k, C_RED);
-    else                 gfx->fillCircle(x, y, scaleR(4, k), C_RED);
+    if (!isnan(a.track)) planeTri(gfx, x, y, a.track, k, markerColor);
+    else                 gfx->fillCircle(x, y, scaleR(4, k), markerColor);
 
     if (s.radar.showLabels && a.callsign[0]) {
       int lw = (int)strlen(a.callsign) * 6 * txt;
@@ -145,7 +196,7 @@ static void drawRadar(const Settings& s) {
       if (!clash) {                          // skip labels that would collide
         if (nLbl < MAX_AIRCRAFT) lbl[nLbl++] = box;
         gfx->setTextSize(txt);
-        gfx->setTextColor(C_GRAY);
+        gfx->setTextColor(textColor);
         gfx->setCursor(box.x, box.y);
         gfx->print(a.callsign);
         if (a.altFt > 0) {
@@ -167,14 +218,14 @@ static void drawRadar(const Settings& s) {
   if (s.radar.unitsMi) snprintf(hdr, sizeof(hdr), "%d mi", (int)lroundf(s.radar.rangeKm * 0.621371f));
   else                 snprintf(hdr, sizeof(hdr), "%d km", s.radar.rangeKm);
   gfx->setTextSize(txt);
-  gfx->setTextColor(C_GRAY);
+  gfx->setTextColor(textColor);
   gfx->setCursor(3, 3);
   gfx->print(hdr);
 
   char cnt[10];
   snprintf(cnt, sizeof(cnt), "%d ac", n);
   gfx->setTextSize(txt);
-  gfx->setTextColor(C_GRAY);
+  gfx->setTextColor(textColor);
   gfx->setCursor(TFT_WIDTH - gfxTextW(cnt, txt) - 3, 3);
   gfx->print(cnt);
 

@@ -102,8 +102,11 @@ blueprint:
       name: Screen time-to-live
       description: >-
         Seconds the screen stays in the rotation after its last publish. The
-        one-minute refresh keeps it alive while this automation exists, so
-        while you change nothing the TTL never runs out. Delete the
+        one-minute refresh keeps it alive while a sensor reports. While one
+        sensor is unavailable its column shows "--" and the other keeps
+        updating. While both are unavailable nothing is published, and the
+        screen drops out when this time runs out; set 0 to keep the last
+        readings. Delete the
         automation and the screen vanishes from the device within this time.
         A stale copy can briefly reappear after a device reboot because the
         broker still holds the retained message; the device then expires it
@@ -178,7 +181,10 @@ blueprint:
             Optional Jinja template for the big value line. When it renders
             non-empty it wins over the entity's state, and with it set the
             entity can be left empty. Keep it short: 4 characters fit at
-            text scale 4, 5 at scale 3.
+            text scale 4, 5 at scale 3. It is rendered even while a sensor
+            is unavailable: a filter with no default, such as round(1), then
+            stops the run and the screen is not republished. Leave it empty
+            to show the entity's state rounded by Decimals.
           default: ""
           selector:
             template:
@@ -327,7 +333,10 @@ blueprint:
             Optional Jinja template for the big value line. When it renders
             non-empty it wins over the entity's state, and with it set the
             entity can be left empty. Keep it short: 4 characters fit at
-            text scale 4, 5 at scale 3.
+            text scale 4, 5 at scale 3. It is rendered even while a sensor
+            is unavailable: a filter with no default, such as round(1), then
+            stops the run and the screen is not republished. Leave it empty
+            to show the entity's state rounded by Decimals.
           default: ""
           selector:
             template:
@@ -637,16 +646,17 @@ conditions:
   # Do nothing at all until a hostname is configured.
   - condition: template
     value_template: "{{ hostname != '' }}"
-  # Both columns must have something to say: an entity that is reporting, or
-  # a value template. While a sensor is unavailable the screen is not
-  # republished, so the retained copy on the panel keeps its last good
-  # reading instead of showing "unavailable" in big type.
+  # At least one column must have something to say: an entity that is
+  # reporting, or a value template. A column whose sensor is unavailable shows
+  # "--" (see the payload), so the panel never shows "unavailable" in big
+  # type. With both unavailable the screen is not republished: it keeps the
+  # last good readings until screen_ttl runs out, then drops out.
   - condition: template
     value_template: >-
       {{ (left_value_tpl != ''
           or (left_entity != ''
               and states(left_entity) not in ('unknown', 'unavailable', 'none')))
-         and (right_value_tpl != ''
+         or (right_value_tpl != ''
               or (right_entity != ''
                   and states(right_entity) not in ('unknown', 'unavailable', 'none'))) }}
 
@@ -709,6 +719,11 @@ actions:
         {#- Value: the template wins, else the bare state. The unit is kept
             out of it so it can go on its own row. -#}
         {%- set v = (c.vtpl if c.vtpl != '' else states(c.e)) | trim -%}
+        {#- A sensor that is not reporting shows "--" while the other column
+            keeps updating. -#}
+        {%- if c.vtpl == '' and c.e != '' and v in ('unknown', 'unavailable', 'none') -%}
+        {%- set v = '--' -%}
+        {%- endif -%}
         {#- Decimal cap: round a numeric value down to at most `dec` places and
             drop trailing zeros, so a sensor with ten decimals still renders
             at a big text size. A non-numeric value passes through. -#}

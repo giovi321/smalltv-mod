@@ -26,6 +26,11 @@ done
 for pid in $pids; do wait "$pid"; done
 c++ -m32 -fsanitize=address,undefined "$OUT"/fuzz_parsers.o "$OUT"/Settings.o "$OUT"/ThemePackage.o "$OUT"/ThemeEngine.o -o "$OUT/fuzz_parsers"
 c++ -m32 -fsanitize=address,undefined "$OUT"/fuzz_rain.o "$OUT"/RainPng.o -o "$OUT/fuzz_rain"
+# The radars' map file check (RainMapPack.h, header only): its own binary.
+# shellcheck disable=SC2086
+c++ $FLAGS tests/fuzz/fuzz_map.cpp -o "$OUT/fuzz_map"
 "$OUT/fuzz_parsers" --crash-dir "$OUT" "$@"
 # The rain radar's PNG decoder: its own binary, no ArduinoJson (fuzz_rain.cpp).
 "$OUT/fuzz_rain" --crash-dir "$OUT" "$@"
+# The map file the Rain tab uploads (fuzz_map.cpp).
+"$OUT/fuzz_map" --crash-dir "$OUT" "$@"

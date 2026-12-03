@@ -143,6 +143,7 @@ jobs:
           node tests/theme/test_webui_poll.js
           node tests/theme/test_webui_carousel.js
           node tests/theme/test_webui_crash.js
+          node tests/theme/test_webui_margin.js
 
       # Sunrise and sunset worked out on the device, the dimming curve and its
       # overlap with night mode. The settings test needs ArduinoJson (from
@@ -157,6 +158,9 @@ jobs:
       # needs as the sun test: ArduinoJson from .pio/libdeps, and node.
       - name: Test web password
         run: sh tests/auth/run.sh
+
+      - name: Test radar colors
+        run: sh tests/radar/run_colors.sh
 
       # The mode of a save: an empty or unknown mode keeps the stored one, and
       # the page sends no mode when its list lacks the stored one.
@@ -200,6 +204,10 @@ jobs:
             tests/test_storage.cpp -o /tmp/smalltv-storage-tests
           /tmp/smalltv-storage-tests
 
+      # Radar transport, bounded receiver/API parsing and cached diagnostics.
+      - name: Test radar feed handling
+        run: sh tests/radar/run_feeds.sh
+
       # The /api/status reply: same bytes as before, written in pieces.
       # 32-bit memory test, so it needs g++-multilib (installed above).
       - name: Test status reply
@@ -232,6 +240,11 @@ jobs:
       - name: Test firmware upload memory check
         run: sh tests/update/run.sh
 
+      # The Wi-Fi scan frees the running theme in its handler, after the
+      # password check: a check on WebPortal.cpp.
+      - name: Test release of the theme before a scan
+        run: sh tests/release/run.sh
+
       # Build options for forks (src/BuildInfo.h): the version suffix, and the
       # GitHub update left out. The label and the switch built both ways, the
       # update-off OtaUpdate.cpp, the page, the wiring, and the env checks.
@@ -252,6 +265,11 @@ jobs:
       # else touches the backlight pin. Host-native, no libraries.
       - name: Test backlight plan and wiring
         run: sh tests/backlight/run.sh
+
+      # The touch button (ESP32 boards): press detection, native, and a check
+      # that main.cpp reads the pad from its own task, not the loop (#167).
+      - name: Test touch button
+        run: sh tests/button/run.sh
 
       # One app image per target (web-UI OTA + GitHub self-update), the merged
       # factory images for first-time USB flashing of the ESP32 boards, and the
@@ -332,7 +350,7 @@ jobs:
       # afterwards to write proper notes keeps whatever you put there: the action
       # only sets the body when it creates the release.
       - name: Attach to release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
         with:
           files: dist/*
           generate_release_notes: true

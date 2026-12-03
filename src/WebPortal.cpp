@@ -1,7 +1,13 @@
 #include "WebPortal.h"
 #include "Platform.h"
 #include "WebGuard.h"
+#include "DigestAuth.h"
+#include "UploadLatch.h"
 #include "UpdateBuffer.h"
+#if defined(SMALLTV_FAMILY_ESP8266)
+#include <MD5Builder.h>
+#include <bearssl/bearssl_hash.h>   // br_sha256_*: BearSSL's hash, already linked for TLS
+#endif
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include "webui.h"
@@ -19,6 +25,8 @@
 #if WITH_RAIN
 #include "RainClient.h"
 #include "RainMode.h"
+#include "RainMap.h"   // RAIN_MAP_SUPPORTED
+#include "RainMapWeb.h"
 #endif
 #if WITH_NOTIFY
 #include "NotifyMode.h"
@@ -28,6 +36,7 @@
 #if WITH_THEME
 #include "features/theme/ThemeDataClient.h"
 #include "features/theme/ThemeWeb.h"
+#include "features/theme/ThemeMode.h"
 #endif
 #include "SettingsTransaction.h"
 #if WITH_HA
@@ -52,6 +61,13 @@ class PortalServer : public WebServerClass {
  public:
   explicit PortalServer(int port) : WebServerClass(port) {}
   bool requestIsHttp10() const { return _currentVersion == 0; }
+  // Whether a multipart upload is being parsed, so that server.upload() points
+  // at one. On the ESP32 core, a POST whose body is not multipart/form-data
+  // runs a route's upload callback through the raw-body path, with no upload
+  // object: server.upload() then reads through a null pointer and the device
+  // reboots, without a login (#171). The ESP8266 core has no raw-body path, but
+  // the check costs nothing there.
+  bool uploadInProgress() const { return _currentUpload != nullptr; }
 };
 static PortalServer     server(80);
 static Settings*        S = nullptr;
@@ -113,20 +129,156 @@ static bool guardRequest() {
 //     password and which only ever redirect,
 //   - /api/usage, the daemon's push endpoint, which has no way to carry
 //     credentials and only writes the numbers on the screen.
+//
+// On the ESP8266 the Digest check is ours (DigestAuth.h), not the library's: the
+// library keeps ONE nonce for the whole server and replaces it on every 401, so a
+// second client logs the first one out (esp8266/Arduino#9349). Ours signs the
+// nonce with a key drawn from the hardware RNG at boot (and again whenever
+// millis() wraps, every 49.7 days) and keeps nothing, so any number of clients
+// stay logged in. A Basic login still goes to the library's check, and the ESP32
+// builds keep the library's Digest too (its core has the fix).
+#if defined(SMALLTV_FAMILY_ESP8266)
+static uint32_t g_digestKey[digestauth::kKeyLen / 4];   // random per boot and per millis() wrap, never saved
+static digestauth::WrapWatch g_wrapWatch;
+
+// The hardware RNG is a real one while the radio is on, which it is here.
+static void drawDigestKey() {
+  for (size_t i = 0; i < sizeof g_digestKey / sizeof g_digestKey[0]; i++) g_digestKey[i] = ESP.random();
+}
+
+static void digestMd5Hex(const digestauth::Piece* parts, size_t count, char out[33]) {
+  MD5Builder md5;
+  md5.begin();
+  for (size_t i = 0; i < count; i++) md5.add(reinterpret_cast<const uint8_t*>(parts[i].p), (uint16_t)parts[i].n);
+  md5.calculate();
+  md5.getChars(out);
+}
+
+// The streaming SHA-256 that digestauth::hmac16Sha256() runs on: BearSSL's own
+// hash (already linked for TLS), called directly. The context lives in the caller's frame.
+struct DigestSha256 {
+  br_sha256_context ctx;
+  void begin() { br_sha256_init(&ctx); }
+  void add(const void* p, size_t n) { br_sha256_update(&ctx, p, n); }
+  void finish(uint8_t out[32]) { br_sha256_out(&ctx, out); }
+};
+
+// The crypto policy of DigestAuth.h. Direct calls only, so the stack tools can follow them.
+struct DigestCrypto {
+  void md5Hex(const digestauth::Piece* parts, size_t count, char out[33]) const { digestMd5Hex(parts, count, out); }
+  void hmac16(const uint8_t key[digestauth::kKeyLen], const uint8_t* msg, size_t len, uint8_t out[16]) const {
+    DigestSha256 sha;
+    digestauth::hmac16Sha256(sha, key, msg, len, out);
+  }
+};
+
+// The method names are flash text (RAM is tight, DigestAuth.h): digestLogin
+// copies the one it needs into a small buffer, because the hash reads RAM.
+static digestauth::PStr methodName(HTTPMethod m) {
+  switch (m) {
+    case HTTP_POST:    return DIGESTAUTH_P("POST");
+    case HTTP_PUT:     return DIGESTAUTH_P("PUT");
+    case HTTP_DELETE:  return DIGESTAUTH_P("DELETE");
+    case HTTP_HEAD:    return DIGESTAUTH_P("HEAD");
+    case HTTP_PATCH:   return DIGESTAUTH_P("PATCH");
+    case HTTP_OPTIONS: return DIGESTAUTH_P("OPTIONS");
+    default:           return DIGESTAUTH_P("GET");
+  }
+}
+
+// The stack is tight (TRAPS T12), so each step below is a sibling that returns
+// before the next one starts (T13), and none holds a String or a big buffer
+// while a deeper call runs. The deepest chain from requireAuth() (frames from
+// -fstack-usage, added up along the direct calls of the linked image) stays
+// under 1,000 B.
+
+// -1: the request has no Digest header (the library's check decides). Else the
+// digestauth::Result of checking it. The Authorization String is read here, in a
+// frame that is gone before the check's hashes start.
+static int __attribute__((noinline)) digestLogin() {
+  const String& auth = server.header(F("Authorization"));
+  if (!digestauth::isDigestScheme(auth.c_str(), auth.length())) return -1;
+  // 8 bytes: the longest name, OPTIONS, and its NUL
+  char method[8];
+  digestauth::copyP(method, sizeof method, methodName(server.method()));
+  return digestauth::check(
+      DigestCrypto(), reinterpret_cast<const uint8_t*>(g_digestKey), millis(), auth.c_str(), auth.length(),
+      method, server.uri().c_str(), S->auth.user.c_str(), S->auth.pass.c_str(), AUTH_REALM);
+}
+#endif
+
+// The library's own check (Basic always; Digest too on the ESP32 builds).
+static bool __attribute__((noinline)) basicLogin() {
+  return server.authenticate(S->auth.user.c_str(), S->auth.pass.c_str());
+}
+
+// Is this request logged in? Sends nothing, so the two upload callbacks can ask
+// it too. `stale` (may be null) is set when the password was right but the
+// nonce is expired or from another boot: the 401 then says stale=true and the
+// browser asks again without showing the password box.
+static bool loginValid(bool* stale) {
+  if (stale) *stale = false;
+#if defined(SMALLTV_FAMILY_ESP8266)
+  int r = digestLogin();
+  if (r >= 0) {
+    if (stale) *stale = (r == digestauth::Stale);
+    return r == digestauth::Ok;
+  }
+#endif
+  return basicLogin();
+}
+
+#if defined(SMALLTV_FAMILY_ESP8266)
+// Adds the WWW-Authenticate header. Its own frame (the text buffer), which is
+// gone before the 401 is sent, so the buffer never sits under the send.
+static void __attribute__((noinline)) addChallengeHeader(const char* nonce, bool stale) {
+  char value[104];
+  // "Digest realm=\"" 14 + realm + "\", qop=\"auth\", nonce=\"" 22 + nonce 40 + "\", stale=true" 13 + NUL
+  static_assert(sizeof(AUTH_REALM) + 89 <= sizeof value, "the challenge text must fit: there is no fallback");
+  if (digestauth::challenge(value, sizeof value, AUTH_REALM, nonce, stale)) server.sendHeader(F("WWW-Authenticate"), value);
+}
+#endif
+
+// The 401 that asks for a login. Not inlined into requireAuth: its nonce buffer
+// would sit in requireAuth's frame while the login check runs.
+static void __attribute__((noinline)) sendChallenge(bool stale) {
+#if defined(SMALLTV_FAMILY_ESP8266)
+  char nonce[digestauth::kNonceLen + 1];
+  digestauth::makeNonce(DigestCrypto(), reinterpret_cast<const uint8_t*>(g_digestKey), millis(), nonce);
+  addChallengeHeader(nonce, stale);
+  server.send(401, "text/html", "Authentication required");
+#else
+  (void)stale;
+  server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM, "Authentication required");
+#endif
+}
+
 // Returns true when the request may proceed; on false it has already answered.
 static bool requireAuth() {
   if (!guardRequest()) return false;
   if (!S->auth.pass.length()) return true;   // a stored password is the lock
-  if (server.authenticate(S->auth.user.c_str(), S->auth.pass.c_str())) return true;
-  server.requestAuthentication(HTTPAuthMethod::DIGEST_AUTH, AUTH_REALM,
-                               "Authentication required");
+  bool stale = false;
+  if (loginValid(&stale)) return true;
+  sendChallenge(stale);
   return false;
 }
 
+// The theme upload callback cannot answer, so it only asks.
+static bool loginOk() { return loginValid(nullptr); }
+static bool uploadInProgress() { return server.uploadInProgress(); }
+
 // ---------------------------------------------------------------------------
 static void sendJson(JsonDocument& doc, int code = 200) {
+  // On a low heap the document can drop members, or the String can stop
+  // growing part way. Either would reach the page as a 200 with incomplete
+  // settings, so refuse it and let the page show the error instead.
   String out;
-  serializeJson(doc, out);
+  size_t expected = measureJson(doc);
+  if (doc.overflowed() || !out.reserve(expected) ||
+      serializeJson(doc, out) != expected || out.length() != expected) {
+    server.send(503, "application/json", "{\"error\":\"not enough memory to send this, try again\"}");
+    return;
+  }
   server.send(code, "application/json", out);
 }
 
@@ -247,6 +399,19 @@ __attribute__((noinline)) static void statusTls(smalltv::PieceWriter<128>& out) 
   const TlsGateStats& g = tlsGateStats();
   smalltv::writeStatusTls(out, g.free, g.block, g.skipped);
 }
+#if defined(SMALLTV_ESP8266)
+// The heap readings (lows since boot; heap and block at the last install's
+// validation); a sibling for the same reason as statusFetch. Reads only.
+__attribute__((noinline)) static void statusReadings(smalltv::PieceWriter<128>& out) {
+  uint16_t heap, blk;
+  platformLows(heap, blk);
+  smalltv::writeStatusLows(out, heap, blk);
+#if WITH_THEME
+  themeUploadReading(heap, blk);
+  smalltv::writeStatusUpload(out, heap, blk);
+#endif
+}
+#endif
 static void handleStatus() {
   if (!requireAuth()) return;
   const String ssid = netSSID(), ip = netIP();
@@ -288,6 +453,12 @@ static void handleStatus() {
   const char* haNote = haProblem(haWanted(*S));
   d.ha = haNote ? haNote : "";
 #endif
+#if WITH_THEME
+  // Set when a theme was refused for lack of memory (ThemeMargin.h); the text
+  // stays until the next select, install or removal of that theme.
+  const String& themeRefusal = g_themeMode.refusal();
+  d.themeError = themeRefusal.c_str();
+#endif
 
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json", "");
@@ -306,19 +477,22 @@ static void handleStatus() {
   statusFetch(out);
 #endif
   statusTls(out);
+#if defined(SMALLTV_ESP8266)
+  statusReadings(out);
+#endif
 #if WITH_TICKER
   smalltv::writeStatusTickers(out, stocksCount(), statusTicker);
 #endif
 #if WITH_RADAR
-  // An empty scope has several possible causes and the screen shows the same
-  // thing for all of them, so report the last poll's actual outcome.
+  // Report the last poll's outcome even when older aircraft remain cached.
   smalltv::StatusRadar r;
-  r.count = radarCount();          // aircraft currently plotted
+  r.count = radarCount();          // aircraft currently retained, possibly cached
   r.error = radarError();
   r.stage = radarStageName();      // why the last poll produced what it did
-  r.seenAc = radarSeenAc();        // aircraft in the last parsed response
+  r.seenAc = radarSeenAc();        // accepted array count; reset at fetch start
   r.http = radarLastHttp();        // <0 = HTTPClient internal error
-  r.tlsRx = radarTlsRx();          // negotiated BearSSL rx buffer
+  r.tlsRx = radarTlsRx();          // chosen ESP8266 TLS buffer, including fallback
+  r.parseError = radarParseError();
   if (radarLastTryMs()) { r.hasTried = true; r.triedAgo = (millis() - radarLastTryMs()) / 1000; }
   if (radarLastOkMs())  { r.hasOk = true;    r.okAgo    = (millis() - radarLastOkMs()) / 1000; }
   r.url = radarLastUrl().c_str();
@@ -466,6 +640,13 @@ static void handlePostConfig() {
 
 static void handleScan() {
   if (!requireAuth()) return;
+  // A scan keeps the radio's results and the reply's document in the heap at
+  // once; beside a running theme that can run the ESP8266 out of memory. It
+  // has no body, so the handler frees the theme itself, after the password
+  // check: a client without the password cannot blank the screen. The theme
+  // keeps running when the heap has room (the request limits of appRelease()),
+  // and reloads on its next frame.
+  appRelease();
   int n = WiFi.scanNetworks();
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
@@ -478,6 +659,43 @@ static void handleScan() {
   WiFi.scanDelete();
   sendJson(doc);
 }
+
+#if WITH_RAIN && RAIN_MAP_SUPPORTED
+// ---- rain map file (RainMapWeb.h) -------------------------------------------
+// The handlers live in RainMapWeb.cpp (host-tested); WebPortal lends them its
+// guard, login and reply, and keeps the raw-body check.
+static bool rainMapUploadAllowed() {
+  return guardAllowed() && (!S->auth.pass.length() || loginValid(nullptr));
+}
+static void rainMapSendJson(JsonDocument& doc, int code) { sendJson(doc, code); }
+static void rainMapSendGzip(const char* type, const uint8_t* data, size_t len) {
+  server.sendHeader("Cache-Control", "no-cache");
+  server.sendHeader("Content-Encoding", "gzip");
+  server.send_P(200, type, (PGM_P)data, len);
+}
+
+static void handleRainMapUpload() {
+  // A body that is not a multipart form has no upload object (#171).
+  if (!server.uploadInProgress()) return;
+  HTTPUpload& up = server.upload();
+  RainMapUploadPart part;
+  part.status = up.status == UPLOAD_FILE_START ? RainMapUploadPart::START
+              : up.status == UPLOAD_FILE_WRITE ? RainMapUploadPart::WRITE
+              : up.status == UPLOAD_FILE_END   ? RainMapUploadPart::END
+                                               : RainMapUploadPart::ABORTED;
+  part.buf = up.buf;
+  part.size = up.currentSize;
+  part.total = up.totalSize;
+  part.declared = up.status == UPLOAD_FILE_START ? (size_t)max(0, server.clientContentLength()) : 0;
+  rainMapWebUpload(part);
+}
+#elif WITH_RAIN
+// A board without the map (RainMap.h) keeps only this, so the page hides it.
+static void handleRainMapNone() {
+  if (!requireAuth()) return;
+  server.send(200, "application/json", "{\"supported\":false,\"present\":false}");
+}
+#endif
 
 static void handleReboot() {
   if (!requireAuth()) return;
@@ -690,8 +908,27 @@ static uint32_t g_refusedFree = 0;
 static uint32_t g_refusedBlock = 0;
 #endif
 
+// The firmware upload's guard and login, decided once at UPLOAD_FILE_START
+// (see UploadLatch.h) and used by every chunk and by the final handler.
+static UploadLatch g_updateLatch;
+// Set when the request carried a firmware file, so that a POST without one is
+// answered 400 instead of "OK" and a reboot.
+static bool g_updateHadFile = false;
+
 static void handleUpdateDone() {
-  if (!requireAuth()) return;
+  // Taken before the login check, so that a refused request does not leave the
+  // flag set for the next one.
+  bool hadFile = g_updateHadFile;
+  g_updateHadFile = false;
+  // An upload's own check at its start stands for the whole request: its Digest
+  // nonce may have run out while the image streamed in, and that must not make
+  // a finished upload fail. A request with no upload of its own logs in here.
+  if (!g_updateLatch.finish() && !requireAuth()) return;
+  if (!hadFile) {
+    server.sendHeader("Connection", "close");
+    server.send(400, "text/plain", "No firmware file in the request");
+    return;
+  }
 #if defined(SMALLTV_FAMILY_ESP8266)
   if (g_updateRefused) {
     g_updateRefused = false;
@@ -711,15 +948,19 @@ static void handleUpdateDone() {
 // The upload callback runs while the body streams in, ahead of
 // handleUpdateDone, so the password has to be checked here too: guarding only
 // the final handler would let an unauthenticated POST write a whole image to
-// flash and merely lose the 200 at the end.
+// flash and merely lose the 200 at the end. The guard and the login are checked
+// once, at UPLOAD_FILE_START, and latched for the request: the headers cannot
+// change while the body streams in, and a Digest nonce that runs out during a
+// long upload must not cut it off.
 static void handleUpdateUpload() {
+  // A body that is not a multipart form has no upload object (#171).
+  if (!server.uploadInProgress()) return;
   HTTPUpload& up = server.upload();
-  if (!guardAllowed()) {
-    if (up.status != UPLOAD_FILE_START) Update.end();
-    return;
+  if (up.status == UPLOAD_FILE_START) {
+    g_updateHadFile = true;
+    g_updateLatch.start(guardAllowed() && (!S->auth.pass.length() || loginValid(nullptr)));
   }
-  if (S->auth.pass.length() &&
-      !server.authenticate(S->auth.user.c_str(), S->auth.pass.c_str())) {
+  if (!g_updateLatch.allows()) {
     if (up.status != UPLOAD_FILE_START) Update.end();
     return;
   }
@@ -753,6 +994,12 @@ static void handleUpdateUpload() {
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     Update.end();
   }
+  // An abort closes the latch (the final handler does not run): nothing stays
+  // open for the next request.
+  if (up.status == UPLOAD_FILE_ABORTED) {
+    g_updateLatch.abort();
+    g_updateHadFile = false;
+  }
   yield();
 }
 
@@ -770,13 +1017,18 @@ static void handleNotFound() {
 // ---------------------------------------------------------------------------
 void webPortalBegin(Settings& settings) {
   S = &settings;
+#if defined(SMALLTV_FAMILY_ESP8266)
+  // The Digest nonce key: fresh at every boot (and at every millis() wrap, in
+  // webPortalLoop), kept in RAM only.
+  drawDigestKey();
+#endif
 
   // If the last boot ran a queued GitHub update and failed, surface why
   // (success reboots into the new image before we ever get here).
   g_updateMsg = otaTakeBootResult();
 
 #if WITH_THEME
-  themeWebBegin(server, settings, requireAuth, guardAllowed);
+  themeWebBegin(server, settings, requireAuth, guardAllowed, loginOk, uploadInProgress);
 #endif
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/config", HTTP_GET, handleGetConfig);
@@ -784,6 +1036,15 @@ void webPortalBegin(Settings& settings) {
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/api/reboot", HTTP_POST, handleReboot);
+#if WITH_RAIN && RAIN_MAP_SUPPORTED
+  rainMapWebBegin(settings, {rainMapUploadAllowed, requireAuth, rainMapSendJson, rainMapSendGzip});
+  server.on("/rainmap.js", HTTP_GET, rainMapWebScript);
+  server.on("/api/rain/map", HTTP_GET, rainMapWebGet);
+  server.on("/api/rain/map", HTTP_POST, rainMapWebPost, handleRainMapUpload);
+  server.on("/api/rain/map", HTTP_DELETE, rainMapWebDelete);
+#elif WITH_RAIN
+  server.on("/api/rain/map", HTTP_GET, handleRainMapNone);
+#endif
   server.on("/api/factory", HTTP_POST, handleFactory);
   server.on("/api/crash/clear", HTTP_POST, handleCrashClear);
   server.on("/api/refresh", HTTP_POST, handleRefresh);
@@ -820,6 +1081,19 @@ void webPortalBegin(Settings& settings) {
 }
 
 void webPortalLoop() {
+#if defined(SMALLTV_FAMILY_ESP8266)
+  // A new Digest key when millis() wraps (49.7 days), before the next request is
+  // served: the nonce's time stamp repeats after a wrap, and with the old key a
+  // header sniffed earlier would open the device again.
+  if (g_wrapWatch.wrapped(millis())) drawDigestKey();
+#endif
+  // A latch never outlives its request. One request (the upload callbacks and the
+  // final handler) runs inside one handleClient() call, but the core can drop a
+  // request after a finished upload part without ABORTED and without the final
+  // handler (Parsing-impl.h: a read timeout in the next form field returns false,
+  // CLIENT_MUST_STOP). The latch would stay open and let the next POST /update
+  // through without a login. So it is closed before every call.
+  g_updateLatch.abort();
   server.handleClient();
 
 #if FW_GITHUB_UPDATE

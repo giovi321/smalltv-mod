@@ -28,25 +28,38 @@
 
 > Not affiliated with GeekMagic or Anthropic. This firmware replaces the stock firmware entirely.
 
-The GeekMagic SmallTV is a cheap desk gadget: a little cube with a 1.54" colour screen, an ESP inside, and a USB-C port. This firmware throws away the stock apps and turns it into three things you actually watch. It shows a **stock and crypto ticker** with prices, change, and a sparkline. It flips into a **Claude usage meter** with an animated mascot and your 5-hour and 7-day usage bars. And it becomes a **live plane radar** centred on your location, pulled from a free public feed. One image carries all three; you switch between them in a built-in web UI, and you update over WiFi.
-
-This firmware builds for four board targets from one codebase, as six firmware images covering six devices. The original SmallTV runs an **ESP8266**; the **SmallTV-ultra** is the same ESP-12F hardware and screen, but its stock "Ultra" firmware and flash partitions block a normal OTA of this image, so it takes a two-step loader install (see [Flashing](#flashing)). The **SDPro Smart Weather Clock**, an unbranded SmallTV-ultra clone sold on AliExpress and Temu with `SDPro_V1.x` firmware, is the same ESP8266 hardware again and installs the same way, confirmed working by a community tester in [issue #76](https://github.com/giovi321/smalltv-mod/issues/76). A second version sold under the same "smart weather clock" look uses an **ESP32-C2 (ESP8684)** instead. A third build targets the **NMMiner NM-TV-154** (PCB marked "NM-TV-Miner"), a classic-ESP32 BTC lottery miner in the same cube with the same screen, confirmed working by a community tester in [issue #1](https://github.com/giovi321/smalltv-mod/issues/1). A fourth build targets the **GeekMagic SmallTV Pro**, a classic ESP32 with 8 MB flash and a touch button, confirmed working on hardware. Pick yours below.
+Open-source firmware for the GeekMagic SmallTV, a desk cube with a 1.54" colour screen, and five related devices. It replaces the stock apps with a stock ticker, a Claude usage meter, a plane radar and a rain radar, plus Home Assistant screens, theme clocks and notifications. You set it up in a built-in web UI, and it updates over WiFi.
 
 <p align="center">
-  <img src="docs/public/assets/screen.svg" alt="The SmallTV running its three modes: stock ticker, Claude usage, and plane radar" width="900" />
+  <img src="docs/public/assets/screen.svg" alt="The SmallTV showing the stock ticker, the Claude usage meter and the plane radar" width="900" />
 </p>
 
 <p align="center">
-  <img src="docs/public/assets/screen2.svg" alt="Three more SmallTV screens: a Home Assistant screen pushed over MQTT, a notification overlay, and the Pixel Room theme clock" width="900" />
+  <img src="docs/public/assets/screen2.svg" alt="A Home Assistant screen pushed over MQTT, a notification overlay, and the Pixel Room theme clock" width="900" />
 </p>
 
 <p align="center">
-  <img src="docs/public/assets/screen3.svg" alt="Three more SmallTV screens: a portfolio summary with per-position P/L and a total, the Claude usage meter in its 7-day-only layout with an even-pace marker, and the first-boot setup screen telling you to join the SmallTV-Setup hotspot" width="900" />
+  <img src="docs/public/assets/screen3.svg" alt="A portfolio summary, the Claude usage meter in its 7-day-only layout, and the first-boot setup screen" width="900" />
 </p>
 
-## Which one do I have
+<p align="center">
+  <img src="docs/public/assets/screen4.svg" alt="The rain radar scope: heavy rain over Brest in RainViewer's colours, range rings, the city as a green dot with its name, and the timeline" width="311" />
+</p>
 
-Check the board before you build, because the variants flash differently.
+## Features
+
+- [Stock and crypto ticker](https://giovi321.github.io/smalltv-mod/features/ticker/): price, change and a sparkline for up to 8 symbols, from Yahoo Finance, cash.ch or your own webhook, with an optional portfolio P/L page
+- [Claude usage meter](https://giovi321.github.io/smalltv-mod/features/usage/): your 5-hour and 7-day usage with reset countdowns and an animated mascot, sent by [clawdmeter-daemon](https://github.com/giovi321/clawdmeter-daemon) on your PC
+- [Plane radar](https://giovi321.github.io/smalltv-mod/features/radar/): nearby aircraft on a scope centred on you, from adsb.fi, adsb.lol, a local ADS-B receiver or a webhook. On the ESP8266 the public feeds need a [relay](https://giovi321.github.io/smalltv-mod/features/radar-relay/) ([#140](https://github.com/giovi321/smalltv-mod/issues/140)), and 3.14.1 or later
+- [Rain radar](https://giovi321.github.io/smalltv-mod/features/rain/): the last 2 hours of rain around you from RainViewer, animated, with an optional wind arrow
+- [Home Assistant screens](https://giovi321.github.io/smalltv-mod/features/ha/): a JSON draw list published over MQTT becomes a full screen
+- [Theme clocks](https://giovi321.github.io/smalltv-mod/features/themes/): installable `.stheme` clock faces, designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/)
+- [Notifications](https://giovi321.github.io/smalltv-mod/features/notify/): one HTTP request puts a message on the screen for a few seconds
+- [Sunrise and sunset brightness](https://giovi321.github.io/smalltv-mod/features/sun/), a night schedule, an optional web password, and a [WireGuard tunnel](https://giovi321.github.io/smalltv-mod/features/wireguard/) on the ESP32 boards
+
+Not every image has every feature. The lean ESP8266 image, for example, leaves out Home Assistant screens, the usage meter and theme clocks for more heap. See [Which release file to download](https://giovi321.github.io/smalltv-mod/reference/release-assets/).
+
+## Supported devices
 
 | | SmallTV (ESP8266) | SmallTV-ultra | SDPro Smart Weather Clock | SmallTV (ESP32-C2) | NM-TV-154 (ESP32) | SmallTV Pro (ESP32) |
 |---|---|---|---|---|---|---|
@@ -54,157 +67,46 @@ Check the board before you build, because the variants flash differently.
 | MCU | ESP-12F (ESP8266), 4 MB flash | same ESP-12F (ESP8266), 4 MB flash | ESP-12 (ESP8266), 4 MB flash | ESP32-C2 / ESP8684, 4 MB flash | ESP32-WROOM-32E, 4 MB flash | classic ESP32, 8 MB flash |
 | Build env | `smalltv`, or `smalltv_lean` | `smalltv` (same image, `smalltv_loader` to install) | `smalltv` (same image, `smalltv_loader` to install) | `smalltv_c2` | `smalltv_esp32`, or `smalltv_esp32_wg` | `smalltv_esp32_8mb` |
 | Display | 1.54" 240×240 IPS ST7789 | same panel | same panel and pin map | same panel, RGB order | same panel | same panel |
-| Flashing | OTA from the stock web UI, or UART header | two-step [loader](#flashing) then OTA, or UART | the same two steps with the loader renamed to `SDP…`, or UART | USB-C via the onboard CH340C (esptool) | USB via esptool | OTA from the stock web UI, or UART header |
+| Flashing | OTA from the stock web UI, or UART header | two-step [loader](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) then OTA, or UART | the same two steps with the loader renamed to `SDP…`, or UART | USB-C via the onboard CH340C (esptool) | USB via esptool | OTA from the stock web UI, or UART header |
 | WireGuard VPN | no, the chip has neither the flash nor the heap | no, same chip | no, same chip | yes | yes, in the separate `-esp32-wg` image; the default image leaves it out to keep flash headroom | yes, the 8 MB layout has room to spare |
 | Tell-tale | ESP8266 module, no USB-serial chip | stock firmware branded "Ultra", OTA of this image fails with "Not Enough Space" | stock firmware `SDPro_V1.x`, whose update page refuses a file name not starting with `SDP`; USB-C is power only | CH340C chip next to the USB-C port | PCB reads "NM-TV-Miner" | sold as "SmallTV Pro", touch button on top |
 
-The screens in the photos above are each unit's **stock firmware**, not this one, and they differ by model and firmware version (the ultra ships as a weather clock, the original as a ticker, and so on). Use the on-screen look as a first clue to which model you are holding, then confirm with the tell-tale row, because the binary and the install method differ per model. If your board has a **CH340C** chip beside the USB-C port and the main chip reads **ESP8684**, you have the ESP32-C2 model. Full teardown photos and pin maps are in [Hardware and variants](https://giovi321.github.io/smalltv-mod/getting-started/hardware/).
+> [!WARNING]
+> **SmallTV (ESP32-C2): the firmware image is almost full.** It has 8 KB left in its 1.5 MB slot, and the slot cannot grow without flashing every device again over USB. Until room is made, new features can reach the C2 later than the other boards. If a feature ever has to leave the C2 image to make room, the release notes will say so. Progress is tracked in [#187](https://github.com/giovi321/smalltv-mod/issues/187).
 
-## What it does
+The binary and the install method differ per device, so check yours first: [Hardware and variants](https://giovi321.github.io/smalltv-mod/getting-started/hardware/) has photos, the tell-tale signs of each board and the pin maps. Back up the stock image before you flash; the [Flashing guide](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) has the commands. After the first install, every device updates from the web UI's System tab.
 
-- **Stock and crypto ticker.** Price, absolute change, percent change with an up/down arrow, and a sparkline. Up to 8 symbols rotate on a timer. Data comes straight from Yahoo Finance over HTTPS with no backend, from cash.ch for Swiss instruments Yahoo doesn't carry (structured products, AMCs, tracker certificates), or from your own webhook if you want to own the source. Stocks, ETFs, Swiss equities (`NESN.SW`), crypto (`BTC-USD`), and FX (`EURUSD=X`) all work. Add a quantity and cost basis to any ticker and it shows your P/L, with a portfolio summary page in the rotation.
-- **Claude usage meter.** An animated pixel mascot plus your 5-hour and 7-day usage as big percentages with fill bars and reset countdowns. It needs the [clawdmeter-daemon](https://github.com/giovi321/clawdmeter-daemon) running on your PC, which reads the usage and sends it over WiFi; the screen shows only an idle animation without it. When the data stops, the mascot plays an idle animation until it comes back. Plans without a 5-hour limit can hide that card in the web UI and get a single 7-day layout with an even-pace marker. Running several devices, the daemon discovers them over mDNS and pushes to all of them.
-- **Plane radar.** A scope centred on your location with nearby aircraft as heading triangles, speed vectors, and callsign or altitude labels, from the free [adsb.lol](https://adsb.lol) or [adsb.fi](https://adsb.fi) APIs or a LAN webhook. Marker size, an altitude filter, and label decluttering are configurable.
-- **Rain radar.** The last 2 hours of rain around your location as a RainToday-style scope: range rings, crosshair, north, nearby cities as reference dots, the rain in RainViewer's own colours, and a timeline at the bottom, plus an optional wind arrow showing where the rain is heading. Data comes straight from [RainViewer](https://www.rainviewer.com) (no API key), refreshed every 15 minutes and animated between refreshes; the wind from [Open-Meteo](https://open-meteo.com). Built into every image, the ESP8266 lean and standard ones included (on the standard image, for devices without a heavy theme: its decode stops rather than take the heap under 4 KB), except the NM-TV-154's `-esp32-wg`, whose slot has no room for it next to WireGuard.<br>
-  <img src="docs/public/assets/rain-preview.png" alt="The rain radar scope: heavy rain over Brest in RainViewer's colours, range rings and crosshair, the city as a hollow red diamond, and the timeline" width="360">
-- **Home Assistant screens over MQTT.** Publish a small JSON draw list to a LAN broker and the device shows it as a full 240×240 screen. Each carousel slot gets one retained message, and the device rotates through them. Not included in the lean ESP8266 image. See [Home Assistant screens](https://giovi321.github.io/smalltv-mod/features/ha/).
-- **Custom theme clocks.** Install declarative `.stheme` packages from the Display tab: background images, animated sprites, clock/date text, scrolling text, simple and rounded shapes, and bounded JSON data fields such as `{weather.temp}`. Spec 2 themes add packaged antialiased fonts, list elements and the age of fetched data, `show` rules that hide or rotate layers by value or by the clock, and animation frames picked by a value. Themes live in storage and need no firmware recompilation. Notifications remain above them. Not included in the lean ESP8266 image. Design your own in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/), a browser-based editor that runs with nothing to install, or start from [Pixel Room](examples/themes/pixel-room.stheme). Follow the [theme authoring guide](https://giovi321.github.io/smalltv-mod/features/themes/).
-- **Notifications over HTTP.** One `POST /api/notify` from any script takes over the screen with an animation and a message for a few seconds, then puts back what was showing. Five presets (info, warning, alert, done, waiting), a priority queue, and scrolling labels. See [Notifications](https://giovi321.github.io/smalltv-mod/features/notify/).
-- **Brightness that follows the sun.** Give the device a location and it works out sunrise and sunset itself, then fades the screen down at sunset and back up at sunrise. The lowest level and both fade lengths are set in the web UI, and the schedule can sit next to night mode with a choice of which wins. Nothing is fetched for it, but it needs the clock (NTP). See [Sunrise and sunset brightness](https://giovi321.github.io/smalltv-mod/features/sun/).
-- **Web UI for everything.** Join WiFi (up to 4 saved networks), pick the mode or a carousel that rotates through them, manage the symbol list, set brightness, orientation, and the panel's colour balance, set an NTP timezone and a nightly dimming schedule (night brightness, 0 = screen off), and back up or restore the whole configuration as a file. First boot creates a `SmallTV-Setup` hotspot with a captive portal.
-- **WireGuard VPN, on the ESP32-C2, the SmallTV Pro and the NM-TV-154.** A built-in tunnel, so you can reach the device from outside your LAN without forwarding its plain-HTTP port to the internet. Configured in the WiFi tab: private key, peer public key, endpoint, tunnel address, allowed IPs. Three crash reboots in a row hold the tunnel down at the next boot, so a bad tunnel config cannot lock you out of the settings page. The ESP8266 boards cannot have it at all, and on the NM-TV-154, whose image is the tightest fit of the three ESP32 boards, it ships as a second image rather than in the default one. See [WireGuard VPN](https://giovi321.github.io/smalltv-mod/features/wireguard/) for the numbers.
-- **Physical touch button, on the classic-ESP32 boards (SmallTV Pro and NM-TV-154).** The capacitive button (GPIO32, touch channel T9) reads as pressed when its `touchRead()` value drops below a share of an idle baseline calibrated at boot, so no fixed threshold is hard-coded; a median-of-three read plus hysteresis and a debounce reject touch glitches. A short tap and a long press (held ≥ 600 ms) each run a configurable action, chosen in the Button card of the web UI: do nothing, blink the screen off for ~1 s, jump Home (first page, resume the carousel), go to the Next page (pausing the carousel on it), show the network / IP screen briefly, wake the screen to full brightness for a few seconds (lifting the nightly dimming), or acknowledge the active notification overlay so it clears at once. The touch sensitivity (50–99 % of the baseline) is adjustable there too, and the card only appears on a board that wires a button.
-- **Optional password on the web UI.** Off by default, so nothing changes unless you want it to. Set a password in the System tab (typed twice) and the settings page, the API, and the firmware upload all sit behind HTTP digest auth, which keeps the password off the wire on a plain-HTTP LAN. The clawdmeter push endpoint stays open, since the daemon cannot send credentials and can only change what the screen shows. A "Remove password" button opens the page again while you can still log in. There is no recovery for a forgotten password other than reflashing over a cable.
-- **Updates over WiFi.** Every board pulls the newest release from GitHub itself from the web UI's System tab, or takes a manual firmware upload from the browser. On the ESP8266 the download runs at boot (the device reboots twice). **Warning: ESP8266 devices on firmware 2.6.1 or older cannot self-update** (the updater itself was broken; it fails with "connection failed"). Update those once manually: upload `smalltv-mod-firmware.bin` from the [Releases page](https://github.com/giovi321/smalltv-mod/releases) in the System tab. From 2.7.0 on, self-update works everywhere.
+## Get started
 
-## Design your own clock face
+1. Download the image for your device from the [Releases](https://github.com/giovi321/smalltv-mod/releases) page and flash it as in the table above
+2. On first boot, join the open `SmallTV-Setup` hotspot. If no page opens, browse to `http://192.168.4.1`
+3. In the **WiFi** tab, pick your 2.4 GHz network and save. The device reboots and shows its address
+4. Open that address and choose a mode
 
-[SmallTV Studio](https://github.com/giovi321/smalltv-studio) is a visual editor for theme clocks. [Open it in your browser](https://giovi321.github.io/smalltv-studio/): nothing to install, and nothing leaves your machine except what you send to your own SmallTV. Stack text, image, animation, and shape layers on a 240×240 canvas, preview the clock at any simulated time, bind fields to JSON data sources, then export a `.stheme` package or send it straight to the device over WiFi. Pixel Room, Terminal Ops, and Live Status load as examples to start from.
-
-<p align="center">
-  <a href="https://giovi321.github.io/smalltv-studio/"><img src="docs/public/assets/studio.png" alt="SmallTV Studio editing the Pixel Room theme: layer list, live 240×240 canvas, and the clock layer's inspector" width="900" /></a>
-</p>
-
-<p align="center">
-  <a href="https://giovi321.github.io/smalltv-studio/"><img src="https://img.shields.io/badge/Open_SmallTV_Studio-22c55e?style=for-the-badge&logoColor=white" alt="Open SmallTV Studio"></a>
-</p>
-
-## Get the firmware
-
-You do not need a toolchain. GitHub Actions builds the images for all the boards.
-
-- Every push: the **Actions** tab, latest `build` run, download the firmware artifact.
-- Tagged releases (`vX.Y.Z`): attached to the [Releases](../../releases) page.
-
-Eleven files come with each release. Pick by board first, then by whether you are installing for the first time or updating:
-
-| File | Board | Use it for |
-|------|-------|-----------|
-| `smalltv-mod-firmware.bin` | SmallTV, SmallTV-ultra, SDPro (ESP8266) | The normal install and every later update |
-| `smalltv-mod-firmware-lean.bin` | Same ESP8266 boards | The same device when it needs more heap. HA screens, the usage meter and theme clocks are compiled out |
-| `smalltv-mod-loader.bin` | SmallTV-ultra, SDPro (ESP8266) | One-time first install when the stock updater rejects the full image |
-| `smalltv-mod-firmware-c2.bin` | SmallTV (ESP32-C2) | Updates |
-| `smalltv-mod-firmware-c2.factory.bin` | SmallTV (ESP32-C2) | First install over USB-C |
-| `smalltv-mod-firmware-esp32.bin` | NM-TV-154 (ESP32) | Updates |
-| `smalltv-mod-firmware-esp32.factory.bin` | NM-TV-154 (ESP32) | First install over USB |
-| `smalltv-mod-firmware-esp32-wg.bin` | NM-TV-154 (ESP32) | The same board when you want the WireGuard tunnel. Updates |
-| `smalltv-mod-firmware-esp32-wg.factory.bin` | NM-TV-154 (ESP32) | The same, first install over USB |
-| `smalltv-mod-firmware-esp32-pro.bin` | SmallTV Pro (ESP32, 8 MB) | First install over the stock web UI, and every later update |
-| `smalltv-mod-firmware-esp32-pro.factory.bin` | SmallTV Pro (ESP32, 8 MB) | Direct install or recovery over the UART header |
-
-The names follow one pattern, `smalltv-mod-<image>[-<target>][.factory].bin`. No target suffix means the original ESP8266; `-lean`, `-c2`, `-esp32`, `-esp32-wg`, and `-esp32-pro` name the others. A `.factory` image is the merged bootloader, partition table, and app, written at offset `0x0` over a cable; without it the file is an app image sized for an OTA slot. The System tab shows which variant a device runs, and self-update keeps it on that variant. Full detail in [Which release file to download](https://giovi321.github.io/smalltv-mod/reference/release-assets/).
-
-Or [build it yourself](#building-from-source).
-
-## Flashing
-
-The right method depends on your board. The steps below are the short version; the [Flashing guide](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) covers recovery, backups, and troubleshooting.
-
-**SmallTV (ESP8266).** The stock firmware exposes an OTA updater, so you can install this without opening the device. Find its IP, browse to `http://<device-ip>/update`, and upload `smalltv-mod-firmware.bin`, or `smalltv-mod-firmware-lean.bin` for the build that trades Home Assistant screens, the usage meter and theme clocks for about 8 KB more heap. Back up the stock image first if you might want it back.
-
-**SmallTV-ultra.** Same ESP8266 hardware, but the stock "Ultra" firmware reserves most of the flash for image storage, so its OTA slot is too small for `smalltv-mod-firmware.bin` and rejects it with `Not Enough Space`. Install in two steps, no soldering: flash `smalltv-mod-loader.bin` at `http://<device-ip>/update` (it fits the small slot), join the open `SmallTV-Loader` AP it opens at `192.168.4.1`, then upload `smalltv-mod-firmware.bin` on the page that opens at `http://192.168.4.1`. UART is the fallback (`esptool write_flash 0x0 smalltv-mod-firmware.bin`).
-
-**SDPro Smart Weather Clock.** Confirmed working in [issue #76](https://github.com/giovi321/smalltv-mod/issues/76). Its stock update page checks only, in the browser, that the file name starts with `SDP`, and it takes at most about 550 KB, so the full image does not fit. Rename `smalltv-mod-loader.bin` to `SDP_loader.bin`, upload it through the stock update page, then continue at `http://192.168.4.1` as for the SmallTV-ultra. The USB-C port is power only and the unit has no button, so a failed flash can only be recovered over the ESP-12 UART pads. Find them, and back up the stock image (`esptool read_flash 0x0 0x400000 stock-backup.bin`), before you start.
-
-**SmallTV (ESP32-C2).** Flash over the USB-C cable with esptool, which talks to the onboard CH340C. Auto-reset works, so no button is needed. Back up the stock image first, then write `smalltv-mod-firmware-c2.factory.bin` from the [Releases](../../releases) page:
-
-```bash
-# back up the original 4 MB image first
-python -m esptool --chip esp32c2 --port COM3 read_flash 0x0 0x400000 stock-backup.bin
-
-# write this firmware (merged image at 0x0)
-python -m esptool --chip esp32c2 --port COM3 --baud 921600 write_flash 0x0 smalltv-mod-firmware-c2.factory.bin
-```
-
-**NM-TV-154 (ESP32).** Flash over USB with esptool the same way as the C2, with `--chip esp32` and `smalltv-mod-firmware-esp32.factory.bin` from the [Releases](../../releases) page (or a local `pio run -e smalltv_esp32` build). Back up the stock image first (`read_flash 0x0 0x400000 stock-backup.bin`).
-
-**SmallTV Pro (ESP32, 8 MB).** No USB-serial chip: the USB-C port is power only. Install over the air from the stock web UI: browse to `http://<device-ip>/update` and upload `smalltv-mod-firmware-esp32-pro.bin` (this firmware's partition layout matches stock, so the stock updater takes it directly). To back up the stock image first (recommended, since it is not redistributed anywhere), or to recover, open the case and wire a 3.3 V USB-UART adapter to the internal header: `read_flash 0x0 0x800000 stock-backup.bin`, and `write_flash 0x0 smalltv-mod-firmware-esp32-pro.factory.bin` for a direct install.
-
-After the first flash, every board updates from the browser under the web UI's System tab.
-
-## First-time setup
-
-1. On first boot the device shows **SETUP MODE** and creates an open `SmallTV-Setup` hotspot.
-2. Join it. A captive portal should open; if not, browse to `http://192.168.4.1`.
-3. Open **WiFi**, scan, pick your 2.4 GHz network, enter the password, and save. The device reboots and joins.
-4. It shows the network, its IP, and its `http://<hostname>.local` address on screen. Browse to either one.
-5. Add a few tickers under **Ticker** (for example `AAPL`, `NESN.SW`, `BTC-USD`). Each ticker picks its own source; Yahoo Finance is the default, so it works immediately.
-
-The [First-time setup guide](https://giovi321.github.io/smalltv-mod/getting-started/setup/) walks through the web UI tab by tab.
-
-## Documentation
-
-Full docs live at **[giovi321.github.io/smalltv-mod](https://giovi321.github.io/smalltv-mod/)**:
-
-- Received one already set up (as a gift, say)? Start at the [user manual](https://giovi321.github.io/smalltv-mod/manual/quick-start/) instead, no technical background assumed
-- [Hardware and variants](https://giovi321.github.io/smalltv-mod/getting-started/hardware/) with pin maps for every board
-- [Flashing](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) and [first-time setup](https://giovi321.github.io/smalltv-mod/getting-started/setup/)
-- The three modes: [ticker](https://giovi321.github.io/smalltv-mod/features/ticker/), [Claude usage](https://giovi321.github.io/smalltv-mod/features/usage/), [plane radar](https://giovi321.github.io/smalltv-mod/features/radar/)
-- [WireGuard VPN](https://giovi321.github.io/smalltv-mod/features/wireguard/) for reaching the device from outside your network, and [Notifications](https://giovi321.github.io/smalltv-mod/features/notify/) for pushing an alert to the screen
-- [Theme clocks](https://giovi321.github.io/smalltv-mod/features/themes/), designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/)
-- [Home Assistant screens](https://giovi321.github.io/smalltv-mod/features/ha/) and [sunrise and sunset brightness](https://giovi321.github.io/smalltv-mod/features/sun/)
-- [Data sources](https://giovi321.github.io/smalltv-mod/reference/data-sources/), [the HTTP API](https://giovi321.github.io/smalltv-mod/reference/http-api/), [building from source](https://giovi321.github.io/smalltv-mod/reference/building/), and [recovery](https://giovi321.github.io/smalltv-mod/reference/recovery/)
-
-## 3D-printed case
-
-A flat desk case with a stand lives in [case/](case/): an STL ready to slice, plus a preview render.
+The [first-time setup guide](https://giovi321.github.io/smalltv-mod/getting-started/setup/) walks through every tab. If someone gave you a device that is already set up, start with the [user manual](https://giovi321.github.io/smalltv-mod/manual/quick-start/).
 
 ## Building from source
 
-Requires [PlatformIO](https://platformio.org/). Pick the env for your board:
+With [PlatformIO](https://platformio.org/), `pio run -e smalltv` builds the ESP8266 image. The other envs are `smalltv_lean`, `smalltv_c2`, `smalltv_esp32`, `smalltv_esp32_wg`, `smalltv_esp32_8mb` and `smalltv_loader`. CI builds every image on each push, so the latest build is also in the Actions tab. See [Building from source](https://giovi321.github.io/smalltv-mod/reference/building/) for the project layout and the build options for forks.
 
-```bash
-pio run -e smalltv                 # ESP8266
-pio run -e smalltv_lean            # ESP8266, without HA screens, the usage meter or theme clocks
-pio run -e smalltv_c2              # ESP32-C2
-pio run -e smalltv_esp32           # NM-TV-154 (classic ESP32)
-pio run -e smalltv_esp32_wg        # the same, with the WireGuard client
-pio run -e smalltv_esp32_8mb       # SmallTV Pro (classic ESP32, 8 MB)
-pio run -e smalltv_loader          # ESP8266 loader for the SmallTV-ultra and SDPro
-pio run -e smalltv_c2 -t upload    # build + flash the C2 over USB-C
-pio device monitor -e smalltv_c2   # serial logs @ 115200
-```
-
-The six images and the loader build from one codebase. A fork can add a version suffix or leave the GitHub self-update out with two build flags; see [Build options for forks](https://giovi321.github.io/smalltv-mod/reference/building/#build-options-for-forks). Chip differences live in `src/Platform.h` and the per-board pin headers (`src/board_esp8266.h`, `src/board_esp32c2.h`, `src/board_esp32.h`, `src/board_esp32_pro.h`); the three feature modes and the web UI are identical across all of them. `src/Target.h` checks that each env selects exactly one chip, and CI fails any image left with less than 8 KB free in its update slot. See [Building from source](https://giovi321.github.io/smalltv-mod/reference/building/) for the project layout and the ESP32 toolchain notes.
-
-The PC-side usage daemon lives in its own repo: [clawdmeter-daemon](https://github.com/giovi321/clawdmeter-daemon).
+A flat desk case with a stand is in [case/](case/), as an STL ready to slice.
 
 ## Related projects
 
-[SmallTV Pomodoro](https://github.com/davicorrea0/smalltv-pomodoro) is a separate alternative firmware for the SmallTV-ultra (ESP8266): a Pomodoro timer with a pixel-art tomato, installable clock faces, a weather forecast, a photo and GIF album, and a web panel in English, Portuguese, and Spanish. It replaces the stock firmware the same way this one does, so a device runs one or the other. The two projects are working on a shared theme format, so that a clock face designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/) runs on both ([#31](https://github.com/giovi321/smalltv-mod/issues/31)). SmallTV Pomodoro is GPL-3.0 licensed.
+[SmallTV Pomodoro](https://github.com/davicorrea0/smalltv-pomodoro) is a separate firmware for the SmallTV-ultra, built around a Pomodoro timer. A device runs one or the other. Theme spec 2 was designed with that project ([#31](https://github.com/giovi321/smalltv-mod/issues/31)), so a clock face made in SmallTV Studio runs on both.
 
 ## Credits and references
 
-- GeekMagic SmallTV and SmallTV-Pro, the original product and stock firmware ([GeekMagicClock/smalltv-pro](https://github.com/GeekMagicClock/smalltv-pro)).
+- GeekMagic SmallTV and SmallTV-Pro, the original product and stock firmware ([GeekMagicClock/smalltv-pro](https://github.com/GeekMagicClock/smalltv-pro))
 - Pin maps and hardware notes from the ESPHome and Tasmota communities:
   - [ViToni/esphome-geekmagic-smalltv](https://github.com/ViToni/esphome-geekmagic-smalltv)
   - [Installing ESPHome on a new smart weather clock (HA community)](https://community.home-assistant.io/t/installing-esphome-on-new-smart-weather-clock-wifi-weather-station-display/1006172), which documented the ESP32-C2 pin map
   - [Puddle of Code, My Own GeekMagic SmallTV](https://puddleofcode.com/story/my-own-geekmagic-smalltv/)
   - [NMMiner's NM-TV-154 custom firmware guide](https://www.nmminer.com/2026/03/02/how-to-develop-nm-tv-custom-firmware/), which documents the NM-TV-154 pin map
-- The plane radar's look reimplements [MatixYo/ESP32-Plane-Radar](https://github.com/MatixYo/ESP32-Plane-Radar), a sonar-style ADS-B radar for a 1.28" round display: heading triangles, speed vectors, callsign and altitude tags, and rim dots for out-of-range traffic all come from that design.
-- Rain radar data by [RainViewer](https://www.rainviewer.com) ([personal use](https://www.rainviewer.com/api/weather-maps-api.html) — attribution required, no API key). The city reference dots embed [GeoNames](https://www.geonames.org) `cities5000` ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), generated by `tools/make_rain_cities.py`. The optional wind arrow uses [Open-Meteo](https://open-meteo.com) data ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), no API key).
-- Claude usage mode reimplements [clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) for this hardware; the mascot frames come from [claudepix](https://claudepix.vercel.app).
-- Libraries: [Arduino_GFX](https://github.com/moononournation/Arduino_GFX), [ArduinoJson](https://arduinojson.org/).
+- The plane radar's look reimplements [MatixYo/ESP32-Plane-Radar](https://github.com/MatixYo/ESP32-Plane-Radar): heading triangles, speed vectors, callsign and altitude tags, and rim dots for out-of-range traffic
+- Rain radar data by [RainViewer](https://www.rainviewer.com) ([personal use](https://www.rainviewer.com/api/weather-maps-api.html), attribution required). The city reference dots embed [GeoNames](https://www.geonames.org) `cities5000` ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The wind arrow uses [Open-Meteo](https://open-meteo.com) data ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The map under the radars is made in the browser from [Natural Earth](https://www.naturalearthdata.com) data (public domain)
+- The Claude usage mode reimplements [clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) for this hardware. The mascot frames come from [claudepix](https://claudepix.vercel.app)
+- Libraries: [Arduino_GFX](https://github.com/moononournation/Arduino_GFX), [ArduinoJson](https://arduinojson.org/)
 
 ## Disclaimer
 

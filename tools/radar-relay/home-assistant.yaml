@@ -1,0 +1,51 @@
+# SmallTV plane radar relay, in Home Assistant.
+#
+# Home Assistant downloads the feed over HTTPS every 15 seconds into
+# /config/www/smalltv-radar.json. Home Assistant serves the www folder at
+# /local/ without a login, so the SmallTV can read the file over plain HTTP.
+# Set the radar source to Custom webhook with:
+#
+#   http://<home-assistant-host>:8123/local/smalltv-radar.json
+#
+# Anything in www is served without a login. If Home Assistant is reachable
+# from the internet, so is this file, and the aircraft show roughly where you
+# live. Replace smalltv-radar.json with a name nobody can guess, such as
+# smalltv-radar-<32 random hex characters>.json, here and in the SmallTV's
+# URL. Behind a reverse proxy, also block /local/smalltv-radar there.
+#
+# This works only if the SmallTV can reach Home Assistant over plain HTTP.
+# If Home Assistant serves HTTPS itself (ssl_certificate in its http: block),
+# use another relay.
+#
+# Setup, all in the UI, no restart:
+#
+# 1. Create the folder /config/www if it does not exist (for example with the
+#    File editor app). If you had to create it, restart Home Assistant once:
+#    it serves /local/ only when the folder existed at start.
+# 2. Settings > Devices & services > Add integration > Downloader, with
+#    "www" as the download directory.
+# 3. Settings > Automations > Create automation > three dots > Edit in YAML,
+#    paste the automation below, and save.
+#
+# A static file cannot read the SmallTV's ?lat=&lon=&dist= query, so the
+# position and radius are written into the URL below. Replace 47.3769 and
+# 8.5417 with your location, and 15 with the radius in nautical miles: the
+# device's range in km divided by 1.852, plus one (25 km is 15).
+#
+# Each run writes about 15 KB. On an SD card, raise the interval to 30
+# seconds if that worries you, and set the SmallTV's poll interval to match.
+
+alias: SmallTV radar relay
+description: Downloads the plane feed for the SmallTV radar every 15 seconds
+mode: single
+triggers:
+  - trigger: time_pattern
+    seconds: "/15"
+actions:
+  - action: downloader.download_file
+    data:
+      url: "https://opendata.adsb.fi/api/v3/lat/47.3769/lon/8.5417/dist/15"
+      filename: smalltv-radar.json
+      overwrite: true
+      headers:
+        Accept: application/json

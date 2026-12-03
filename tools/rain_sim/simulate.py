@@ -67,6 +67,7 @@ def build(out):
            os.path.join(ROOT, "src/features/rain/RainMode.cpp"),
            os.path.join(ROOT, "src/features/rain/RainClient.cpp"),
            os.path.join(ROOT, "src/features/rain/RainPng.cpp"),
+           os.path.join(ROOT, "src/features/rain/RainMap.cpp"),
            os.path.join(ROOT, "src/Settings.cpp"),
            os.path.join(gfx, "Arduino_GFX.cpp"), os.path.join(gfx, "Arduino_G.cpp"),
            os.path.join(gfx, "canvas/Arduino_Canvas.cpp")]

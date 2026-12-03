@@ -3,6 +3,8 @@
 #include "Platform.h"   // platformChipId() for the unique default hostname
 #include "features/theme/Languages.h"
 #include <LittleFS.h>
+#include <ctype.h>
+#include <stdlib.h>
 
 static const char* CONFIG_PATH = "/config.json";
 // Bytes in CONFIG_PATH as last read or written: what the next save needs on
@@ -394,6 +396,21 @@ void HaSettings::fromJson(JsonObjectConst o) {
 // ===========================================================================
 // Radar slice
 // ===========================================================================
+static void writeColor(JsonObject o, const char* key, uint32_t color) {
+  char hex[8];
+  snprintf(hex, sizeof(hex), "#%06lx", (unsigned long)(color & 0xFFFFFF));
+  o[key] = hex;
+}
+
+static void readColor(JsonVariantConst value, uint32_t& color) {
+  if (!value.is<const char*>()) return;
+  const char* hex = value.as<const char*>();
+  bool valid = strlen(hex) == 7 && hex[0] == '#';
+  for (uint8_t i = 1; valid && i < 7; i++)
+    valid = isxdigit((unsigned char)hex[i]);
+  if (valid) color = (uint32_t)strtoul(hex + 1, nullptr, 16);
+}
+
 void RadarSettings::setDefaults() {
   lat = DEFAULT_RADAR_LAT;
   lon = DEFAULT_RADAR_LON;
@@ -406,8 +423,13 @@ void RadarSettings::setDefaults() {
   showLabels = true;
   showVectors = true;
   showRimDots = true;
+  showMap = true;
   uiScale = 1;            // medium
   minAltFt = 0;           // show all
+  markerColor = 0xFF0000;  // original red aircraft markers
+  lineColor = 0x424142;    // original C_DGRAY (RGB565 0x4208)
+  textColor = 0x848284;    // original C_GRAY (RGB565 0x8410)
+  airportColor = 0x0082FF; // original blue airport names and diamonds
   airportCount = 0;
   for (uint8_t i = 0; i < MAX_AIRPORTS; i++) {
     airports[i].icao[0] = 0;
@@ -428,8 +450,13 @@ void RadarSettings::toJson(JsonObject o) const {
   o["showLabels"]  = showLabels;
   o["showVectors"] = showVectors;
   o["showRimDots"] = showRimDots;
+  o[F("showMap")] = showMap;
   o["uiScale"]     = uiScale;
   o["minAltFt"]    = minAltFt;
+  writeColor(o, "markerColor", markerColor);
+  writeColor(o, "lineColor", lineColor);
+  writeColor(o, "textColor", textColor);
+  writeColor(o, "airportColor", airportColor);
 
   JsonArray arr = o["airports"].to<JsonArray>();
   for (uint8_t i = 0; i < airportCount; i++) {
@@ -467,8 +494,13 @@ void RadarSettings::fromJson(JsonObjectConst o) {
   if (o["showLabels"].is<bool>())  showLabels = o["showLabels"];
   if (o["showVectors"].is<bool>()) showVectors = o["showVectors"];
   if (o["showRimDots"].is<bool>()) showRimDots = o["showRimDots"];
+  if (o[F("showMap")].is<bool>()) showMap = o[F("showMap")];
   if (o["uiScale"].is<int>())      uiScale = constrain((int)o["uiScale"], 0, 2);
   if (o["minAltFt"].is<int>())     minAltFt = constrain((int)o["minAltFt"], 0, 60000);
+  readColor(o["markerColor"], markerColor);
+  readColor(o["lineColor"], lineColor);
+  readColor(o["textColor"], textColor);
+  readColor(o["airportColor"], airportColor);
 
   if (o["airports"].is<JsonArrayConst>()) {
     JsonArrayConst arr = o["airports"].as<JsonArrayConst>();
@@ -498,6 +530,7 @@ void RainSettings::setDefaults() {
   animSec = DEFAULT_RAIN_ANIM_SEC;
   unitsMi = false;
   showCities = true;
+  showMap = true;
   uiScale = 1;            // medium
   wind = 0;               // opt in: one more third-party request per poll
   windUnit = 0;           // as the distances: km/h, or mph with miles
@@ -512,6 +545,7 @@ void RainSettings::toJson(JsonObject o) const {
   o[F("animSec")]    = animSec;
   o["unitsMi"]    = unitsMi;
   o[F("showCities")] = showCities;
+  o[F("showMap")]    = showMap;
   o["uiScale"]    = uiScale;
   o[F("wind")]       = wind;
   o[F("windUnit")]   = windUnit;
@@ -530,6 +564,7 @@ void RainSettings::fromJson(JsonObjectConst o) {
   if (o[F("animSec")].is<int>())    animSec = constrain((int)o[F("animSec")], 3, 30);
   if (o["unitsMi"].is<bool>())   unitsMi = o["unitsMi"];
   if (o[F("showCities")].is<bool>()) showCities = o[F("showCities")];
+  if (o[F("showMap")].is<bool>())    showMap = o[F("showMap")];
   if (o["uiScale"].is<int>())     uiScale = constrain((int)o["uiScale"], 0, 2);
   if (o[F("wind")].is<int>())        wind = constrain((int)o[F("wind")], 0, 2);   // RAIN_WIND_*
   if (o[F("windUnit")].is<int>())    windUnit = constrain((int)o[F("windUnit")], 0, 4);   // RAIN_WUNIT_*
@@ -612,6 +647,12 @@ bool saveSettings(const Settings& s) {
 
 void factoryReset(Settings& s) {
   LittleFS.remove(CONFIG_PATH);
+  // The rain map's box is centred on the old location (RainMap.h). Removed
+  // in every build: a build without rain may follow one with it.
+  LittleFS.remove(RAIN_MAP_PACK_PATH);
+  LittleFS.remove(RAIN_MAP_STAGE_PATH);
+  LittleFS.remove(RAIN_MAP_LAYER_PATH);
+  LittleFS.remove(RADAR_MAP_LAYER_PATH);
   g_storedSize = 0;
   s.setDefaults();
 }
