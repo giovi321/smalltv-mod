@@ -70,6 +70,77 @@ class EnvTest(unittest.TestCase):
                          .split("- name: Check image headroom")[0])
 
 
+C2_FLAGS = ["-march=rv32imc_zicsr_zifencei", "-mabi=ilp32"]
+C2_SCRIPT = "tools/c2_link_rv32imc.py"
+
+
+def uncommented(section):
+    """A section's text with the ; comments removed."""
+    return "\n".join(l.split(";")[0] for l in section.splitlines())
+
+
+class FakeEnv:
+    """Stands in for the SCons environment: records what Append() gets."""
+
+    def __init__(self):
+        self.vars = {}
+
+    def Append(self, **kw):
+        for key, values in kw.items():
+            self.vars.setdefault(key, []).extend(values)
+
+
+def run_c2_script():
+    env = FakeEnv()
+    source = read(C2_SCRIPT)
+    exec(compile(source, C2_SCRIPT, "exec"), {"Import": lambda name: None, "env": env})
+    return env.vars
+
+
+class C2Rv32imcTest(unittest.TestCase):
+    """The ESP32-C2 has no atomic (A) extension, so the whole image is built
+    and linked for RV32IMC: compile flags, link flags, assembler flags."""
+
+    def test_c2_env_compiles_for_rv32imc(self):
+        text = uncommented(envs()["smalltv_c2"])
+        for flag in C2_FLAGS:
+            self.assertRegex(text, r"(?m)^\s*" + re.escape(flag) + r"\s*$", flag)
+
+    def test_c2_env_runs_the_flag_script_before_the_build_script(self):
+        # "pre:", not "post:": PlatformIO clones the environment for every
+        # library while the platform script runs (BuildProgram), before any
+        # post: script. A flag added in a post: script reaches the link, but
+        # not the compile or assembler step of a library such as libsodium.
+        text = uncommented(envs()["smalltv_c2"])
+        self.assertRegex(text, r"(?m)^extra_scripts\s*=\s*pre:" + re.escape(C2_SCRIPT) + r"\s*$")
+        self.assertTrue((ROOT / C2_SCRIPT).is_file())
+
+    def test_no_other_env_sets_the_flags(self):
+        for name, section in envs().items():
+            if name == "smalltv_c2":
+                continue
+            text = uncommented(section)
+            self.assertNotIn("-march", text, name)
+            self.assertNotIn("-mabi", text, name)
+            self.assertNotIn("c2_link_rv32imc", text, name)
+
+    def test_script_adds_exactly_the_two_flags_to_the_link(self):
+        self.assertEqual(run_c2_script()["LINKFLAGS"], C2_FLAGS)
+
+    def test_script_adds_exactly_the_two_flags_to_the_assembler(self):
+        # The .S files go through the assembler step ("-x assembler-with-cpp"),
+        # which build_flags do not reach. An empty one (libsodium's x86
+        # salsa20_xmm6-asm.S) still leaves a Tag_RISCV_arch with the A
+        # extension in the object file, and the linker merges it into the ELF.
+        # ASFLAGS only: SCons starts ASPPFLAGS (the .S command) with "$ASFLAGS",
+        # and the framework script appends to it, so a second copy in
+        # ASPPFLAGS would only put the flags on the command twice.
+        self.assertEqual(run_c2_script()["ASFLAGS"], C2_FLAGS)
+
+    def test_script_sets_nothing_else(self):
+        self.assertEqual(sorted(run_c2_script()), ["ASFLAGS", "LINKFLAGS"])
+
+
 class CheckImagesTest(unittest.TestCase):
     def build_dir(self, tmp, standard, noupdate):
         for name, content in (("smalltv", standard), ("smalltv_noupdate", noupdate)):
