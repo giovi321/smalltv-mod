@@ -128,19 +128,35 @@ if(process.env.RAIN_MAP_DATA){
  console.log(`real map: ${d.np} points, ${d.nr} rings, ${pk.buf.byteLength} B, tolerance ${pk.tol}`);
  if(process.env.RAIN_MAP_OUT)fs.writeFileSync(process.env.RAIN_MAP_OUT,Buffer.from(pk.buf));
 }
-// The map's controls show only where the board has the map; elsewhere the
-// checkboxes would do nothing (an ESP8266, a build without rain).
+// The map's controls are in rainmap.js, not in the page every board carries
+// (#187: the C2 image's room). rmMount() puts them into the page's two empty
+// slots, once, and sets the checkboxes from the config.
 {
- const els={};['rainMapStatus','rainMapRow','rainShowMapRow','radarShowMapRow'].forEach(id=>els[id]={style:{display:'none'},textContent:''});
+ for(const id of ['id="rainShowMap"','id="radarShowMap"','id="rainMapBtn"','id="rainMapStatus"','function rmShow','function rmDelete','Natural Earth'])
+  assert.ok(!html.includes(id),'the page carries none of the controls: '+id);
+ for(const id of ['rainMapSlot','radarMapSlot'])assert.ok(html.includes('<div id="'+id+'"></div>'),id+' in the page');
+ // A tiny DOM: the slots take innerHTML, and the ids it holds become elements.
+ const els={};
+ const slot=()=>({set innerHTML(h){this.h=(this.h||0)+1;for(const m of h.matchAll(/id="([^"]+)"/g))els[m[1]]={id:m[1],textContent:'',checked:false}},get innerHTML(){return ''}});
+ els.rainMapSlot=slot();els.radarMapSlot=slot();
  ctx.$=id=>els[id];
- ctx.rmShow({supported:false});
- for(const id of ['rainMapRow','rainShowMapRow','radarShowMapRow'])assert.equal(els[id].style.display,'none',id+' hidden without the map');
- ctx.rmShow({supported:true,present:false});
- for(const id of ['rainMapRow','rainShowMapRow','radarShowMapRow'])assert.equal(els[id].style.display,'',id+' shown with the map');
+ ctx.sc=(id,v)=>{const e=els[id];if(e)e.checked=!!v};
+ ctx.C={rain:{showMap:false},radar:{}};
+ ctx.rmMount({supported:true,present:false});
+ for(const id of ['rainShowMap','radarShowMap','rainMapBtn','rainMapStatus'])assert.ok(els[id],id+' mounted');
+ assert.equal(els.rainShowMap.checked,false,'rain showMap off from the config');
+ assert.equal(els.radarShowMap.checked,true,'radar showMap on by default');
  assert.match(els.rainMapStatus.textContent,/No map/);
- ctx.rmShow(null);
- assert.equal(els.radarShowMapRow.style.display,'none','no answer: hidden');
- for(const id of ['rainShowMapRow','radarShowMapRow'])assert.ok(html.includes('id="'+id+'" style="display:none"'),id+' starts hidden');
+ ctx.C={rain:{showMap:true},radar:{showMap:false}};
+ ctx.rmMount({supported:true,present:false});
+ assert.equal(els.rainMapSlot.h,1,'mounted once: a second loadConfig keeps the controls');
+ assert.equal(els.rainShowMap.checked,true,'a second loadConfig sets the checkboxes again');
+ assert.equal(els.radarShowMap.checked,false);
+ assert.ok(ctx.RM_RAIN_HTML.includes('onclick="rmBuild()"')&&ctx.RM_RAIN_HTML.includes('onclick="rmDelete()"'),'the buttons');
+ // Saving: a board without the controls sends no showMap, so a Pro whose
+ // script failed to load does not switch its map off.
+ assert.ok(html.includes("showMap:$('radarShowMap')?gc('radarShowMap'):undefined"),'radar showMap only with the control');
+ assert.ok(html.includes("showMap:$('rainShowMap')?gc('rainShowMap'):undefined"),'rain showMap only with the control');
  // An upload whose layer could not be drawn says which, and why. The
  // builder adds it to the status after the upload; the page, which every
  // board carries, has none of it.
@@ -164,29 +180,35 @@ if(process.env.RAIN_MAP_DATA){
  for(const c of calls)assert.ok(c.includes("referrerPolicy:'no-referrer'"),'no Referer: '+c.slice(0,60));
 }
 
-// The page itself does not carry the builder: the button loads it from the
-// device first, once, and a failed load says so and can be tried again.
+// The page itself carries neither the builder nor the controls: it asks the
+// device, and loads /rainmap.js only where the board has the map, once; a
+// failed load is tried again at the next loadConfig().
 (async()=>{
  const block=between('// rainmap begin','// rainmap end');
- assert.ok(!/function rmBuild|RM_NE|fetch\(/.test(block),'the builder is not in the page');
- assert.ok(html.includes('onclick="rmStart()"'),'the button loads the builder');
- const added=[],els={rainMapStatus:{textContent:''}},tick=()=>new Promise(r=>setImmediate(r));
+ assert.ok(!/function rmBuild|RM_NE|fetch\(|innerHTML/.test(block),'the builder and the controls are not in the page');
+ const added=[],tick=()=>new Promise(r=>setImmediate(r));
  const doc={createElement:()=>({remove(){this.gone=true}}),head:{appendChild:s=>added.push(s)}};
- const c2={Promise,document:doc,$:id=>els[id],toast:()=>{}};
+ let answer={supported:false},mounted=[];
+ const c2={Promise,document:doc,j:url=>{assert.equal(url,'/api/rain/map');return Promise.resolve(answer)}};
  vm.createContext(c2);
  vm.runInContext(block,c2);
- let built=0;c2.rmBuild=()=>{built++};
- c2.rmStart();
+ c2.rmMount=d=>mounted.push(d);
+ c2.rmInfo();await tick();await tick();
+ assert.equal(added.length,0,'a board without the map: nothing loaded');
+ answer={supported:true,present:false};
+ c2.rmInfo();await tick();
  assert.equal(added.length,1);assert.equal(added[0].src,'/rainmap.js');
- added[0].onerror();await tick();
- assert.match(els.rainMapStatus.textContent,/Cannot load the map builder/);
+ added[0].onerror();await tick();await tick();
  assert.ok(added[0].gone,'the failed script is removed');
- assert.equal(built,0);
- c2.rmStart();
+ assert.equal(mounted.length,0,'nothing mounted after a failed load');
+ c2.rmInfo();await tick();
  assert.equal(added.length,2,'tried again after a failure');
- added[1].onload();await tick();
- assert.equal(built,1,'built once loaded');
- c2.rmStart();await tick();
- assert.equal(added.length,2,'loaded once');assert.equal(built,2);
+ added[1].onload();await tick();await tick();
+ assert.equal(mounted.length,1,'mounted once loaded');assert.equal(mounted[0],answer);
+ c2.rmInfo();await tick();await tick();await tick();
+ assert.equal(added.length,2,'loaded once');assert.equal(mounted.length,2,'mounted again with the new answer');
+ c2.j=()=>Promise.reject(new Error('offline'));
+ c2.rmInfo();await tick();await tick();
+ assert.equal(mounted.length,2,'no answer: nothing happens, and nothing throws');
  console.log('rain map page tests passed');
 })().catch(e=>{console.error(e);process.exit(1)});
