@@ -6,7 +6,13 @@ build.yml: the build step builds that env and the image check runs after it.
 tests/buildflags/check_images.py: sees the download code in an image that has
 it and its absence in one that has not (a check that could not see both
 would prove nothing).
+platformio.ini [env:smalltv_c2] and tools/c2_link_rv32imc.py: the C2 image is
+built, linked and assembled for RV32IMC (it has no atomic instructions).
+tests/buildflags/check_c2_isa.py: sees an atomic instruction, and an atomic
+extension in the architecture attribute, in a C2 image that has them, and
+passes one that has not.
 """
+import importlib.util
 import re
 import subprocess
 import sys
@@ -16,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK = ROOT / "tests" / "buildflags" / "check_images.py"
+CHECK_ISA = ROOT / "tests" / "buildflags" / "check_c2_isa.py"
 MARKERS = (b"server reported no update", b"not enough heap even at boot")
 
 
@@ -62,6 +69,15 @@ class EnvTest(unittest.TestCase):
         self.assertIn("python3 tests/buildflags/check_images.py", text)
         self.assertLess(text.index("run: pio run"), text.index("tests/buildflags/check_images.py"))
         self.assertIn("sh tests/buildflags/run.sh", text)
+
+    def test_ci_checks_the_c2_image_for_atomics_after_the_build(self):
+        text = read(".github/workflows/build.yml")
+        self.assertRegex(text, r"(?m)^\s*run: python3 tests/buildflags/check_c2_isa\.py\s*$")
+        self.assertLess(text.index("run: pio run"), text.index("tests/buildflags/check_c2_isa.py"))
+
+    def test_c2_check_reads_the_c2_image_by_default(self):
+        # The CI step passes no argument, so the default has to be the C2 image.
+        self.assertIn('DEFAULT_ELF = ".pio/build/smalltv_c2/firmware.elf"', read("tests/buildflags/check_c2_isa.py"))
 
     def test_noupdate_image_is_not_a_release_asset(self):
         # The image is built and size-checked, never published: no staging
@@ -183,6 +199,178 @@ class CheckImagesTest(unittest.TestCase):
         source = read("src/OtaUpdate.cpp")
         for marker in MARKERS:
             self.assertIn(marker.decode(), source)
+
+
+def load_check_isa():
+    spec = importlib.util.spec_from_file_location("check_c2_isa", CHECK_ISA)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def objdump_text(*instructions):
+    """What `objdump -d -C` prints for one function: (mnemonic, operands)."""
+    lines = [
+        "firmware.elf:     file format elf32-littleriscv",
+        "",
+        "",
+        "Disassembly of section .flash.text:",
+        "",
+        "42000020 <app_main()>:",
+        "42000020:\t1141                \taddi\tsp,sp,-16",
+        "42000022:\tc606                \tsw\tra,12(sp)",
+    ]
+    address = 0x42000024
+    for mnemonic, operands in instructions:
+        lines.append("%x:\t00b6252f          \t%s\t%s" % (address, mnemonic, operands))
+        address += 4
+    lines += ["%x:\t8082                \tret" % address, ""]
+    return "\n".join(lines)
+
+
+def readelf_text(arch):
+    return "\n".join([
+        "Attribute Section: riscv",
+        "File Attributes",
+        "  Tag_RISCV_stack_align: 16-bytes",
+        '  Tag_RISCV_arch: "%s"' % arch,
+        "",
+    ])
+
+
+GOOD_ARCH = "rv32i2p1_m2p0_c2p0_zicsr2p0_zifencei2p0_zmmul1p0"
+ATOMIC_INSTRUCTIONS = (
+    ("amoadd.w", "a0,a1,(a2)"),
+    ("amoadd.w.aqrl", "a0,a1,(a2)"),
+    ("amoswap.w.aq", "a0,a1,(a2)"),
+    ("amoor.w.rl", "a0,a1,(a2)"),
+    ("amomaxu.w", "a0,a1,(a2)"),
+    ("lr.w", "a3,(a2)"),
+    ("lr.w.aqrl", "a3,(a2)"),
+    ("sc.w", "a4,a3,(a2)"),
+    ("sc.w.rl", "a4,a3,(a2)"),
+)
+ATOMIC_ARCHS = (
+    "rv32i2p1_m2p0_a2p1_c2p0_zicsr2p0",
+    "rv32i2p1_m2p0_c2p0_zaamo1p0_zicsr2p0",
+    "rv32i2p1_m2p0_c2p0_zalrsc1p0_zicsr2p0",
+    "rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zaamo1p0_zalrsc1p0",
+    "rv32imac",
+    "rv32gc",
+)
+
+
+class CheckC2IsaTest(unittest.TestCase):
+    """tests/buildflags/check_c2_isa.py on canned objdump and readelf text.
+
+    The check has to see an atomic instruction of every kind and an atomic
+    extension in the attribute, and it has to pass an image with neither
+    (a check that could not see both would prove nothing)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.isa = load_check_isa()
+
+    def check(self, objdump, readelf, min_instructions=1):
+        return self.isa.check(objdump.splitlines(), readelf, min_instructions)
+
+    def test_good_image_passes(self):
+        problems = self.check(objdump_text(("add", "a0,a0,a1"), ("lw", "a2,0(a3)")), readelf_text(GOOD_ARCH))
+        self.assertEqual(problems, [])
+
+    def test_every_atomic_instruction_kind_fails_and_names_the_function(self):
+        for mnemonic, operands in ATOMIC_INSTRUCTIONS:
+            problems = self.check(objdump_text(("add", "a0,a0,a1"), (mnemonic, operands)), readelf_text(GOOD_ARCH))
+            self.assertEqual(len(problems), 1, mnemonic)
+            self.assertIn(mnemonic, problems[0])
+            self.assertIn("app_main()", problems[0])
+            self.assertIn("42000028", problems[0])
+
+    def test_two_atomic_instructions_are_two_problems(self):
+        problems = self.check(objdump_text(("lr.w", "a3,(a2)"), ("sc.w", "a4,a3,(a2)")), readelf_text(GOOD_ARCH))
+        self.assertEqual(len(problems), 2)
+
+    def test_words_that_only_look_like_atomics_pass(self):
+        # An atomic's name in the operands or a comment, and mnemonics that
+        # only begin like one (no width, or a width no atomic has).
+        problems = self.check(
+            objdump_text(("ecall", ""), ("sw", "a0,0(a1)"), ("jal", "ra,42000100 <lr.w_helper>"),
+                         ("li", "a0,0 # amoadd.w"), ("sext.w", "a0,a1"), ("scall", ""),
+                         ("amoadd", "a0,a1"), ("lr.h", "a0,(a1)")),
+            readelf_text(GOOD_ARCH))
+        self.assertEqual(problems, [])
+
+    def test_atomic_extension_in_the_attribute_fails(self):
+        for arch in ATOMIC_ARCHS:
+            problems = self.check(objdump_text(("add", "a0,a0,a1")), readelf_text(arch))
+            self.assertEqual(len(problems), 1, arch)
+            self.assertIn("Tag_RISCV_arch", problems[0])
+            self.assertIn(arch, problems[0])
+
+    def test_no_attribute_fails(self):
+        # No Tag_RISCV_arch to read: the check sees nothing, so it must not pass.
+        problems = self.check(objdump_text(("add", "a0,a0,a1")), "Attribute Section: riscv\n")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("Tag_RISCV_arch", problems[0])
+
+    def test_attribute_and_instruction_problems_are_both_reported(self):
+        problems = self.check(objdump_text(("lr.w", "a3,(a2)")), readelf_text(ATOMIC_ARCHS[0]))
+        self.assertEqual(len(problems), 2)
+
+    def test_too_little_code_fails(self):
+        # An objdump that shows (almost) no code would pass anything.
+        problems = self.check(objdump_text(("add", "a0,a0,a1")), readelf_text(GOOD_ARCH), min_instructions=100)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("instruction", problems[0])
+
+    def test_tool_missing_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as raised:
+                self.isa.find_tool("objdump", tmp)
+            self.assertIn("toolchain-riscv32-esp", str(raised.exception))
+            self.assertIn("objdump", str(raised.exception))
+
+    def test_tool_is_found_in_the_platformio_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "packages" / "toolchain-riscv32-esp" / "bin"
+            bin_dir.mkdir(parents=True)
+            for name in ("riscv32-esp-elf-objdump", "riscv32-esp-elf-objdump.exe"):
+                (bin_dir / name).write_bytes(b"")
+            self.assertTrue(Path(self.isa.find_tool("objdump", tmp)).name.startswith("riscv32-esp-elf-objdump"))
+
+    def run_cli(self, *args, **env):
+        return subprocess.run([sys.executable, "-I", str(CHECK_ISA), *args], capture_output=True, text=True,
+                              env={"PATH": "", **env})
+
+    def test_cli_on_canned_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.dis"
+            bad = Path(tmp) / "bad.dis"
+            arch_good = Path(tmp) / "good.attr"
+            arch_bad = Path(tmp) / "bad.attr"
+            good.write_text(objdump_text(("add", "a0,a0,a1")))
+            bad.write_text(objdump_text(("amoadd.w.aqrl", "a0,a1,(a2)")))
+            arch_good.write_text(readelf_text(GOOD_ARCH))
+            arch_bad.write_text(readelf_text(ATOMIC_ARCHS[0]))
+            common = ["--min-instructions", "1"]
+            run = self.run_cli("--objdump", str(good), "--readelf", str(arch_good), *common)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            for objdump, readelf, text in ((bad, arch_good, "amoadd.w.aqrl"), (good, arch_bad, "Tag_RISCV_arch")):
+                run = self.run_cli("--objdump", str(objdump), "--readelf", str(readelf), *common)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn("::error::", run.stdout)
+                self.assertIn(text, run.stdout)
+
+    def test_cli_without_the_image_or_the_tools_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self.run_cli(str(Path(tmp) / "firmware.elf"), PLATFORMIO_CORE_DIR=tmp)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("firmware.elf", run.stdout + run.stderr)
+            elf = Path(tmp) / "firmware.elf"
+            elf.write_bytes(b"\x7fELF")
+            run = self.run_cli(str(elf), PLATFORMIO_CORE_DIR=tmp)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("toolchain-riscv32-esp", run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

@@ -110,6 +110,14 @@ jobs:
       # Prints both sizes. The image is not published: no staging line below.
       - name: Check the no-update image has no download code
         run: python3 tests/buildflags/check_images.py
+
+      # The ESP32-C2 has no atomic (A) extension. An image with amoadd.w, lr.w,
+      # sc.w and the like stops at boot with "Illegal instruction" (#173). The
+      # linked ELF is disassembled with the PlatformIO RISC-V toolchain: no
+      # atomic instruction in the code, no atomic extension in Tag_RISCV_arch.
+      - name: Check the ESP32-C2 image has no atomic instructions
+        run: python3 tests/buildflags/check_c2_isa.py
+
       # Arduino_GFX keeps its YCbCr tables (6,804 B) in DRAM on the ESP8266;
       # tools/patch_gfx_ycbcr.py, a pre: script of those envs, moves them to
       # flash. Every table symbol in the ESP8266 ELFs has to be in flash, so a
