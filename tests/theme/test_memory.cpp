@@ -1754,6 +1754,116 @@ static void testEstimate() {
   printf("estimate: %d cases, never under the engine's bytes, at most %zu B over\n", estimateCases, worstOver);
 }
 
+// ---- The slots of the picture layers (#183) ----
+//
+// Each image or animation layer holds a slot (AssetSlot) for the header of
+// the file it draws, in one block the engine allocates (Engine::slots()).
+// engineBytes() must count it, in the same change that allocates it. This
+// is the case the "estimate against running" test needs: a package built in
+// memory, the way load() runs it (Package, setTheme, update, one rendered
+// frame), with N picture layers among text layers, against the same theme
+// with the pictures replaced by rectangles (the same number of layers, no
+// slot). What the heap holds more, and what engineBytes() says more, is the
+// slots: one block of N slots, charged as the device charges it.
+struct MemorySource : Source {
+  std::string bytes;
+  uint32_t size() const override { return bytes.size(); }
+  bool read(uint32_t offset, void* dest, size_t count) override {
+    if (offset > bytes.size() || count > bytes.size() - offset) return false;
+    memcpy(dest, bytes.data() + offset, count);
+    return true;
+  }
+};
+// `layers` layers, `pictures` of them 2 x 2 images (or, with `rectangles`,
+// rectangles of the same place), spread among text layers of one short word.
+static std::string slotPackage(int layers, int pictures, bool rectangles) {
+  std::string manifest = R"({"spec":2,"theme":{"id":"slots","name":"Slots","author":"Me","version":"1"},)"
+                         R"("display":{"width":240,"height":240,"background":"#000000"},"layers":[)";
+  std::string files;
+  int made = 0;
+  for (int k = 0; k < layers; ++k) {
+    if (k) manifest += ",";
+    const std::string at = "\"x\":" + std::to_string(k * 3) + ",\"y\":" + std::to_string(k * 5);
+    if ((k + 1) * pictures / layers > k * pictures / layers) {
+      const std::string name = "i" + std::to_string(made++) + ".png";
+      if (rectangles) {
+        manifest += "{\"id\":\"p" + std::to_string(k) + "\",\"type\":\"shape\",\"shape\":\"rectangle\"," + at + ",\"width\":2,\"height\":2,\"fill\":\"#ffffff\"}";
+        continue;
+      }
+      manifest += "{\"id\":\"p" + std::to_string(k) + "\",\"type\":\"image\"," + at + ",\"source\":\"" + name + "\"}";
+      std::string image = "STI1";
+      put16(image, 2); put16(image, 2);
+      image += char(0);
+      image.append(3, '\0');
+      for (int i = 0; i < 4; ++i) put16(image, 0xf800 + made * 4 + i);
+      const std::string path = name + ".sti";
+      put16(files, path.size()); put32(files, image.size()); files += path + image;
+    } else {
+      manifest += "{\"id\":\"t" + std::to_string(k) + "\",\"type\":\"text\"," + at + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"word\"}";
+    }
+  }
+  manifest += "]}";
+  std::string out = "STH1";
+  put16(out, (rectangles ? 0 : made) + 1);
+  put16(out, 0);
+  put16(out, 10); put32(out, manifest.size()); out += "theme.json" + manifest;
+  return out + (rectangles ? std::string() : files);
+}
+struct SlotMeasure { size_t predicted; long added; };
+// What load() does, for a package in memory: the estimate once the package is
+// loaded, and what the heap holds more after the engine took the theme and
+// drew a frame.
+static SlotMeasure slotMeasure(const std::string& bytes) {
+  MemorySource source;
+  source.bytes = bytes;
+  Theme theme;
+  std::string error;
+  SlotMeasure m{};
+  live = peak = largest = 0;
+  counting = true;
+  {
+    Package package(source);
+    bool ok = package.load(theme, error);
+    if (!ok) std::cerr << error << '\n';
+    assert(ok);
+    const long afterLoad = deviceLive;
+    m.predicted = engineBytes(theme);
+    Engine engine;
+    engine.setTheme(std::move(theme), 0);
+    tm time{};
+    time.tm_year = 126; time.tm_mon = 9; time.tm_mday = 23; time.tm_wday = 5; time.tm_yday = 295;
+    time.tm_hour = 16; time.tm_min = 15;
+    std::vector<Rect> dirty = engine.update(1000, &time);
+    NoDisplay display;
+    assert(render(engine, dirty, package, display));
+    m.added = deviceLive - afterLoad;
+  }
+  counting = false;
+  return m;
+}
+static void testSlotsCounted() {
+  // The heap charge of N slots written out: 20 bytes each, 4 bytes of header,
+  // whole blocks of 8: 1 -> 24, 5 -> 104, 8 -> 168, 32 -> 648.
+  const struct { int layers, pictures; size_t charge; } cases[] = {
+      {7, 1, 24}, {15, 5, 104}, {20, 8, 168}, {32, 2, 48}, {32, 32, 648}, {32, 31, 624}, {6, 6, 128}};
+  for (const auto& c : cases) {
+    const SlotMeasure with = slotMeasure(slotPackage(c.layers, c.pictures, false));
+    const SlotMeasure without = slotMeasure(slotPackage(c.layers, c.pictures, true));
+    ++estimateCases;
+    printf("slots: %2d picture layers of %2d: sizeof(AssetSlot) %zu, block %3zu B; engine adds %5ld B (%5ld B with rectangles), estimate %5zu B (%5zu B)\n",
+           c.pictures, c.layers, sizeof(AssetSlot), c.charge, with.added, without.added, with.predicted, without.predicted);
+    // The engine holds the slots, and the estimate counts them: the same number of bytes.
+    assert(with.added - without.added == long(c.charge));
+    assert(long(with.predicted) - long(without.predicted) == long(c.charge));
+    // And the estimate stays an upper bound that is not loose: layers with a short text are exact.
+    assert(with.predicted >= size_t(with.added));
+    assert(with.predicted - size_t(with.added) <= 8);
+    assert(without.predicted >= size_t(without.added));
+    assert(without.predicted - size_t(without.added) <= 8);
+  }
+  assert(sizeof(AssetSlot) == 20);
+}
+
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);   // a failed assert must not eat the table above it
   // --estimate <package>...: the estimate against what the engine adds to each
@@ -1798,6 +1908,7 @@ int main(int argc, char** argv) {
   }
   testModelArithmetic();
   testEstimate();
+  testSlotsCounted();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.
   if (sizeof(ShowRule) > 40) fprintf(stderr, "sizeof(ShowRule) %zu\n", sizeof(ShowRule));

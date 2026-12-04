@@ -2436,6 +2436,9 @@ bool Assets::blendRow(AssetHandle handle, int y, int x, int count, uint16_t* pix
   }
   return true;
 }
+bool Assets::blendRow(AssetHandle handle, AssetSlot&, int y, int x, int count, uint16_t* pixels) {
+  return blendRow(handle, y, x, count, pixels);
+}
 // True if (x, y) falls within strokeWidth/2 of the segment (lx,ly)-(lx2,ly2),
 // giving it round ends (a "capsule" shape): project the pixel onto the
 // segment via the dot product, and if that projection falls before the start

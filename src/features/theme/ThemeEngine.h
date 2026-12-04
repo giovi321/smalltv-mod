@@ -305,6 +305,25 @@ std::string expandText(const std::string& value, const tm* time, const std::vect
 const std::string& layerText(const Theme& theme, const Layer& layer, uint8_t language);
 std::string assetPath(const Layer& layer, uint16_t frame);
 
+// Assets deliver RGB565 and 8-bit opacity; a row never exceeds 240 pixels.
+using AssetHandle = uint16_t;
+constexpr AssetHandle InvalidAsset = 0xffff;
+// What an asset provider keeps of one image between the rows of a frame: the
+// description of the file `handle` names (where it is, how long, how big, in
+// what form), so a row is read without reading the header again. Every image
+// or animation layer has one (Engine::slots()); a provider fills it on the
+// first row it draws from the layer, and a slot is valid only while `handle`
+// is the handle it was filled for (and `generation` the provider's).
+struct AssetSlot {
+  uint32_t offset = 0, length = 0;
+  uint16_t width = 0, height = 0;
+  uint8_t pathLength = 0, stride = 0;   // stride 0: the manifest
+  bool compressed = false;   // STI2: rows as runs
+  uint8_t palette = 0;       // STI2 palette size, 0 for direct colours
+  AssetHandle handle = InvalidAsset;   // the file this was filled for; InvalidAsset: empty
+  uint16_t generation = 0;   // the provider's load it was filled in
+};
+
 // Per-layer runtime state: the current resolved geometry/color, the expanded
 // text, the animation/scroll schedule, and the last painted bounds (needed to
 // erase a layer's old footprint when it moves, shrinks, or changes content).
@@ -353,9 +372,6 @@ class Engine {
   tm lastTime_{};
 };
 
-// Assets deliver RGB565 and 8-bit opacity; a row never exceeds 240 pixels.
-using AssetHandle = uint16_t;
-constexpr AssetHandle InvalidAsset = 0xffff;
 // The widest ink of one package-font glyph: a glyph lies within its advance,
 // and an advance is at most 120 (the package check, Package::checkFont()).
 constexpr size_t MaxGlyphWidth = 120;
@@ -391,6 +407,11 @@ class Assets {
   // does it with row() in small pieces; a provider that can read and blend
   // in one pass overrides it.
   virtual bool blendRow(AssetHandle handle, int y, int x, int count, uint16_t* pixels);
+  // The same, for a layer that owns `slot`: a provider that can keep the
+  // image's description there reads the header once, not on every row. The
+  // base class ignores the slot, so a provider that knows nothing of slots
+  // (a test fake, a provider that reads no header) is served as before.
+  virtual bool blendRow(AssetHandle handle, AssetSlot& slot, int y, int x, int count, uint16_t* pixels);
   // One row of a package font's glyph: line `y` of the line box, as 0-255
   // coverage for the `width` pixels from `left` within the glyph's advance;
   // `width` is 0 where the glyph has no ink. `coverage` holds MaxGlyphWidth
