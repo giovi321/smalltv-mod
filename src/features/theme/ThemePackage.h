@@ -30,11 +30,14 @@ class Package : public Assets {
   using Assets::row;
   bool row(AssetHandle handle, int y, int x, int count, uint16_t* colors, uint8_t* alpha) override;
   bool blendRow(AssetHandle handle, int y, int x, int count, uint16_t* pixels) override;
+  bool blendRow(AssetHandle handle, AssetSlot& slot, int y, int x, int count, uint16_t* pixels) override;
   bool glyphRow(AssetHandle font, uint8_t code, int y, uint8_t* coverage, int& left, int& width) override;
  private:
-  // What row() and blendRow() both do: reads the pixels of a row and hands
+  // What row() and the blendRow()s all do: reads the pixels of a row and hands
   // them back in `colors`/`alpha`, or, when `pixels` is set, blends them over it.
-  inline bool readRow(AssetHandle handle, int y, int x, int count, uint16_t* colors, uint8_t* alpha, uint16_t* pixels);
+  // `slot` is the layer's slot when the engine gave one (kept for its next
+  // rows), else null: the image is then described again on every call.
+  inline bool readRow(AssetHandle handle, AssetSlot* slot, int y, int x, int count, uint16_t* colors, uint8_t* alpha, uint16_t* pixels);
   // What the index keeps in RAM for a file is its payload offset (4 bytes),
   // in package order, and nothing else. An animation's frames are a folder of
   // "NNN.png.sti" files (what assetPath() builds), so the files that follow
@@ -46,7 +49,10 @@ class Package : public Assets {
   // Paths are not held in RAM, and neither is the rest of an image's
   // description: the path stays in the package, just before the payload at
   // `offset`, and slotOf() reads it to confirm a match; the image header and
-  // length are read from the package when row() first needs them.
+  // length are read from the package (describe()) when a picture's rows are
+  // drawn. The engine keeps that description for each picture layer in the
+  // layer's own AssetSlot (Engine::slots()), so it is read once per picture
+  // and not on every row.
   struct Run {
     enum Kind : uint8_t { Frames, Image, Manifest, Font };
     uint32_t hash = 0;       // FNV-1a of the folder with its '/', or of the path
@@ -59,16 +65,11 @@ class Package : public Assets {
     uint8_t pathLength = 0;  // of every path in the run
     Kind kind = Image;
   };
-  // An image as described by its package record.
-  struct Entry {
-    uint32_t offset = 0, length = 0;
-    uint16_t width = 0, height = 0;
-    uint8_t pathLength = 0, stride = 0;   // stride 0: the manifest
-    bool compressed = false;   // STI2: rows as runs (see row())
-    uint8_t palette = 0;       // STI2 palette size, 0 for direct colours
-    // While the index is built, a font is an Entry with `compressed` set,
-    // for checkFont() and the Run; describe() never gives one back.
-  };
+  // An image as described by its package record: the engine's slot type, so
+  // a description is read straight into a layer's slot.
+  // While the index is built, a font is an Entry with `compressed` set,
+  // for checkFont() and the Run; describe() never gives one back.
+  using Entry = AssetSlot;
   static constexpr size_t NoSlot = static_cast<size_t>(-1);
   Source& source_;
   // In blocks: in one vector, a package with many frames needed a block of
@@ -76,9 +77,12 @@ class Package : public Assets {
   BlockList<uint32_t> offsets_;
   BlockList<Run> runs_;
   size_t firstCompressed_ = NoSlot;   // for checkSpec(): an STI2 image or a font
-  // row() asks for the same image over and over, row by row.
-  Entry cached_;
-  size_t cachedSlot_ = NoSlot;
+  // What row() and the blendRow() without a slot describe an image into:
+  // nothing is kept in it between calls (the engine's slots do that).
+  Entry scratch_;
+  // Which load of a package this object holds, so that a slot filled for an
+  // earlier one is never used (Entry::generation); changes in readIndex().
+  uint16_t generation_ = 0;
   // The glyph records glyphRow() read last, in GlyphSlots slots by code
   // point: every row of a text needs the same records again, and reading
   // them was half of a redraw's reads (#31 review). Allocated by loadFonts()

@@ -2270,8 +2270,17 @@ static Rect bounds(const Theme& theme, const Layer& l, const ResolvedLayer& reso
 void Engine::setTheme(Theme theme, uint32_t now) {
   theme_ = std::move(theme);
   states_.assign(theme_.layers.size(), LayerState{});
+  // A slot for each picture layer, in one block of exactly that many (engineBytes()
+  // charges it), all empty: the old ones are freed first so the heap never holds both.
+  std::vector<AssetSlot>().swap(slots_);
+  size_t pictures = 0;
+  for (const Layer& layer : theme_.layers) if (layer.type == LayerType::Image || layer.type == LayerType::Animation) ++pictures;
+  if (pictures) slots_.assign(pictures, AssetSlot{});
+  pictures = 0;
   for (size_t i = 0; i < states_.size(); ++i) {
     states_[i].lastMs = now;
+    const LayerType type = theme_.layers[i].type;
+    if (type == LayerType::Image || type == LayerType::Animation) states_[i].slot = static_cast<uint8_t>(pictures++);
     resolveLayer(i);
   }
   full_ = true;
@@ -2572,7 +2581,10 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
           if (handles[i] == InvalidAsset) handles[i] = assets.resolve(assetPath(l, s.frame));
           // The asset blends the row over `pixels` itself: no colour and alpha
           // rows here (720 bytes of the 4 KB loop stack, TRAPS T12).
-          if (handles[i] == InvalidAsset || !assets.blendRow(handles[i], y - s.resolved.y, r.x - s.resolved.x, r.w, pixels + (r.x - region.x))) return false;
+          // The layer's own slot keeps the picture's header between rows, frames and
+          // the other layers' pictures: it is read once, not on every row.
+          if (handles[i] == InvalidAsset || s.slot >= e.slotCount() ||
+              !assets.blendRow(handles[i], e.slots()[s.slot], y - s.resolved.y, r.x - s.resolved.x, r.w, pixels + (r.x - region.x))) return false;
           continue;
         }
         if (l.type == LayerType::Text && l.font) {

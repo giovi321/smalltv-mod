@@ -339,6 +339,8 @@ struct LayerState {
   int scrollOffset = 0, scrollDirection = -1;
   uint32_t scrollPhase = 0, scrollLastMs = 0, scrollPauseUntil = 0;
   bool finished = false;
+  // An image or animation layer: which of Engine::slots() is the layer's.
+  uint8_t slot = 0;
 };
 
 // Owns the parsed Theme and per-layer runtime state. update() is the only
@@ -362,10 +364,17 @@ class Engine {
   std::vector<Rect> update(uint32_t now, const tm* time);
   const Theme& theme() const { return theme_; }
   const BlockList<LayerState>& states() const { return states_; }
+  // One slot for every image or animation layer (LayerState::slot says which),
+  // empty after setTheme(): render() hands each layer's slot to the asset
+  // provider, which keeps the header of the file the layer draws now in it.
+  // A cache, so it can be changed through a const engine (render() takes one).
+  AssetSlot* slots() const { return slots_.data(); }
+  size_t slotCount() const { return slots_.size(); }
  private:
   void resolveLayer(size_t index);
   Theme theme_;
   BlockList<LayerState> states_;
+  mutable std::vector<AssetSlot> slots_;
   std::vector<ThemeValue> values_, device_;
   bool full_ = true, hadTime_ = false, valuesChanged_ = false, languageChanged_ = false;
   uint8_t language_ = 0;

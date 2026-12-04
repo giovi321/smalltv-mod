@@ -161,10 +161,14 @@ bool Package::load(Theme& theme, std::string& error) {
   error.clear();
   return true;
 }
+// One number per load of any package (it wraps after 65,536 loads): a slot filled
+// in an earlier load, by this object or another, is not trusted in this one.
+static uint16_t loadCount = 0;
 __attribute__((noinline)) bool Package::readIndex(std::string& error) {
   offsets_.clear();
   runs_.clear();
-  firstCompressed_ = cachedSlot_ = NoSlot;
+  firstCompressed_ = NoSlot;
+  generation_ = ++loadCount;
   std::vector<Glyph>().swap(glyphs_);
   error = "Invalid or truncated .stheme package";
   uint8_t b[12];
@@ -471,19 +475,28 @@ bool Package::checkRows(const Entry& e) const {
 // rows are raw pixels (RGB565, plus an alpha byte for a transparent asset);
 // STI2 rows are runs (see walkRow()). Runs before `x` are skipped.
 // The pixels go to `colors`/`alpha`, or, with `pixels` set, are blended over
-// it. Inlined into row() and blendRow() (an extra call would put a frame of
-// its own on the stack of every image row, and its seventh argument another).
-inline __attribute__((always_inline)) bool Package::readRow(AssetHandle handle, int y, int x, int count,
+// it. Inlined into row() and the blendRow()s (an extra call would put a frame of
+// its own on the stack of every image row, and its eighth argument another).
+// The engine asks for an image row by row, and for the rows of every picture
+// layer in turn: with the layer's `slot` the header is read once for each
+// picture (and again only when the layer's frame changes). Without one, every
+// call describes the image again into `scratch_`.
+inline __attribute__((always_inline)) bool Package::readRow(AssetHandle handle, AssetSlot* slot, int y, int x, int count,
                                                             uint16_t* colors, uint8_t* alpha, uint16_t* pixels) {
   const RowOut out{colors, alpha, pixels};
   if (handle >= offsets_.size()) return false;
-  // The engine asks for an image row by row: its header is read once.
-  if (cachedSlot_ != handle) {
-    cachedSlot_ = NoSlot;
-    if (!describe(handle, cached_)) return false;
-    cachedSlot_ = handle;
+  const Entry* e = &scratch_;
+  if (!slot) {
+    if (!describe(handle, scratch_)) return false;
+  } else {
+    if (slot->handle != handle || slot->generation != generation_) {
+      slot->handle = InvalidAsset;   // a failed description leaves the slot empty
+      if (!describe(handle, *slot)) return false;
+      slot->handle = handle;
+      slot->generation = generation_;
+    }
+    e = slot;
   }
-  const Entry* e = &cached_;
   if (!e->stride || x < 0 || y < 0 || y >= e->height || count < 0 || count > 240 || x + count > e->width) return false;
   if (!e->compressed) {
     const uint32_t at = e->offset + 12 + (uint32_t(y) * e->width + x) * e->stride;
@@ -509,12 +522,16 @@ inline __attribute__((always_inline)) bool Package::readRow(AssetHandle handle, 
   return walkRow(reader, e->stride, e->palette, e->width, paletteColor, paletteAlpha, x, x + count, out);
 }
 bool Package::row(AssetHandle handle, int y, int x, int count, uint16_t* colors, uint8_t* alpha) {
-  return readRow(handle, y, x, count, colors, alpha, nullptr);
+  return readRow(handle, nullptr, y, x, count, colors, alpha, nullptr);
 }
 // The same row, blended over `pixels` as it is read: the engine needs no row
 // buffers of its own, which were 720 bytes of the loop stack.
 bool Package::blendRow(AssetHandle handle, int y, int x, int count, uint16_t* pixels) {
-  return readRow(handle, y, x, count, nullptr, nullptr, pixels);
+  return readRow(handle, nullptr, y, x, count, nullptr, nullptr, pixels);
+}
+// What render() calls: the same, with the layer's slot (see readRow()).
+bool Package::blendRow(AssetHandle handle, AssetSlot& slot, int y, int x, int count, uint16_t* pixels) {
+  return readRow(handle, &slot, y, x, count, nullptr, nullptr, pixels);
 }
 // An STF font (spec 2): the 12-byte header (see readIndex()), one 8-byte
 // record per code point from the first on, then the glyph bitmaps. A record

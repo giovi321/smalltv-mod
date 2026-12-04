@@ -621,24 +621,43 @@ static void testRunsRowReads() {
   assert(handle != InvalidAsset);
   uint16_t color[3];
   uint8_t alpha[3];
+  // With the layer's slot (what render() passes): the header is read with the
+  // first row, and the rows after it take one read each.
+  AssetSlot slot;
   for (unsigned y = 0; y < 6; ++y) {
     source.reads = 0;
-    assert(package.row(handle, y, 0, 3, color, alpha) && color[0] == 80 + 3 * y);
-    if (y > 0 && source.reads != 1) fprintf(stderr, "row %u of the same image: %zu reads\n", y, source.reads);
-    if (y > 0) assert(source.reads == 1);
+    uint16_t pixels[3] = {0, 0, 0};
+    assert(package.blendRow(handle, slot, y, 0, 3, pixels) && pixels[0] == 80 + 3 * y);
+    const size_t want = y ? 1 : 3;   // the length and the 12 header bytes, then the row
+    if (source.reads != want) fprintf(stderr, "row %u of the same image: %zu reads, wanted %zu\n", y, source.reads, want);
+    assert(source.reads == want);
   }
-  // Another image in between: it still reads its own rows.
+  // Without a slot nothing is kept: every row describes the image again (2 reads, then the row).
+  for (unsigned y = 1; y < 6; ++y) {
+    source.reads = 0;
+    assert(package.row(handle, y, 0, 3, color, alpha) && color[0] == 80 + 3 * y);
+    if (source.reads != 3) fprintf(stderr, "row %u without a slot: %zu reads\n", y, source.reads);
+    assert(source.reads == 3);
+  }
+  // Another image in between: it still reads its own rows, with its own slot.
   AssetHandle other = package.resolve(frameName("animations/rows", 3));
-  assert(package.row(other, 5, 0, 3, color, alpha) && color[2] == 120 + 17);
-  assert(package.row(handle, 5, 0, 3, color, alpha) && color[2] == 80 + 17);
+  AssetSlot otherSlot;
+  uint16_t pixels[3] = {0, 0, 0};
+  assert(package.blendRow(other, otherSlot, 5, 0, 3, pixels) && pixels[2] == 120 + 17);
+  assert(package.blendRow(handle, slot, 5, 0, 3, pixels) && pixels[2] == 80 + 17);
+  source.reads = 0;
+  assert(package.blendRow(other, otherSlot, 4, 0, 3, pixels) && package.blendRow(handle, slot, 4, 0, 3, pixels));
+  assert(source.reads == 2);   // each slot kept its image: the rows only
   // Loading another package into the same Package starts with no memory of
-  // the first: the same handle now reads the new package's image.
+  // the first: the same handle now reads the new package's image, and a slot
+  // that was filled before the load is not trusted.
   // An extra file first moves everything by one position.
   for (File& f : files) f.id += 1000;
   files.insert(files.begin(), File("images/extra.png.sti", 7, 2, 2));
   source.inner.bytes = buildPackage(files);
   assert(package.load(theme, error));
   assert(package.row(handle, 0, 0, 3, color, alpha) && color[0] == 1040);   // slot 3 is now frame 1
+  assert(package.blendRow(handle, slot, 0, 0, 3, pixels) && pixels[0] == 1040);
 }
 
 // BlockList: the vector subset the engine uses, without one large block.
