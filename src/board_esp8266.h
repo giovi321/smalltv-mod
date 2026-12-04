@@ -23,3 +23,7 @@
 #define HAS_LDR     1
 #define LDR_PIN    A0
 #define ADC_MAX  1023   // ESP8266 ADC is 10-bit
+
+// Warm night tint in the ST7789's digital gamma (WarmGamma.h). One env serves
+// every ESP8266 unit, so it is on for all of them.
+#define HAS_WARM_GAMMA 1
