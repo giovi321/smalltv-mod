@@ -99,7 +99,7 @@ The manual firmware upload in the System tab is not affected.
 
 ## The smalltv_loader env
 
-`smalltv_loader` (source `src/loader.cpp`) builds a minimal ESP8266 image with only WiFi and a web OTA endpoint at `/update`. It exists for the two-step [SmallTV-ultra install](/smalltv-mod/getting-started/flashing/#smalltv-ultra-stock-updater-says-not-enough-space), where the stock Ultra layout rejects the full image. The loader fits that stock slot, and it uses this firmware's own 4m1m flash layout (`eagle.flash.4m1m.ld`), so its own `/update` slot is large enough for the full `smalltv-mod-firmware.bin`.
+`smalltv_loader` (source `src/loader.cpp`) builds a minimal ESP8266 image with only WiFi, a web OTA page at `/` (also at `/update`) and a fixed status screen. It exists for the two-step [SmallTV-ultra install](/smalltv-mod/getting-started/flashing/#smalltv-ultra-stock-updater-says-not-enough-space), where the stock Ultra layout rejects the full image. The loader fits that stock slot, and it uses this firmware's own 4m1m flash layout (`eagle.flash.4m1m.ld`), so its own `/update` slot is large enough for the full `smalltv-mod-firmware.bin`.
 
 ```bash
 pio run -e smalltv_loader
