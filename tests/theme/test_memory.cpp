@@ -1860,7 +1860,26 @@ static SlotMeasure slotMeasure(const std::string& bytes) {
   counting = false;
   return m;
 }
+// A manifest with `pictures` image layers and `texts` text layers, for footprint():
+// the parse, setTheme() and a first update(), with no package and no frame drawn.
+static std::string pictureManifest(int pictures, int texts) {
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"est\",\"name\":\"Est\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  for (int i = 0; i < pictures + texts; ++i) {
+    if (i) json += ",";
+    if (i < pictures) json += "{\"id\":\"p" + std::to_string(i) + "\",\"type\":\"image\",\"x\":0,\"y\":" + std::to_string(i) + ",\"source\":\"i" + std::to_string(i) + ".png\"}";
+    else json += "{\"id\":\"t" + std::to_string(i) + "\",\"type\":\"text\",\"x\":0,\"y\":" + std::to_string(i) + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"word\"}";
+  }
+  return json + "]}";
+}
 static void testSlotsCounted() {
+  // The estimate against the parse and setTheme() alone (footprint()): the slots are
+  // allocated by setTheme(), so the measurement holds them without a package.
+  expectEstimate("1 picture layer, 3 texts", footprint(pictureManifest(1, 3), true, 0));
+  expectEstimate("5 picture layers, 10 texts", footprint(pictureManifest(5, 10), true, 0));
+  expectEstimate("all picture layers", footprint(pictureManifest(int(MaxLayers), 0), true, 0));
+  // 32 picture layers hold 648 B more than 32 text layers of a short word (one block of 32 slots).
+  assert(MaxLayers != 32 || footprint(pictureManifest(32, 0), true, 0).measured - footprint(pictureManifest(0, 32), true, 0).measured == 648);
   // The heap charge of N slots written out: 20 bytes each, 4 bytes of header,
   // whole blocks of 8: 1 -> 24, 5 -> 104, 8 -> 168, 32 -> 648.
   const struct { int layers, pictures; size_t charge; } cases[] = {
