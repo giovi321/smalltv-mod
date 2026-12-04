@@ -197,6 +197,7 @@ static void testHit() {
   Theme theme;
   std::string error;
   assert(package.load(theme, error));
+  const Theme again = theme;
   Engine engine;
   engine.setTheme(std::move(theme), 0);
   const std::vector<Rect> dirty = engine.update(0, nullptr);
@@ -214,6 +215,16 @@ static void testHit() {
   source.zero();
   assert(render(engine, dirty, package, display));
   expectReads("hit: third frame", source, 4 + 11 + 30);
+  // A new theme for the engine (the same one again) empties every slot: the
+  // next frame is a first frame again.
+  engine.setTheme(again, 0);
+  const std::vector<Rect> fresh = engine.update(0, nullptr);
+  source.zero();
+  assert(render(engine, fresh, package, display));
+  expectReads("hit: first frame after setTheme", source, 4 + 8 + 11 + 30);
+  source.zero();
+  assert(render(engine, fresh, package, display));
+  expectReads("hit: second frame after setTheme", source, 4 + 11 + 30);
 }
 
 // ---- 2. A slot refills when its animation changes frame ----
