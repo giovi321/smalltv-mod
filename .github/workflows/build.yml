@@ -102,7 +102,7 @@ jobs:
         run: python3 tools/gzip_webui.py --check
 
       - name: Build firmware (all targets)
-        run: pio run -e smalltv -e smalltv_lean -e smalltv_noupdate -e smalltv_c2 -e smalltv_esp32 -e smalltv_esp32_wg -e smalltv_esp32_8mb -e smalltv_loader
+        run: pio run -e smalltv -e smalltv_lean -e smalltv_noupdate -e smalltv_c2 -e smalltv_c2_sdc2 -e smalltv_esp32 -e smalltv_esp32_wg -e smalltv_esp32_8mb -e smalltv_loader
 
       # smalltv_noupdate is the build option for forks that leaves the GitHub
       # self-update out (-D FW_NO_GITHUB_UPDATE). Its image must hold none of the
@@ -117,6 +117,11 @@ jobs:
       # atomic instruction in the code, no atomic extension in Tag_RISCV_arch.
       - name: Check the ESP32-C2 image has no atomic instructions
         run: python3 tests/buildflags/check_c2_isa.py
+
+      # The second ESP8684 board's image (#173) is the same build with other
+      # display pins, and it runs on the rev v2.0 chip that stops on atomics.
+      - name: Check the ESP32-C2 SDC2 image has no atomic instructions
+        run: python3 tests/buildflags/check_c2_isa.py .pio/build/smalltv_c2_sdc2/firmware.elf
 
       # Arduino_GFX keeps its YCbCr tables (6,804 B) in DRAM on the ESP8266;
       # tools/patch_gfx_ycbcr.py, a pre: script of those envs, moves them to
@@ -301,6 +306,8 @@ jobs:
           copy .pio/build/smalltv_lean/firmware.bin dist/smalltv-mod-firmware-lean.bin
           copy .pio/build/smalltv_c2/firmware.bin dist/smalltv-mod-firmware-c2.bin
           copy .pio/build/smalltv_c2/firmware.factory.bin dist/smalltv-mod-firmware-c2.factory.bin
+          copy .pio/build/smalltv_c2_sdc2/firmware.bin dist/smalltv-mod-firmware-c2-sdc2.bin
+          copy .pio/build/smalltv_c2_sdc2/firmware.factory.bin dist/smalltv-mod-firmware-c2-sdc2.factory.bin
           copy .pio/build/smalltv_esp32/firmware.bin dist/smalltv-mod-firmware-esp32.bin
           copy .pio/build/smalltv_esp32/firmware.factory.bin dist/smalltv-mod-firmware-esp32.factory.bin
           copy .pio/build/smalltv_esp32_wg/firmware.bin dist/smalltv-mod-firmware-esp32-wg.bin

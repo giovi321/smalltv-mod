@@ -15,6 +15,7 @@ Look at the board through the case vents, or open it (four clips, no glue).
 |---|---|---|
 | SmallTV (ESP8266) | an ESP8266 module, no separate USB-serial chip | over the air |
 | SmallTV (ESP32-C2) | a bare `ESP8684` chip (the ESP32-C2) and a `CH340C` USB-serial chip next to the USB-C port | over USB-C |
+| SmallTV (ESP8684, SDC2 board) | a bare `ESP8684` chip and no USB-serial chip: the USB-C port is power only. The stock update page only accepts files whose name starts with `SDC2` | over the air, through the CAW Clock installer, or over the serial pads |
 | NM-TV-154 (ESP32) | the PCB reads "NM-TV-Miner" and carries an ESP32-WROOM-32E module. Sold as an NMMiner BTC lottery miner, not as a weather clock | over USB |
 | SmallTV Pro (ESP32) | sold by GeekMagic as the "SmallTV Pro", with a capacitive touch button on top of the case. A classic ESP32 with 8 MB flash, and a USB-C port that is power only (no USB-serial chip) | over the air from the stock web UI, or over an internal UART header |
 
@@ -89,6 +90,21 @@ The ESP32-C2 routes SPI through the GPIO matrix, so the display pins are arbitra
 | Backlight | 18 | PWM, active-low |
 
 The pins are set in `src/board_esp32c2.h`. The panel needs SPI mode 3 and its colour order is RGB, and `src/Gfx.cpp` handles both. If red and blue look swapped on your unit, set "Colour order" to BGR in the Display tab. The board header's `TFT_BGR` is only the default the web UI starts from.
+
+### The SDC2 board
+
+A second ESP8684 SmallTV is sold in the same case. Its stock firmware calls it `SDC2`: its update page only accepts files whose name starts with `SDC2`. It has an ESP8684H (rev v2.0 on the board tested) with 4 MB embedded flash and a 26 MHz crystal, no USB-serial chip, and the same panel wired to other GPIOs. It has its own image, `smalltv-mod-firmware-c2-sdc2.bin`, built by the `smalltv_c2_sdc2` env with `-D SMALLTV_C2_SDC2`. The regular C2 image boots on it but leaves the screen dark.
+
+| Signal | GPIO | Note |
+|--------|------|------|
+| SPI CLK | 1 | |
+| SPI MOSI | 2 | |
+| DC | 0 | |
+| RST | 3 | |
+| CS | GND | tied low on the panel, not driven |
+| Backlight | 5 | PWM, active-low |
+
+The pin map comes from the CAW Clock driver for this board and is confirmed on a device ([#173](https://github.com/giovi321/smalltv-mod/issues/173)). The serial pads on the back include `TXD0` and `RXD0`. [Flashing](/smalltv-mod/getting-started/flashing/#the-sdc2-board) has both install routes.
 
 ## NM-TV-154 (classic ESP32)
 

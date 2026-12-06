@@ -65,14 +65,11 @@ Not every image has every feature. The lean ESP8266 image, for example, leaves o
 |---|---|---|---|---|---|---|
 | Photo | <img src="docs/public/assets/product-8266.png" alt="The SmallTV (ESP8266)" width="240"> | <img src="docs/public/assets/product-ultra.png" alt="The SmallTV-ultra" width="240"> | <img src="docs/public/assets/product-sdpro.png" alt="The SDPro Smart Weather Clock" width="240"> | <img src="docs/public/assets/product-c2.png" alt="The SmallTV (ESP32-C2)" width="240"> | <img src="docs/public/assets/product-esp32.png" alt="The NM-TV-154 (ESP32)" width="240"> | <img src="docs/public/assets/product-pro.png" alt="The GeekMagic SmallTV Pro" width="240"> |
 | MCU | ESP-12F (ESP8266), 4 MB flash | same ESP-12F (ESP8266), 4 MB flash | ESP-12 (ESP8266), 4 MB flash | ESP32-C2 / ESP8684, 4 MB flash | ESP32-WROOM-32E, 4 MB flash | classic ESP32, 8 MB flash |
-| Build env | `smalltv`, or `smalltv_lean` | `smalltv` (same image, `smalltv_loader` to install) | `smalltv` (same image, `smalltv_loader` to install) | `smalltv_c2` | `smalltv_esp32`, or `smalltv_esp32_wg` | `smalltv_esp32_8mb` |
+| Build env | `smalltv`, or `smalltv_lean` | `smalltv` (same image, `smalltv_loader` to install) | `smalltv` (same image, `smalltv_loader` to install) | `smalltv_c2`, or `smalltv_c2_sdc2` for the SDC2 board | `smalltv_esp32`, or `smalltv_esp32_wg` | `smalltv_esp32_8mb` |
 | Display | 1.54" 240×240 IPS ST7789 | same panel | same panel and pin map | same panel, RGB order | same panel | same panel |
-| Flashing | OTA from the stock web UI, or UART header | two-step [loader](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) then OTA, or UART | the same two steps with the loader renamed to `SDP…`, or UART | USB-C via the onboard CH340C (esptool) | USB via esptool | OTA from the stock web UI, or UART header |
+| Flashing | OTA from the stock web UI, or UART header | two-step [loader](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) then OTA, or UART | the same two steps with the loader renamed to `SDP…`, or UART | USB-C via the onboard CH340C (esptool); the SDC2 board, which has no CH340C, over the air through the CAW Clock installer or over its serial pads | USB via esptool | OTA from the stock web UI, or UART header |
 | WireGuard VPN | no, the chip has neither the flash nor the heap | no, same chip | no, same chip | yes | yes, in the separate `-esp32-wg` image; the default image leaves it out to keep flash headroom | yes, the 8 MB layout has room to spare |
-| Tell-tale | ESP8266 module, no USB-serial chip | stock firmware branded "Ultra", OTA of this image fails with "Not Enough Space" | stock firmware `SDPro_V1.x`, whose update page refuses a file name not starting with `SDP`; USB-C is power only | CH340C chip next to the USB-C port | PCB reads "NM-TV-Miner" | sold as "SmallTV Pro", touch button on top |
-
-> [!WARNING]
-> **SmallTV (ESP32-C2): the firmware image is almost full.** It has 8 KB left in its 1.5 MB slot, and the slot cannot grow without flashing every device again over USB. Until room is made, new features can reach the C2 later than the other boards. If a feature ever has to leave the C2 image to make room, the release notes will say so. Progress is tracked in [#187](https://github.com/giovi321/smalltv-mod/issues/187).
+| Tell-tale | ESP8266 module, no USB-serial chip | stock firmware branded "Ultra", OTA of this image fails with "Not Enough Space" | stock firmware `SDPro_V1.x`, whose update page refuses a file name not starting with `SDP`; USB-C is power only | CH340C chip next to the USB-C port; the SDC2 board has none and its own image, `-c2-sdc2` | PCB reads "NM-TV-Miner" | sold as "SmallTV Pro", touch button on top |
 
 The binary and the install method differ per device, so check yours first: [Hardware and variants](https://giovi321.github.io/smalltv-mod/getting-started/hardware/) has photos, the tell-tale signs of each board and the pin maps. Back up the stock image before you flash; the [Flashing guide](https://giovi321.github.io/smalltv-mod/getting-started/flashing/) has the commands. After the first install, every device updates from the web UI's System tab.
 
@@ -87,7 +84,7 @@ The [first-time setup guide](https://giovi321.github.io/smalltv-mod/getting-star
 
 ## Building from source
 
-With [PlatformIO](https://platformio.org/), `pio run -e smalltv` builds the ESP8266 image. The other envs are `smalltv_lean`, `smalltv_c2`, `smalltv_esp32`, `smalltv_esp32_wg`, `smalltv_esp32_8mb` and `smalltv_loader`. CI builds every image on each push, so the latest build is also in the Actions tab. See [Building from source](https://giovi321.github.io/smalltv-mod/reference/building/) for the project layout and the build options for forks.
+With [PlatformIO](https://platformio.org/), `pio run -e smalltv` builds the ESP8266 image. The other envs are `smalltv_lean`, `smalltv_c2`, `smalltv_c2_sdc2`, `smalltv_esp32`, `smalltv_esp32_wg`, `smalltv_esp32_8mb` and `smalltv_loader`. CI builds every image on each push, so the latest build is also in the Actions tab. See [Building from source](https://giovi321.github.io/smalltv-mod/reference/building/) for the project layout and the build options for forks.
 
 A flat desk case with a stand is in [case/](case/), as an STL ready to slice.
 

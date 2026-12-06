@@ -3,9 +3,9 @@ title: Which release file to download
 description: Every firmware asset attached to a release, what each name means, and which one your board needs.
 ---
 
-Every release has eleven files, and the file name tells you which one you need. It has three parts: the board, whether the image is an app image or a factory image, and, on the two boards with a second image, which feature set it has.
+Every release has thirteen files, and the file name tells you which one you need. It has three parts: the board, whether the image is an app image or a factory image, and, where a board has a second image, which feature set or which board version it is for.
 
-Get them from the [Releases page](https://github.com/giovi321/smalltv-mod/releases). Untagged builds of the same eleven files are on the [Actions tab](https://github.com/giovi321/smalltv-mod/actions) under the latest `build` run.
+Get them from the [Releases page](https://github.com/giovi321/smalltv-mod/releases). Untagged builds of the same thirteen files are on the [Actions tab](https://github.com/giovi321/smalltv-mod/actions) under the latest `build` run.
 
 ## Pick by board, then by install method
 
@@ -16,6 +16,8 @@ Get them from the [Releases page](https://github.com/giovi321/smalltv-mod/releas
 | `smalltv-mod-loader.bin` | SmallTV-ultra and SDPro (ESP8266) | One-time first install when the stock updater rejects the full image |
 | `smalltv-mod-firmware-c2.bin` | SmallTV (ESP32-C2 / ESP8684) | Updates, once this firmware is already running |
 | `smalltv-mod-firmware-c2.factory.bin` | SmallTV (ESP32-C2 / ESP8684) | The first install, over USB-C |
+| `smalltv-mod-firmware-c2-sdc2.bin` | SmallTV (ESP8684, SDC2 board) | The first install over Wi-Fi after the CAW Clock installer, and every later update |
+| `smalltv-mod-firmware-c2-sdc2.factory.bin` | SmallTV (ESP8684, SDC2 board) | A direct install or a recovery over the serial pads |
 | `smalltv-mod-firmware-esp32.bin` | NM-TV-154 (classic ESP32) | Updates, once this firmware is already running |
 | `smalltv-mod-firmware-esp32.factory.bin` | NM-TV-154 (classic ESP32) | The first install, over USB |
 | `smalltv-mod-firmware-esp32-wg.bin` | NM-TV-154 (classic ESP32) | The same board when you want the WireGuard tunnel. Updates, once this firmware is already running |
@@ -41,7 +43,8 @@ The `<target>` suffix names the board. No suffix means the original ESP8266:
 |--------|-------|
 | none | SmallTV, SmallTV-ultra and SDPro (ESP8266), all features |
 | `-lean` | The same ESP8266 boards, without Home Assistant screens, the usage meter or theme clocks |
-| `-c2` | SmallTV with the ESP32-C2 / ESP8684 chip |
+| `-c2` | SmallTV with the ESP32-C2 / ESP8684 chip and a CH340C USB-serial chip |
+| `-c2-sdc2` | The other ESP8684 SmallTV, the SDC2 board, with no USB-serial chip and the display on other pins |
 | `-esp32` | NM-TV-154, classic ESP32, 4 MB flash |
 | `-esp32-wg` | The same NM-TV-154, with the WireGuard client compiled in |
 | `-esp32-pro` | SmallTV Pro, classic ESP32, 8 MB flash |
@@ -55,6 +58,8 @@ The System tab shows the running variant next to the version, for example `small
 That name also decides what a self-update downloads. Each build is compiled with its own `UPDATE_ASSET` and `FW_VARIANT` (`src/config.h`), and the updater accepts only the release asset whose name matches. A lean device fetches `smalltv-mod-firmware-lean.bin` and stays lean, and an `esp32-wg` device fetches `smalltv-mod-firmware-esp32-wg.bin` and keeps its tunnel. A self-update never moves a device between variants, so it never adds or removes features without you choosing it.
 
 Two boards have two variants: the ESP8266 (`esp8266` and `esp8266-lean`) and the NM-TV-154 (`esp32` and `esp32-wg`). Every other board has one image and one variant.
+
+The two ESP8684 images, `c2` and `c2-sdc2`, are not a pair of variants: they are for two different boards that wire the display to different pins. Both have the same features. The wrong one boots and joins Wi-Fi but leaves the screen dark. If that happens, open the device's web page and upload the right `.bin` in the System tab. [Hardware and variants](/smalltv-mod/getting-started/hardware/#tell-them-apart) tells the two boards apart.
 
 ## Switch a device from one variant to the other
 

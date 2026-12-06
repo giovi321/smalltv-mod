@@ -10,6 +10,7 @@ pio run -e smalltv                 # ESP8266
 pio run -e smalltv_lean            # ESP8266, without HA screens, the usage meter or theme clocks
 pio run -e smalltv_noupdate        # ESP8266, without the GitHub self-update (a fork's build option, see below)
 pio run -e smalltv_c2              # ESP32-C2
+pio run -e smalltv_c2_sdc2         # ESP32-C2, the SDC2 board (other display pins)
 pio run -e smalltv_esp32           # NM-TV-154 (classic ESP32)
 pio run -e smalltv_esp32_wg        # the same board, with the WireGuard client
 pio run -e smalltv_esp32_8mb       # SmallTV Pro (classic ESP32, 8 MB flash)
@@ -120,7 +121,7 @@ Chip differences are kept in a few files so the feature code is the same on ever
 - `src/Target.h` checks that the env selected exactly one chip and defines `SMALLTV_FAMILY_ESP32` (C2 and classic ESP32) or `SMALLTV_FAMILY_ESP8266`. Code that differs by chip family tests these two macros, and a build with no chip macro, or two, stops with an error
 - `src/Platform.h` holds every chip-specific include, class alias and small shim. The WiFi stack, web server, HTTPS client, OTA and reset handling all resolve through it. The ESP32 targets share its Arduino core 3.x branch
 - `src/board_esp8266.h`, `src/board_esp32c2.h`, `src/board_esp32.h` and `src/board_esp32_pro.h` hold the pin map and panel quirks for each board. `src/config.h` includes the right one for the build target
-- The feature code, the web UI and the settings layer are shared by all targets. The images differ only in which features they compile in: `smalltv_lean` sets `WITH_HA=0`, `WITH_USAGE=0` and `WITH_THEME=0`, `smalltv_esp32_wg` sets `WITH_RAIN=0`, and only `smalltv_c2`, `smalltv_esp32_8mb` and `smalltv_esp32_wg` set `SMALLTV_WIREGUARD=1`
+- The feature code, the web UI and the settings layer are shared by all targets. The images differ only in which features they compile in: `smalltv_lean` sets `WITH_HA=0`, `WITH_USAGE=0` and `WITH_THEME=0`, `smalltv_esp32_wg` sets `WITH_RAIN=0`, and only `smalltv_c2`, `smalltv_c2_sdc2`, `smalltv_esp32_8mb` and `smalltv_esp32_wg` set `SMALLTV_WIREGUARD=1`
 
 The target is chosen by a build flag: `SMALLTV_ESP8266`, `SMALLTV_ESP32C2`, or `SMALLTV_ESP32`. The SmallTV Pro defines `SMALLTV_ESP32` (chip-family code paths) plus `SMALLTV_ESP32_PRO` (its pin map and update asset).
 
@@ -206,7 +207,7 @@ The 4 MB layout in `partitions/smalltv_4mb_ota.csv` gives two OTA app slots plus
 
 ## WireGuard
 
-The optional WireGuard client is compiled into `smalltv_c2`, `smalltv_esp32_8mb` and `smalltv_esp32_wg`. Its switches are in those envs in `platformio.ini`: `-D SMALLTV_WIREGUARD=1` plus `-D CONFIG_WIREGUARD_MAX_PEERS=1` and `-D CONFIG_WIREGUARD_MAX_SRC_IPS=5`, and `droscy/esp_wireguard @ 0.4.5` in `lib_deps`. They must be `build_flags`, not `build_src_flags`, because they must reach the library's own translation units. Without the flag `src/WgClient.cpp` compiles to no-op stubs, so every other env builds unchanged.
+The optional WireGuard client is compiled into `smalltv_c2`, `smalltv_c2_sdc2`, `smalltv_esp32_8mb` and `smalltv_esp32_wg`. Its switches are in those envs in `platformio.ini`: `-D SMALLTV_WIREGUARD=1` plus `-D CONFIG_WIREGUARD_MAX_PEERS=1` and `-D CONFIG_WIREGUARD_MAX_SRC_IPS=5`, and `droscy/esp_wireguard @ 0.4.5` in `lib_deps`. They must be `build_flags`, not `build_src_flags`, because they must reach the library's own translation units. Without the flag `src/WgClient.cpp` compiles to no-op stubs, so every other env builds unchanged.
 
 The two peer limits are compile-time because `esp_wireguard` allocates peers statically inside its device struct. Both default to 1, and `MAX_SRC_IPS` must cover every allowed-IPs entry plus the device's own address, which the component adds itself.
 

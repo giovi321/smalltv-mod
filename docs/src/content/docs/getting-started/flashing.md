@@ -3,7 +3,7 @@ title: Flashing
 description: How to install smalltv-mod on each board, back up the stock firmware first, and recover if something goes wrong.
 ---
 
-Use the method for your board. The ESP8266 and the SmallTV Pro install over the air from their stock web UI. The ESP32-C2 and the NM-TV-154 install over the USB cable with esptool. On any board, back up the stock image first so you can go back.
+Use the method for your board. The ESP8266 and the SmallTV Pro install over the air from their stock web UI. The ESP32-C2 and the NM-TV-154 install over the USB cable with esptool, except the ESP8684 SDC2 board, which installs over the air through the CAW Clock installer or over its serial pads. On any board, back up the stock image first so you can go back.
 
 Get the firmware image from the [Actions tab](https://github.com/giovi321/smalltv-mod/actions) (latest `build` run) or the [Releases page](https://github.com/giovi321/smalltv-mod/releases), or [build it yourself](/smalltv-mod/reference/building/).
 
@@ -93,7 +93,7 @@ The USB-C port is power only and the unit has no button, so the only recovery fr
 
 ## SmallTV (ESP32-C2 / ESP8684)
 
-The stock firmware on the ESP32-C2 has no OTA path, so the first install goes over the USB-C cable. The onboard CH340C handles auto-reset, so you do not need a button. You need a system Python with esptool (`pip install esptool`).
+The stock firmware on this board, the one with a CH340C USB-serial chip, has no OTA path, so the first install goes over the USB-C cable. The SDC2 board is [below](#the-sdc2-board). The onboard CH340C handles auto-reset, so you do not need a button. You need a system Python with esptool (`pip install esptool`).
 
 ### Back up the stock image first
 
@@ -116,6 +116,22 @@ With a source checkout, `pio run -e smalltv_c2 -t upload` does the same.
 :::caution
 Use the system esptool, not the one bundled with PlatformIO. The bundled version hangs entering download mode on this board's CH340C, so the `smalltv_c2` PlatformIO env calls the system esptool for uploads.
 :::
+
+### The SDC2 board
+
+The other ESP8684 SmallTV, the SDC2 board ([Hardware](/smalltv-mod/getting-started/hardware/#the-sdc2-board)), has no USB-serial chip, so the steps above do not apply. It takes `smalltv-mod-firmware-c2-sdc2.bin`, not the `-c2` image, which would leave its screen dark.
+
+Its stock update page accepts only `SDC2...` files and has a small OTA slot, so it cannot take this image directly. The way in over Wi-Fi is the CAW Clock installer, a third-party project, which rewrites the partition table to the layout this image uses (two 1.5 MB app slots and 960 KB of storage):
+
+1. Follow CAW Clock's [route D](https://github.com/caw7777/caw-clock/blob/main/INSTALL.md#d-from-the-factory-firmware-sdc2): upload `SDC2-CAW-Clock-Installer-0.8.0.bin` through the stock **Firmware Update (OTA)** page. It downloads CAW Clock and rewrites the partition table
+2. When CAW Clock runs, open its web page, **System** tab, **Install a file**, and upload `smalltv-mod-firmware-c2-sdc2.bin`
+3. The device restarts into this firmware and opens the `SmallTV-Setup` portal, as in [Setup](/smalltv-mod/getting-started/setup/)
+
+:::caution
+Step 1 is one-way. The stock firmware is not published and the installer overwrites its partition table, so going back to it needs a backup read over the serial pads before step 1.
+:::
+
+Over the serial pads instead, with a 3.3 V USB-serial adapter: connect its TX to `RXD0`, its RX to `TXD0` and GND, hold `IO9` to GND while powering the board to enter download mode, back up the stock image with `read_flash 0x0 0x400000`, and write `smalltv-mod-firmware-c2-sdc2.factory.bin` at `0x0` with `--chip esp32c2`. Then release `IO9` and power-cycle the board.
 
 ## NM-TV-154 (classic ESP32)
 
