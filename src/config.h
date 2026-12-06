@@ -23,14 +23,20 @@
 // in the web UI. One app image per target, plus a second one for the two boards
 // that ship a stripped or extended build of the same hardware: the ESP8266
 // (standard and lean) and the NM-TV-154 (with and without the WireGuard
-// client). A device keeps its own variant across a self-update instead of
-// silently gaining or losing features.
+// client). The two ESP8684 boards wire the display differently, so each has
+// its own image as well (c2 and c2-sdc2). A device keeps its own variant
+// across a self-update instead of silently gaining or losing features, or
+// losing its screen.
 //
-// Order matters: this is an #if defined() chain, and both SMALLTV_ESP32_PRO and
-// SMALLTV_ESP32_WG are defined alongside SMALLTV_ESP32 rather than instead of
-// it, so they have to be tested first or they fall into the plain esp32 case
-// and the device self-updates itself onto the wrong image.
-#if defined(SMALLTV_ESP32C2)
+// Order matters: this is an #if defined() chain. SMALLTV_C2_SDC2 is defined
+// alongside SMALLTV_ESP32C2, and SMALLTV_ESP32_PRO and SMALLTV_ESP32_WG
+// alongside SMALLTV_ESP32, rather than instead of them, so they have to be
+// tested first or they fall into the plain case and the device self-updates
+// itself onto the wrong image.
+#if defined(SMALLTV_C2_SDC2)
+  #define UPDATE_ASSET "smalltv-mod-firmware-c2-sdc2.bin"
+  #define FW_VARIANT   "c2-sdc2"
+#elif defined(SMALLTV_ESP32C2)
   #define UPDATE_ASSET "smalltv-mod-firmware-c2.bin"
   #define FW_VARIANT   "c2"
 #elif defined(SMALLTV_ESP32_PRO)

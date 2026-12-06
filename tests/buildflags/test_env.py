@@ -156,6 +156,20 @@ class C2Rv32imcTest(unittest.TestCase):
     def test_script_sets_nothing_else(self):
         self.assertEqual(sorted(run_c2_script()), ["ASFLAGS", "LINKFLAGS"])
 
+    def test_sdc2_env_is_the_c2_build_with_its_own_pins(self):
+        # The second ESP8684 board (#173) runs on the rev v2.0 chip that stops
+        # on atomics, so it must inherit the RV32IMC flags and the flag script,
+        # not restate them; its only own flag picks the pins and update asset.
+        section = envs()["smalltv_c2_sdc2"]
+        self.assertRegex(section, r"(?m)^extends\s*=\s*env:smalltv_c2\s*$")
+        self.assertIn("${env:smalltv_c2.build_flags}", section)
+        self.assertEqual(flags(section), {"SMALLTV_C2_SDC2"})
+        self.assertNotRegex(uncommented(section), r"(?m)^(extra_scripts|custom_sdkconfig)\s*=")
+
+    def test_ci_checks_the_sdc2_image_for_atomics(self):
+        text = read(".github/workflows/build.yml")
+        self.assertIn("run: python3 tests/buildflags/check_c2_isa.py .pio/build/smalltv_c2_sdc2/firmware.elf", text)
+
 
 class CheckImagesTest(unittest.TestCase):
     def build_dir(self, tmp, standard, noupdate):
