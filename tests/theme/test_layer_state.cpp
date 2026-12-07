@@ -19,6 +19,13 @@ static void expectInt(const char* what, long got, long want) {
     ++failures;
   }
 }
+static void expectAtMost(const char* what, long got, long limit) {
+  ++checks;
+  if (got > limit) {
+    std::fprintf(stderr, "%s: got %ld, expected at most %ld\n", what, got, limit);
+    ++failures;
+  }
+}
 static void expectText(const char* what, const std::string& got, const std::string& want) {
   ++checks;
   if (got != want) {
@@ -308,7 +315,93 @@ static void testCornerClampAfterBindings() {
   expectInt("bound height 30", resolvedWith(rect + bindLinear("height", 0, 240) + "}", "0.125").cornerRadius, 15);
 }
 
+// ---- The repaint box is four 16-bit numbers (PR 2) ------------------------------------------------------------
+//
+// Every layer keeps the box it last painted. A box of every shape fits 16 bits (positions are -240 to 479 and shapes
+// are at most a few hundred pixels wide), but a text can be wider: 25 data tokens of 31 characters at size 96 are over
+// 56,000 pixels. The box then is cut to a window of -16384 to 16383 on each axis. The window holds the whole canvas, so
+// the part of the box that matters, the part inside 0..240, is what it was, whichever side the text is anchored on; and
+// a box never wraps.
+
+static bool sameRect(const Rect& a, const Rect& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
+static void expectRect(const char* what, const Rect& got, const Rect& want) {
+  ++checks;
+  if (!sameRect(got, want)) {
+    std::fprintf(stderr, "%s: got (%d,%d,%d,%d), expected (%d,%d,%d,%d)\n", what, got.x, got.y, got.w, got.h, want.x, want.y, want.w, want.h);
+    ++failures;
+  }
+}
+static const Rect canvas(0, 0, 240, 240);
+
+static void testBoxRepresentation() {
+  expectInt("sizeof(Box)", long(sizeof(Box)), 8);
+  expectInt("sizeof a Box number", long(sizeof(Box().x)), 2);
+  // Everything a window holds is kept as it is.
+  for (int x : {-16384, -240, -1, 0, 1, 239, 479, 1000, 16000})
+    for (int w : {0, 1, 100, 240, 720, 16000}) {
+      const Rect r(x, x / 4, w, w / 3 + 1);
+      if (x + w > 16383) continue;
+      expectRect("a box inside the window", Box::from(r).rect(), r);
+    }
+  expectRect("an empty box keeps its place", Box::from(Rect(5, 6, 0, 0)).rect(), Rect(5, 6, 0, 0));
+  // A rectangle at the largest and the smallest 16-bit position does not wrap into the canvas.
+  expectInt("a box at 32767 meets the canvas", intersect(Box::from(Rect(32767, 10, 5, 5)).rect(), canvas).empty() ? 0 : 1, 0);
+  expectInt("a box at -32768 meets the canvas", intersect(Box::from(Rect(-32768, 0, 5, 5)).rect(), canvas).empty() ? 0 : 1, 0);
+  expectInt("a box at 32767 is not at a negative place", Box::from(Rect(32767, 10, 5, 5)).x >= 0 ? 1 : 0, 1);
+  expectInt("a box at -32768 is not at a positive place", Box::from(Rect(-32768, 0, 5, 5)).x <= 0 ? 1 : 0, 1);
+  // A wide box keeps what it covers of the canvas: anchored left, in the centre and on the right (the numbers are the
+  // ones the engine makes of a text 56,016 pixels wide at x 10, 120 and 230), and with a size beyond a 16-bit width.
+  expectRect("left-anchored, 56016 wide", intersect(Box::from(Rect(10, 0, 56016, 96)).rect(), canvas), Rect(10, 0, 230, 96));
+  expectRect("centre-anchored, 56016 wide", intersect(Box::from(Rect(120 - 28008, 70, 56016, 96)).rect(), canvas), Rect(0, 70, 240, 96));
+  expectRect("right-anchored, 56016 wide", intersect(Box::from(Rect(230 - 56016, 140, 56016, 96)).rect(), canvas), Rect(0, 140, 230, 96));
+  expectRect("right-anchored, 105360 wide", intersect(Box::from(Rect(479 - 105360, 0, 105360, 20)).rect(), canvas), Rect(0, 0, 240, 20));
+  expectRect("from -32768 over the canvas", intersect(Box::from(Rect(-32768, 0, 40000, 10)).rect(), canvas), Rect(0, 0, 240, 10));
+  expectRect("from -100000 to 100000", intersect(Box::from(Rect(-100000, 0, 200000, 10)).rect(), canvas), Rect(0, 0, 240, 10));
+  expectRect("from 200 to 100200", intersect(Box::from(Rect(200, 0, 100000, 10)).rect(), canvas), Rect(200, 0, 40, 10));
+  // Whatever the input, the stored numbers are 16 bits and the width is not negative.
+  for (const Rect& r : {Rect(-100000, -5, 300000, 70000), Rect(40000, 0, 70000, 10), Rect(-40000, 0, 10, 10), Rect(0, 0, 100000, 100000)}) {
+    const Box box = Box::from(r);
+    ++checks;
+    if (box.w < 0 || box.h < 0 || box.x < -32768 || box.x > 32767 || box.w > 32767 || box.h > 32767 || box.x + box.w > 32767 + 1) {
+      std::fprintf(stderr, "a box of (%d,%d,%d,%d) is (%d,%d,%d,%d)\n", r.x, r.y, r.w, r.h, box.x, box.y, box.w, box.h);
+      ++failures;
+    }
+  }
+}
+
+// A text layer that is very wide: its box has no number above 16 bits, and it covers what the text covers of the canvas.
+static void testWideTextBoxes() {
+  std::string value;
+  for (int i = 0; i < 25; ++i) value += "{w.v}";
+  value += "abc";
+  const char* anchors[] = {"top-left", "top-center", "top-right"};
+  const int xs[] = {10, 120, 230};
+  std::string layers;
+  for (int i = 0; i < 3; ++i) {
+    layers += std::string(i ? "," : "") + "{\"id\":\"w" + std::to_string(i) + "\",\"type\":\"text\",\"x\":" + std::to_string(xs[i]) + ",\"y\":" + std::to_string(i * 70) +
+      ",\"anchor\":\"" + anchors[i] + "\",\"value\":\"" + value + "\",\"size\":96,\"color\":\"#ffffff\"}";
+  }
+  Engine e;
+  e.setTheme(parse2(layers, true), 0);
+  e.setValues({{"w.v", "0123456789abcdefghijklmnopqrstu"}});
+  e.update(0, nullptr);
+  expectInt("a text of 25 values, characters", long(e.states()[0].text.size()), 25 * 31 + 3);
+  const Rect left = e.states()[0].bounds, centre = e.states()[1].bounds, right = e.states()[2].bounds;
+  // Each box is cut to a width a 16-bit number holds, and still reaches what the text reaches of the canvas.
+  expectAtMost("left box width", left.w, 32767);
+  expectAtMost("centre box width", centre.w, 32767);
+  expectAtMost("right box width", right.w, 32767);
+  expectAtMost("left box x, negated", -long(left.x), 32768);
+  expectAtMost("centre box x, negated", -long(centre.x), 32768);
+  expectAtMost("right box x, negated", -long(right.x), 32768);
+  expectRect("left box on the canvas", intersect(left, canvas), Rect(10, 0, 230, 96));
+  expectRect("centre box on the canvas", intersect(centre, canvas), Rect(0, 70, 240, 96));
+  expectRect("right box on the canvas", intersect(right, canvas), Rect(0, 140, 230, 96));
+}
+
 int main() {
+  testBoxRepresentation();
+  testWideTextBoxes();
   testLargestValues();
   testBindingsAtTheirLimits();
   testHandBuiltLayersSaturate();

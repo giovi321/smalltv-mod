@@ -42,6 +42,17 @@ struct Rect {
 };
 Rect intersect(Rect a, Rect b);
 Rect unite(Rect a, Rect b);
+// The box a layer last painted, kept for every layer of a running theme. (A stand-in: the same four
+// ints as a Rect, until the box is kept in 16 bits.)
+struct Box {
+  int x = 0, y = 0, w = 0, h = 0;
+  static Box from(Rect r) {
+    Box box;
+    box.x = r.x; box.y = r.y; box.w = r.w; box.h = r.h;
+    return box;
+  }
+  Rect rect() const { return Rect(x, y, w, h); }
+};
 bool validId(const std::string& id);
 bool validPath(const std::string& path);
 

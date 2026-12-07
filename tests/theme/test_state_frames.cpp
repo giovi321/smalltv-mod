@@ -455,6 +455,43 @@ void reload() {
   r.finish();
 }
 
+// Texts wider than 16 bits: 25 data tokens, each a value of 31 characters, at the largest size are over 56,000 pixels wide
+// (a package font's glyph is up to 120 wide: over 90,000). Left, centre and right anchored, then moved and shortened. The
+// engine's box for such a layer may be cut (it is kept in 16 bits); what is drawn must not change. (Added to this test
+// after the first twelve scenarios; its hashes too are those of the engine of d98a7172.)
+void hugeTexts() {
+  Recorder r("huge-texts");
+  std::string value;
+  for (int i = 0; i < 25; ++i) value += "{w.v}";
+  value += "abc";
+  Theme theme;
+  std::string error;
+  const std::string moved = bind(lin("x", "w.u", 0, 100, -200, 400));
+  const std::string layers =
+    text("L", 10, 0, value, 96, moved, "top-left", "#ffffff") + "," + text("C", 120, 70, value, 96, moved, "top-center", "#ff8080") + "," +
+    text("R", 230, 140, value, 96, moved, "top-right", "#80ff80") + "," + text("F", 200, 210, value, 8, moved, "top-right", "#8080ff") + "," +
+    text("S", 5, 5, "small {w.v}", 8);
+  assert(parseTheme(manifest(1, layers), theme, error));
+  theme.fonts.emplace_back();
+  theme.fonts[0].name = "wide";
+  theme.fonts[0].first = 32;
+  theme.fonts[0].fallback = '?';
+  theme.fonts[0].advances.assign(95, 120);
+  theme.layers[3].font = 1;
+  theme.layers[3].size = 20;
+  r.install(theme);
+  r.frame(0);
+  r.values({{"w.v", "0123456789abcdefghijklmnopqrstu"}, {"w.u", "50"}}); r.frame(100);
+  r.values({{"w.v", "ZYXWVUTSRQPONMLKJIHGFEDCBA98765"}, {"w.u", "50"}}); r.frame(200);
+  r.values({{"w.v", "ZYXWVUTSRQPONMLKJIHGFEDCBA98765"}, {"w.u", "0"}}); r.frame(300);
+  r.values({{"w.v", "ZYXWVUTSRQPONMLKJIHGFEDCBA98765"}, {"w.u", "100"}}); r.frame(400);
+  r.values({{"w.v", "ZYXWVUTSRQPONMLKJIHGFEDCBA98765"}, {"w.u", "27"}}); r.frame(500);
+  r.values({{"w.v", "ab"}, {"w.u", "27"}}); r.frame(600);
+  r.values({{"w.v", "0123456789abcdefghijklmnopqrstu"}, {"w.u", "90"}}); r.frame(700);
+  r.values({{"w.v", "--"}, {"w.u", "10"}}); r.frame(800);
+  r.finish();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -474,6 +511,7 @@ int main(int argc, char** argv) {
   packageFont();
   pictures();
   reload();
+  hugeTexts();
   if (printMode) { std::printf("};\n"); return failures ? 1 : 0; }
   if (failures) { std::cerr << "state frames: " << failures << " failures\n"; return 1; }
   std::cout << "state frames tests passed: " << scenarios << " scenarios, " << frames << " frames\n";
@@ -497,6 +535,7 @@ const Expected kExpected[] = {
   {"package-font", {0xf9b463e3u, 0x97291684u, 0x656d424cu, 0xc8af942cu, 0xb4f4327au, 0x1a49ac8au}},
   {"pictures", {0x0e0aa8c1u, 0x56033b4cu, 0xdf67b177u, 0xc8ed0f36u, 0x61a01abeu}},
   {"reload", {0xc5db3b4du, 0x80a0fd48u, 0xde802b6cu, 0x3cc0c270u, 0xe804b51bu, 0x95e3644bu, 0xfe058ed8u}},
+  {"huge-texts", {0x10ef9d5bu, 0x13b78573u, 0x158bac1cu, 0xdc61f27cu, 0x47cba6efu, 0x3f3d04bcu, 0x213f2ff6u, 0xae1e8541u, 0xffcff507u}},
 };
 const size_t kExpectedCount = sizeof(kExpected) / sizeof(kExpected[0]);
 }
