@@ -1872,14 +1872,41 @@ static std::string pictureManifest(int pictures, int texts) {
   }
   return json + "]}";
 }
+// A manifest with one letter for each layer: s a rectangle, t a text of `length` characters,
+// l a text with a loop scroll, b a text with a bounce scroll, p an image.
+static std::string kindsManifest(const std::string& kinds, size_t length = 4) {
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"est\",\"name\":\"Est\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  for (size_t i = 0; i < kinds.size(); ++i) {
+    if (i) json += ",";
+    const std::string id = "\"id\":\"k" + std::to_string(i) + "\",", at = "\"x\":" + std::to_string(i % 200) + ",\"y\":" + std::to_string(i * 5 % 200);
+    switch (kinds[i]) {
+      case 's': json += "{" + id + "\"type\":\"shape\",\"shape\":\"rectangle\"," + at + ",\"width\":2,\"height\":2,\"fill\":\"#ffffff\"}"; break;
+      case 'p': json += "{" + id + "\"type\":\"image\"," + at + ",\"source\":\"i" + std::to_string(i) + ".png\"}"; break;
+      default: {
+        json += "{" + id + "\"type\":\"text\"," + at + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"" + std::string(length, 'z') + "\"";
+        if (kinds[i] == 'l') json += ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"loop\",\"pause\":500,\"gap\":10}";
+        if (kinds[i] == 'b') json += ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"bounce\",\"pause\":500}";
+        json += "}";
+      }
+    }
+  }
+  return json + "]}";
+}
+static std::string repeated(const char* pattern, size_t count) {
+  std::string out;
+  for (size_t i = 0; i < count; ++i) out += pattern[i % strlen(pattern)];
+  return out;
+}
 static void testSlotsCounted() {
   // The estimate against the parse and setTheme() alone (footprint()): the slots are
   // allocated by setTheme(), so the measurement holds them without a package.
   expectEstimate("1 picture layer, 3 texts", footprint(pictureManifest(1, 3), true, 0));
   expectEstimate("5 picture layers, 10 texts", footprint(pictureManifest(5, 10), true, 0));
   expectEstimate("all picture layers", footprint(pictureManifest(int(MaxLayers), 0), true, 0));
-  // 32 picture layers hold 648 B more than 32 text layers of a short word (one block of 32 slots).
-  assert(MaxLayers != 32 || footprint(pictureManifest(32, 0), true, 0).measured - footprint(pictureManifest(0, 32), true, 0).measured == 648);
+  // 32 picture layers hold 648 B more than 32 rectangles (one block of 32 slots). (Not text layers
+  // any more: those have a list of their own, one string each.)
+  assert(MaxLayers != 32 || footprint(kindsManifest(std::string(32, 'p')), true, 0).measured - footprint(kindsManifest(std::string(32, 's')), true, 0).measured == 648);
   // The heap charge of N slots written out: 20 bytes each, 4 bytes of header,
   // whole blocks of 8: 1 -> 24, 5 -> 104, 8 -> 168, 32 -> 648.
   const struct { int layers, pictures; size_t charge; } cases[] = {
@@ -1912,33 +1939,6 @@ static void testSlotsCounted() {
 // the parse and setTheme() and a first update() (footprint()), and holds the
 // estimate to what the heap holds: never under it and, for short texts, at
 // most 8 bytes over, so a term that counts too little or too much fails here.
-//
-// `kinds` has one letter per layer: s a rectangle, t a text of `length` characters,
-// l a text with a loop scroll, b a text with a bounce scroll, p an image.
-static std::string kindsManifest(const std::string& kinds, size_t length = 4) {
-  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"est\",\"name\":\"Est\",\"author\":\"A\",\"version\":\"1\"},"
-    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
-  for (size_t i = 0; i < kinds.size(); ++i) {
-    if (i) json += ",";
-    const std::string id = "\"id\":\"k" + std::to_string(i) + "\",", at = "\"x\":" + std::to_string(i % 200) + ",\"y\":" + std::to_string(i * 5 % 200);
-    switch (kinds[i]) {
-      case 's': json += "{" + id + "\"type\":\"shape\",\"shape\":\"rectangle\"," + at + ",\"width\":2,\"height\":2,\"fill\":\"#ffffff\"}"; break;
-      case 'p': json += "{" + id + "\"type\":\"image\"," + at + ",\"source\":\"i" + std::to_string(i) + ".png\"}"; break;
-      default: {
-        json += "{" + id + "\"type\":\"text\"," + at + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"" + std::string(length, 'z') + "\"";
-        if (kinds[i] == 'l') json += ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"loop\",\"pause\":500,\"gap\":10}";
-        if (kinds[i] == 'b') json += ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"bounce\",\"pause\":500}";
-        json += "}";
-      }
-    }
-  }
-  return json + "]}";
-}
-static std::string repeated(const char* pattern, size_t count) {
-  std::string out;
-  for (size_t i = 0; i < count; ++i) out += pattern[i % strlen(pattern)];
-  return out;
-}
 // A case that fails is counted and reported, and testStateLists() fails at its end, so one run shows every case.
 static int listFailures = 0;
 static void expectBytes(const char* what, long got, long want) {

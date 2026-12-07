@@ -324,20 +324,35 @@ struct AssetSlot {
   uint16_t generation = 0;   // the provider's load it was filled in
 };
 
-// Per-layer runtime state: the current resolved geometry/color, the expanded
-// text, the animation/scroll schedule, and the last painted bounds (needed to
-// erase a layer's old footprint when it moves, shrinks, or changes content).
+// The loop/bounce scroll schedule of one scrolling text layer. `scrollDirection`
+// is -1 while advancing toward the far edge (or continuously, in loop mode) and
+// +1 on a bounce leg's way back. See advanceScroll() in the .cpp for the timing
+// model. Only a layer with `scroll.enabled` has one (Engine::scrolls_).
+struct ScrollState {
+  int scrollOffset = 0, scrollDirection = -1;
+  uint32_t scrollPhase = 0, scrollLastMs = 0, scrollPauseUntil = 0;
+};
+// The number of a layer's entry in one of the engine's lists: 0 up to the
+// number of layers that have one, which is at most 255 (MaxLayers). NoSlot
+// says the layer has none.
+constexpr uint8_t NoSlot = 0xff;
+static_assert(MaxLayers <= NoSlot, "a slot number must fit a byte and leave NoSlot free");
+
+// Per-layer runtime state: the current resolved geometry/color, the animation
+// clock, and the last painted bounds (needed to erase a layer's old footprint
+// when it moves, shrinks, or changes content). Every layer has one, so it is
+// kept small: the expanded text of a text layer and the schedule of a
+// scrolling one are in lists of the engine that have an entry only for those
+// layers, and a layer finds its entry by a slot number.
 struct LayerState {
-  std::string text;
   uint16_t frame = 0;
   Rect bounds;
   ResolvedLayer resolved;
   uint32_t lastMs = 0, phase = 0;
-  // Loop/bounce scroll schedule. `scrollDirection` is -1 while advancing
-  // toward the far edge (or continuously, in loop mode) and +1 on a bounce
-  // leg's way back. See advanceScroll() in the .cpp for the timing model.
-  int scrollOffset = 0, scrollDirection = -1;
-  uint32_t scrollPhase = 0, scrollLastMs = 0, scrollPauseUntil = 0;
+  // A text layer: which of Engine's texts is the layer's, NoSlot for any other layer.
+  uint8_t textSlot = NoSlot;
+  // A scrolling text layer: which of Engine's schedules is the layer's, NoSlot for any other layer.
+  uint8_t scrollSlot = NoSlot;
   bool finished = false;
   // An image or animation layer: which of Engine::slots() is the layer's.
   uint8_t slot = 0;
@@ -347,6 +362,33 @@ struct LayerState {
 // place that advances time, animation, and scroll, and computes the dirty
 // rectangles render() must repaint; it never touches a Display or Assets
 // itself, so the engine stays testable without either.
+class Engine;
+// One layer's state as the tests read it: every field the state had before its
+// text and its schedule moved into lists, under the same name. A copy of the
+// small fields and a reference to the text and the resolved values; a layer
+// that has no text or no schedule reads as empty and at rest. For tests: the
+// engine's own code reads the parts directly (Engine::textOf(), scrollOf()).
+struct LayerView {
+  const std::string& text;
+  uint16_t frame;
+  Rect bounds;
+  const ResolvedLayer& resolved;
+  uint32_t lastMs, phase;
+  int scrollOffset, scrollDirection;
+  uint32_t scrollPhase, scrollLastMs, scrollPauseUntil;
+  bool finished;
+  uint8_t slot;
+};
+// What Engine::states() returns: the layers' states by number.
+class LayerStates {
+ public:
+  explicit LayerStates(const Engine& engine) : engine_(&engine) {}
+  size_t size() const;
+  LayerView operator[](size_t index) const;
+ private:
+  const Engine* engine_;
+};
+
 class Engine {
  public:
   void setTheme(Theme theme, uint32_t now);
@@ -363,11 +405,18 @@ class Engine {
   void invalidate() { full_ = true; }
   std::vector<Rect> update(uint32_t now, const tm* time);
   const Theme& theme() const { return theme_; }
-  const BlockList<LayerState>& states() const { return states_; }
-  // How many texts and how many scroll schedules the engine holds. Every layer has a string and a schedule
-  // in its state, so both are the number of layers (stand-ins, until the lists exist).
-  size_t textCount() const { return states_.size(); }
-  size_t scrollCount() const { return states_.size(); }
+  // The state of every layer, read through a view (see LayerView). Not for the engine's own code.
+  LayerStates states() const { return LayerStates(*this); }
+  // The state of layer `index`, and the parts of it that live in lists. textOf() is for a text
+  // layer and scrollOf() for a scrolling one (their slots are not NoSlot).
+  size_t layerCount() const { return states_.size(); }
+  const LayerState& layerState(size_t index) const { return states_[index]; }
+  const std::string& textOf(const LayerState& state) const { return texts_[state.textSlot]; }
+  const ScrollState& scrollOf(const LayerState& state) const { return scrolls_[state.scrollSlot]; }
+  // How many texts (one for each text layer) and how many scroll schedules (one for each scrolling
+  // text layer) the engine holds.
+  size_t textCount() const { return texts_.size(); }
+  size_t scrollCount() const { return scrolls_.size(); }
   // One slot for every image or animation layer (LayerState::slot says which),
   // empty after setTheme(): render() hands each layer's slot to the asset
   // provider, which keeps the header of the file the layer draws now in it.
@@ -378,12 +427,27 @@ class Engine {
   void resolveLayer(size_t index);
   Theme theme_;
   BlockList<LayerState> states_;
+  // The expanded text of each text layer and the schedule of each scrolling text layer, in blocks like
+  // states_, made in setTheme() for exactly those layers (LayerState::textSlot, scrollSlot say which).
+  BlockList<std::string> texts_;
+  BlockList<ScrollState> scrolls_;
   mutable std::vector<AssetSlot> slots_;
   std::vector<ThemeValue> values_, device_;
   bool full_ = true, hadTime_ = false, valuesChanged_ = false, languageChanged_ = false;
   uint8_t language_ = 0;
   tm lastTime_{};
 };
+
+inline size_t LayerStates::size() const { return engine_->layerCount(); }
+inline LayerView LayerStates::operator[](size_t index) const {
+  static const std::string noText;   // only a test reads a layer without a text, so the firmware never builds this
+  static const ScrollState atRest;
+  const LayerState& s = engine_->layerState(index);
+  const ScrollState& scroll = s.scrollSlot == NoSlot ? atRest : engine_->scrollOf(s);
+  return LayerView{s.textSlot == NoSlot ? noText : engine_->textOf(s), s.frame, s.bounds, s.resolved, s.lastMs, s.phase,
+                   scroll.scrollOffset, scroll.scrollDirection, scroll.scrollPhase, scroll.scrollLastMs, scroll.scrollPauseUntil,
+                   s.finished, s.slot};
+}
 
 // The widest ink of one package-font glyph: a glyph lies within its advance,
 // and an advance is at most 120 (the package check, Package::checkFont()).
