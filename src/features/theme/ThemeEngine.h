@@ -241,9 +241,14 @@ struct Layer {
   uint8_t translationCount = 0;
   uint8_t font = 0;   // 1 + index into Theme::fonts; 0 is the built-in font
   uint8_t group = 0;  // bind.frame "group": frames per group, 0 = not grouped (the layer does not play)
-  bool hasFill = false, hasStroke = false, loop = true;
-  bool timeBound = false;   // some binding reads a time.* source
-  bool frameBound = false;  // an animation whose frame is picked by a value (bind.frame)
+  // The five flags are one byte. A bit-field has no default member initializer before C++20, so the constructor sets them; none of
+  // them can be passed as a reference (a function that takes `bool&` or `const bool&` is given a copy).
+  bool hasFill : 1;
+  bool hasStroke : 1;
+  bool loop : 1;         // an animation plays again after its last frame (the default)
+  bool timeBound : 1;    // some binding reads a time.* source
+  bool frameBound : 1;   // an animation whose frame is picked by a value (bind.frame)
+  Layer() : hasFill(false), hasStroke(false), loop(true), timeBound(false), frameBound(false) {}
 };
 // One language's text of a localized text layer.
 struct LocalizedText {
@@ -562,6 +567,6 @@ bool render(const Engine& engine, const std::vector<Rect>& dirty, Assets& assets
 // theme: change the number only on purpose, in the commit that changes the record.
 #if (defined(ARDUINO) && defined(SMALLTV_ESP8266)) || defined(SMALLTV_DEVICE_LAYOUT)
 static_assert(sizeof(void*) == 4, "the device layout is a 32-bit one");
-static_assert(sizeof(smalltv::Layer) == 84, "sizeof(Layer) changed: see the comment above");
+static_assert(sizeof(smalltv::Layer) == 80, "sizeof(Layer) changed: see the comment above");
 static_assert(sizeof(smalltv::LayerState) == 48, "sizeof(LayerState) changed: see the comment above");
 #endif
