@@ -215,11 +215,24 @@ uint8_t gfxFitSize(const char* s, int maxW, uint8_t maxSize) {
 }
 
 // ---------------------------------------------------------------------------
+// The text of the message screen and of the second line of the boot screen is
+// wrapped at spaces: 20 characters fill a line at size 2, and a longer text used to
+// run off the edge. No heap: the long messages are drawn when memory is short.
+static void gfxDrawWrapped(const char* msg) {
+  smalltv::WrapLine lines[smalltv::MSG_LINES];
+  const uint8_t n = smalltv::wrapLines(msg, smalltv::MSG_CHARS, lines, smalltv::MSG_LINES);
+  char line[smalltv::MSG_CHARS + 1];
+  for (uint8_t i = 0; i < n; i++) {
+    smalltv::wrapCopy(msg, lines[i], line);
+    gfxDrawCentered(line, smalltv::MSG_Y + i * smalltv::MSG_PITCH, 2, C_GRAY);
+  }
+}
+
 void gfxBoot(const char* line1, const char* line2) {
   if (!gfx) return;
   gfx->fillScreen(C_BLACK);
   gfxDrawCentered(line1, 95, 3, C_WHITE);
-  if (line2 && line2[0]) gfxDrawCentered(line2, 130, 2, C_GRAY);
+  gfxDrawWrapped(line2);
 }
 
 void gfxApInfo(const char* ssid, const char* pass, const char* ip, const char* why) {
@@ -259,16 +272,7 @@ void gfxMessage(const char* title, const char* msg, uint16_t titleColor) {
   if (!gfx) return;
   gfx->fillScreen(C_BLACK);
   gfxDrawCentered(title, 90, 3, titleColor);
-  // The message is wrapped at spaces: 20 characters fill a line at size 2, and a
-  // longer text used to run off the edge. No heap: the long messages are drawn
-  // when memory is short.
-  smalltv::WrapLine lines[smalltv::MSG_LINES];
-  const uint8_t n = smalltv::wrapLines(msg, smalltv::MSG_CHARS, lines, smalltv::MSG_LINES);
-  char line[smalltv::MSG_CHARS + 1];
-  for (uint8_t i = 0; i < n; i++) {
-    smalltv::wrapCopy(msg, lines[i], line);
-    gfxDrawCentered(line, smalltv::MSG_Y + i * smalltv::MSG_PITCH, 2, C_GRAY);
-  }
+  gfxDrawWrapped(msg);
 }
 
 // Persistent crash screen shown in safe mode (after an exception reset). Holds the
