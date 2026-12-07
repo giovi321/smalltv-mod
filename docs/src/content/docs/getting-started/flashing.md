@@ -127,6 +127,10 @@ Its stock update page accepts only `SDC2...` files and has a small OTA slot, so 
 2. When CAW Clock runs, open its web page, **System** tab, **Install a file**, and upload `smalltv-mod-firmware-c2-sdc2.bin`
 3. The device restarts into this firmware and opens the `SmallTV-Setup` portal, as in [Setup](/smalltv-mod/getting-started/setup/)
 
+:::tip
+If the stock update page says "Failed" after about a minute and the clock carries on as before, switch the stock firmware to a display mode without GIF animation and upload the installer again. One user saw the installer upload fail on two of three boards while a GIF played, and succeed after the switch ([#173](https://github.com/giovi321/smalltv-mod/issues/173)).
+:::
+
 :::caution
 Step 1 is one-way. The stock firmware is not published and the installer overwrites its partition table, so going back to it needs a backup read over the serial pads before step 1.
 :::
