@@ -369,13 +369,15 @@ class Fields {
     }
     return true;
   }
-  // `T` may be narrower than int (Layer stores 16-bit fields); the range
-  // check happens on the int, so `lo`..`hi` must fit in `T`.
+  // `T` may be narrower than int (Layer stores bytes and 16-bit fields); the
+  // range check happens on the int, so `lo`..`hi` must fit in `T`: a range
+  // that does not is refused before anything is stored, so that static_cast<T>
+  // below never wraps a number. (Every range the parser uses fits.)
   template <typename T>
   bool number(const char* key, int lo, int hi, T& value, bool required = true) const {
     auto v = object_[key];
     if (v.isNull() && !required) return true;
-    if (!v.is<int>() || v.as<int>() < lo || v.as<int>() > hi)
+    if (!rangeFits<T>(lo, hi) || !v.is<int>() || v.as<int>() < lo || v.as<int>() > hi)
       return fail(key, "expected an integer from " + std::to_string(lo) + " to " + std::to_string(hi));
     value = static_cast<T>(v.as<int>());
     return true;
@@ -1866,11 +1868,10 @@ std::string assetPath(const Layer& l, uint16_t frame) {
   snprintf(b, sizeof(b), "/%03u.png.sti", frame);
   return l.content + b;
 }
-// The one place a size is narrowed to the byte a ResolvedLayer keeps. A size is
-// never above 240 as the parser and the bindings leave it (a package font's `size` is
-// a byte), so this only matters for a Layer built by hand: it saturates at 0 and 255
-// and never wraps. When Layer's own sizes are bytes, this goes and the assignments
-// above and below become plain ones.
+// The one place a bound size is narrowed to the byte a ResolvedLayer keeps. A bound
+// size is never above 240 as resolveNumericBinding() leaves it, so this saturates at
+// 0 and 255 only as a guard, and never wraps. A Layer's own sizes are bytes already
+// and are assigned as they are.
 static uint8_t narrowToByte(int value) {
   return value < 0 ? 0 : value > 255 ? 255 : static_cast<uint8_t>(value);
 }
@@ -1884,16 +1885,16 @@ void Engine::resolveLayer(size_t index) {
   ResolvedLayer resolved;
   resolved.x = layer.x;
   resolved.y = layer.y;
-  resolved.width = narrowToByte(layer.width);
-  resolved.height = narrowToByte(layer.height);
+  resolved.width = layer.width;
+  resolved.height = layer.height;
   resolved.x2 = layer.x2;
   resolved.y2 = layer.y2;
-  resolved.radius = narrowToByte(layer.radius);
-  resolved.cornerRadius = narrowToByte(layer.cornerRadius);
-  resolved.size = narrowToByte(layer.size);
-  resolved.strokeWidth = narrowToByte(layer.strokeWidth);
-  resolved.scrollWidth = narrowToByte(layer.scroll.width);
-  resolved.scrollSpeed = narrowToByte(layer.scroll.speed);
+  resolved.radius = layer.radius;
+  resolved.cornerRadius = layer.cornerRadius;
+  resolved.size = layer.size;
+  resolved.strokeWidth = layer.strokeWidth;
+  resolved.scrollWidth = layer.scroll.width;
+  resolved.scrollSpeed = layer.scroll.speed;
   resolved.color = layer.color;
   resolved.fill = layer.fill;
   resolved.stroke = layer.stroke;

@@ -310,8 +310,9 @@ __attribute__((noinline)) bool Package::checkAssets(Theme& candidate, std::strin
         return false;
       }
       if (l.type == LayerType::Image) {
-        l.width = e.width;
-        l.height = e.height;
+        // A picture is at most 240 on a side (the check in readIndex()), so both fit the layer's bytes.
+        l.width = static_cast<uint8_t>(e.width);
+        l.height = static_cast<uint8_t>(e.height);
       } else if (l.width != e.width || l.height != e.height) {
         error = field + "frame dimensions do not match width/height: " + assetPath(l, frame);
         return false;
