@@ -1860,6 +1860,7 @@ static std::string expandTextWith(const std::string& value, const tm* t, const s
 // package: an image is exactly "<source>.sti", an animation frame is
 // "<source>/<3-digit frame>.png.sti" -- the same convention theme_pack.py
 // uses when building the container, so the two never drift apart.
+std::string Layer::content;
 std::string assetPath(const Layer& l, uint16_t frame) {
   if (l.type == LayerType::Image) return l.source + ".sti";
   char b[24];

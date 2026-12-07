@@ -203,6 +203,7 @@ uint16_t resolveColorBinding(const ColorBinding& binding, double value);
 // once the theme is parsed, and every running layer would carry it in RAM.
 struct Layer {
   std::string value, source;
+  static std::string content;   // only so that the tests of the next commit compile; a static member keeps the record's size
   LayerType type = LayerType::Text;
   Shape shape = Shape::Rectangle;
   Coord x = 0, y = 0, width = 0, height = 0, x2 = 0, y2 = 0, radius = 0;

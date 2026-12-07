@@ -1928,6 +1928,35 @@ static void testSlotsCounted() {
   }
   assert(sizeof(AssetSlot) == 20);
 }
+// A picture layer's path is not a text (issue #183, pull request 3). A text layer's text and a picture layer's path are one string
+// of the Layer, and the estimate counts only a text layer's: a 110-byte path next to a short text would be over 100 bytes of text
+// otherwise, in every picture layer.
+static void testPicturePathsAreNotText() {
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"est\",\"name\":\"Est\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  const int pictures = 8, texts = 3;
+  for (int i = 0; i < pictures + texts; ++i) {
+    if (i) json += ",";
+    const std::string path = "i/" + std::string(106, 'p') + char('a' + i % 26) + char('a' + i / 26);   // 110 bytes
+    if (i < pictures / 2) json += "{\"id\":\"p" + std::to_string(i) + "\",\"type\":\"image\",\"x\":0,\"y\":" + std::to_string(i) + ",\"source\":\"" + path + "\"}";
+    else if (i < pictures) json += "{\"id\":\"p" + std::to_string(i) + "\",\"type\":\"animation\",\"x\":0,\"y\":" + std::to_string(i) + ",\"width\":4,\"height\":4,\"source\":\"" +
+      path.substr(0, 100) + "\",\"frames\":2,\"fps\":1,\"loop\":true}";
+    else json += "{\"id\":\"t" + std::to_string(i) + "\",\"type\":\"text\",\"x\":0,\"y\":" + std::to_string(i) + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"word\"}";
+  }
+  json += "]}";
+  const Footprint f = footprint(json, true, 0);
+  printf("picture paths of 110 bytes (%d pictures, %d texts): engine adds %zu B, estimate %zu B\n", pictures, texts, f.measured, f.predicted);
+  expectEstimate("pictures with long paths, short texts", f);
+  // The same layers with a short path cost the engine the same, and the estimate says so.
+  std::string shortJson = json;
+  for (size_t at = shortJson.find("i/ppp"); at != std::string::npos; at = shortJson.find("i/ppp", at + 1)) {
+    size_t end = shortJson.find('"', at);
+    shortJson.replace(at, end - at, "i/p");
+  }
+  const Footprint g = footprint(shortJson, true, 0);
+  assert(g.measured == f.measured);
+  assert(g.predicted == f.predicted);
+}
 
 // ---- The text list and the schedule list of the engine (#183, PR 2) ----
 //
@@ -2057,6 +2086,7 @@ int main(int argc, char** argv) {
   testEstimate();
   testSlotsCounted();
   testStateLists();
+  testPicturePathsAreNotText();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.
   if (sizeof(ShowRule) > 40) fprintf(stderr, "sizeof(ShowRule) %zu\n", sizeof(ShowRule));

@@ -21,6 +21,9 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 # What a theme draws: hashes of the frames of 70 scenarios, recorded before the Layer record was made smaller (issue #183, pull request 3).
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_frames.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-frames-tests
 /tmp/smalltv-theme-layer-frames-tests
+# The Layer record: what a parsed layer keeps, in the form of the smaller record. 32-bit with double alignment, so sizeof() is the device's.
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_record.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-record-tests
+/tmp/smalltv-theme-layer-record-tests
 c++ -std=c++11 -Wall -Wextra -Werror -g -pthread -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_data.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-data-tests
 /tmp/smalltv-theme-data-tests
 # The allocator that holds a data reply's parse to a ceiling.
