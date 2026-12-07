@@ -12,6 +12,9 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 /tmp/smalltv-theme-text-tokens-tests
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_frame.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-frame-tests
 /tmp/smalltv-theme-frame-tests
+# Frame hashes recorded before the per-layer state was restructured (passes before and after).
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_state_frames.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-state-frames-tests
+/tmp/smalltv-theme-state-frames-tests
 c++ -std=c++11 -Wall -Wextra -Werror -g -pthread -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_data.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-data-tests
 /tmp/smalltv-theme-data-tests
 # The allocator that holds a data reply's parse to a ceiling.
