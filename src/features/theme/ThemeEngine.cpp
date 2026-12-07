@@ -2449,11 +2449,11 @@ std::vector<Rect> Engine::update(uint32_t now, const tm* time) {
     // repainted apart, since their union would also cover everything between.
     if (changed && !full_) {
       if (l.type == LayerType::Shape && rotationShape(l.shape)) {
-        addDirty(dirty, s.bounds);
+        addDirty(dirty, s.bounds.rect());
         addDirty(dirty, next);
-      } else addDirty(dirty, unite(s.bounds, next));
+      } else addDirty(dirty, unite(s.bounds.rect(), next));
     }
-    s.bounds = next;
+    s.bounds = Box::from(next);
   }
   if (full_) {
     dirty.assign(1, Rect(0, 0, 240, 240));
@@ -2550,6 +2550,14 @@ static bool scrollContentColumn(const Layer& l, int scrollOffset, int textWidth,
   contentX = local + scrollOffset;
   return contentX < textWidth;
 }
+// The x of the first column of a text layer's text. For a text that does not scroll it is where
+// the text's Rect began (bounds()): the layer's x less its anchor's share of the text's width.
+// It is worked out from those and not read from the stored box, because the box of a text wider
+// than 16 bits is cut (Box) and its left edge is then not where the text begins. A scrolling
+// text's box is its viewport, which is small and kept as it is.
+static int textOriginX(const Layer& l, const LayerState& s, int textWidth) {
+  return l.scroll.enabled ? s.bounds.x : s.resolved.x - textWidth * l.anchorX / 2;
+}
 // Draws the part `r` (one row) of a text layer in a package font into
 // `pixels`, which starts at r.x. Every glyph's ink lies within its advance
 // (the package check makes sure), so walking the advances from the left
@@ -2567,12 +2575,12 @@ __attribute__((noinline)) static bool fontRow(const Engine& e, const Layer& l, c
   if (handle == InvalidAsset) return false;
   const std::string& text = e.textOf(s);
   const int scrollOffset = l.scroll.enabled ? e.scrollOf(s).scrollOffset : 0;
-  const int width = textPixelWidth(theme, l, s.resolved.size, text), line = r.y - s.bounds.y;
+  const int width = textPixelWidth(theme, l, s.resolved.size, text), line = r.y - s.bounds.y, originX = textOriginX(l, s, width);
   size_t index = 0, loaded = SIZE_MAX;
   int pen = 0, left = 0, inked = 0;
   for (int x = r.x; x < r.x + r.w; ++x) {
     int contentX = 0;
-    if (!scrollContentColumn(l, scrollOffset, width, x - s.bounds.x, contentX)) continue;
+    if (!scrollContentColumn(l, scrollOffset, width, x - originX, contentX)) continue;
     if (contentX < pen) {   // the next copy of a looping scroll
       index = 0;
       pen = 0;
@@ -2606,7 +2614,7 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
       for (size_t i = 0; i < e.theme().layers.size(); ++i) {
         const auto& l = e.theme().layers[i];
         const LayerState& s = e.layerState(i);
-        Rect r = intersect(s.bounds, Rect(region.x, y, region.w, 1));
+        Rect r = intersect(s.bounds.rect(), Rect(region.x, y, region.w, 1));
         if (r.empty()) continue;
         if (l.type == LayerType::Image || l.type == LayerType::Animation) {
           // Assets stream by row too: only the `r.w` pixels this dirty region
@@ -2627,9 +2635,12 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
         // A text layer's own text and scroll position, found once for the row.
         const std::string* text = nullptr;
         int scrollOffset = 0;
+        int textWidth = 0, originX = s.bounds.x;
         if (l.type == LayerType::Text) {
           text = &e.textOf(s);
           if (l.scroll.enabled) scrollOffset = e.scrollOf(s).scrollOffset;
+          textWidth = textPixelWidth(e.theme(), l, s.resolved.size, *text);
+          originX = textOriginX(l, s, textWidth);
         }
         // The rotation shapes' per-row setup: one sine for a whole row of
         // pixels instead of one per pixel.
@@ -2650,9 +2661,9 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
             // 6-wide cell (col, with column 5 always blank as spacing), and
             // which row within the glyph (scaled from pixel row to the font's
             // fixed 8-row bitmap by `resolved.size`).
-            const int cell = (s.resolved.size * 6 + 7) / 8, local = x - s.bounds.x;
+            const int cell = (s.resolved.size * 6 + 7) / 8, local = x - originX;
             int contentX = 0;
-            if (scrollContentColumn(l, scrollOffset, textPixelWidth(e.theme(), l, s.resolved.size, *text), local, contentX)) {
+            if (scrollContentColumn(l, scrollOffset, textWidth, local, contentX)) {
               const int col = (contentX % cell) * 6 / cell, charIndex = contentX / cell;
               const int row = (y - s.bounds.y) * 8 / s.resolved.size;
               draw = col < 5 && charIndex < static_cast<int>(text->size()) &&

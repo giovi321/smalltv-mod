@@ -42,16 +42,32 @@ struct Rect {
 };
 Rect intersect(Rect a, Rect b);
 Rect unite(Rect a, Rect b);
-// The box a layer last painted, kept for every layer of a running theme. (A stand-in: the same four
-// ints as a Rect, until the box is kept in 16 bits.)
+// The box a layer last painted, which every layer of a running theme keeps: a Rect in four 16-bit
+// numbers. Everything but a very wide text is a few hundred pixels at most, and is kept as it is. A
+// text can be wider than 16 bits (25 data tokens of 31 characters at size 96 are 56,000 pixels), and
+// its box is then cut to a window of -16384 to 16383 on each axis. The window holds the whole canvas,
+// so what the box covers of 0..240 is what the Rect covered, whichever end the text is anchored at;
+// a box never wraps. This is the one place a box is narrowed.
 struct Box {
-  int x = 0, y = 0, w = 0, h = 0;
+  int16_t x = 0, y = 0, w = 0, h = 0;
+  static constexpr int Low = -16384, High = 16383;
   static Box from(Rect r) {
     Box box;
-    box.x = r.x; box.y = r.y; box.w = r.w; box.h = r.h;
+    cut(r.x, r.w, box.x, box.w);
+    cut(r.y, r.h, box.y, box.h);
     return box;
   }
   Rect rect() const { return Rect(x, y, w, h); }
+ private:
+  // One axis: from `at` for `length`, as far as it lies in the window; a box with no length stays
+  // where it is (an empty one keeps its place, which a union with it ignores).
+  static void cut(int at, int length, int16_t& outAt, int16_t& outLength) {
+    const int begin = at < Low ? Low : at > High ? High : at;
+    int end = at + length;
+    if (end > High) end = High;
+    outAt = static_cast<int16_t>(begin);
+    outLength = static_cast<int16_t>(length > 0 && end > begin ? end - begin : 0);
+  }
 };
 bool validId(const std::string& id);
 bool validPath(const std::string& path);
@@ -362,7 +378,7 @@ static_assert(MaxLayers <= NoSlot, "a slot number must fit a byte and leave NoSl
 // layers, and a layer finds its entry by a slot number.
 struct LayerState {
   uint16_t frame = 0;
-  Rect bounds;
+  Box bounds;
   ResolvedLayer resolved;
   uint32_t lastMs = 0, phase = 0;
   // A text layer: which of Engine's texts is the layer's, NoSlot for any other layer.
@@ -460,7 +476,7 @@ inline LayerView LayerStates::operator[](size_t index) const {
   static const ScrollState atRest;
   const LayerState& s = engine_->layerState(index);
   const ScrollState& scroll = s.scrollSlot == NoSlot ? atRest : engine_->scrollOf(s);
-  return LayerView{s.textSlot == NoSlot ? noText : engine_->textOf(s), s.frame, s.bounds, s.resolved, s.lastMs, s.phase,
+  return LayerView{s.textSlot == NoSlot ? noText : engine_->textOf(s), s.frame, s.bounds.rect(), s.resolved, s.lastMs, s.phase,
                    scroll.scrollOffset, scroll.scrollDirection, scroll.scrollPhase, scroll.scrollLastMs, scroll.scrollPauseUntil,
                    s.finished, s.slot};
 }

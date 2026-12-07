@@ -362,7 +362,8 @@ static void testBoxRepresentation() {
   for (const Rect& r : {Rect(-100000, -5, 300000, 70000), Rect(40000, 0, 70000, 10), Rect(-40000, 0, 10, 10), Rect(0, 0, 100000, 100000)}) {
     const Box box = Box::from(r);
     ++checks;
-    if (box.w < 0 || box.h < 0 || box.x < -32768 || box.x > 32767 || box.w > 32767 || box.h > 32767 || box.x + box.w > 32767 + 1) {
+    const long left = box.x, right = long(box.x) + box.w, top = box.y, bottom = long(box.y) + box.h;
+    if (box.w < 0 || box.h < 0 || left < -16384 || right > 16383 || top < -16384 || bottom > 16383) {
       std::fprintf(stderr, "a box of (%d,%d,%d,%d) is (%d,%d,%d,%d)\n", r.x, r.y, r.w, r.h, box.x, box.y, box.w, box.h);
       ++failures;
     }
