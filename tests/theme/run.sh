@@ -12,6 +12,12 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 /tmp/smalltv-theme-text-tokens-tests
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_frame.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-frame-tests
 /tmp/smalltv-theme-frame-tests
+# Frame hashes recorded before the per-layer state was restructured (passes before and after).
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_state_frames.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-state-frames-tests
+/tmp/smalltv-theme-state-frames-tests
+# What a layer keeps while it runs: its own text and its own scroll schedule, found through a slot.
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_state.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-state-tests
+/tmp/smalltv-theme-layer-state-tests
 c++ -std=c++11 -Wall -Wextra -Werror -g -pthread -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_data.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-data-tests
 /tmp/smalltv-theme-data-tests
 # The allocator that holds a data reply's parse to a ceiling.
@@ -35,6 +41,8 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -DEXPECT_DOUBLE_JSON=1 -Isrc/features/th
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_blend_row.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-blend-row-tests
 /tmp/smalltv-theme-blend-row-tests
 sh tests/theme/check_render_stack.sh
+# The size check at the end of ThemeEngine.h fires on a wrong number, and only on the device layout.
+sh tests/theme/check_record_sizes.sh
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_language.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-language-tests
 /tmp/smalltv-theme-language-tests
 /tmp/smalltv-theme-validation-tests
@@ -76,14 +84,24 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme
 # one more layer costs stays in its bound, and the load peak is printed.
 c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=40 -DEXPECTED_MAX_LAYERS=40 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_memory.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-memory-40-tests
 /tmp/smalltv-theme-memory-40-tests
-# The Wi-Fi reserve: the largest test packages (32 and 31 layers of 128
-# characters) must leave less than the reserve, so they are refused. Since the
-# heap buffers moved off the static RAM (#139, #141) the 32 x 65 package of
-# the #132 report leaves about 8 KB and is let through (DeviceFreeLow in
-# test_memory.cpp).
+# The Wi-Fi reserve: the largest test package must leave less than the
+# reserve, so it is refused. It was the 32 x 128 package (32 layers of 128
+# characters), with the 31 x 128 one; since a layer's text, scroll schedule
+# and box moved out of its state or got smaller (#183) those two leave a little
+# more than the reserve at the high end of the model, so the package is now the
+# one of 40 layers of 128 characters, in the build that allows 40 layers (the
+# generator takes 32 at most: it is told 40 here). Since the heap buffers moved
+# off the static RAM (#139, #141) the 32 x 65 package of the #132 report
+# leaves about 8 KB and is let through (DeviceFreeLow in test_memory.cpp).
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-32x128.stheme 32 128
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-31x128.stheme 31 128
-/tmp/smalltv-theme-memory-tests --below-reserve /tmp/smalltv-oom-32x128.stheme /tmp/smalltv-oom-31x128.stheme
+python3 -c "
+import sys
+sys.path.insert(0, 'tools')
+import make_oom_theme as m
+m.MAX_LAYERS = 40
+open('/tmp/smalltv-oom-40x128.stheme', 'wb').write(m.build(40, 128))"
+/tmp/smalltv-theme-memory-40-tests --below-reserve /tmp/smalltv-oom-40x128.stheme
 # The check before the engine builds a theme (#132): the estimate of what the
 # engine adds, against what it adds, for the measurement series (26 x 12 up to
 # 32 x 65, and 26 x 128 up to 32 x 128) and the bundled themes; the packages
@@ -96,7 +114,7 @@ for s in 26x12 32x12 32x20 32x28 32x36 32x40 32x50 32x55 32x60 32x64 32x65 26x12
 done
 BUNDLED="examples/themes/pixel-room.stheme examples/themes/live-status.stheme examples/themes/terminal-ops.stheme"
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
-/tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-32x128.stheme /tmp/smalltv-oom-31x128.stheme
+/tmp/smalltv-theme-memory-40-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
 # The theme list and delete with a short heap (UP26): the 32 x 65, 26 x 128 and
 # 32 x 12 packages from the series above, with the heap capped at what a device

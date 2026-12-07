@@ -4,9 +4,10 @@
 // (tests/theme/test_memory.cpp, "estimate").
 //
 // The parse leaves a Theme. Engine::setTheme() then builds one LayerState for
-// every layer and one AssetSlot (20 bytes) for every image or animation layer,
-// and the first update() expands the text of every text layer
-// into a string of its own. Together that is most of what a running theme
+// every layer, one AssetSlot (20 bytes) for every image or animation layer,
+// one string (24 bytes) for every text layer and one ScrollState (20 bytes) for
+// every scrolling text layer, and the first update() expands the text of every
+// text layer into its string, which grows on the heap past 15 characters. Together that is most of what a running theme
 // holds, and the ESP8266 has no room to find out by trying: a theme that takes
 // the heap under the Wi-Fi reserve (WifiReserve.h) can crash the device inside
 // the SDK before any later check runs. So the firmware asks first
@@ -81,28 +82,42 @@ inline size_t expandedLengthBound(const std::string& value) {
   return length;
 }
 
+// What a BlockList of `count` elements takes when it was reserved for exactly
+// that many (Engine::setTheme() does): a vector of blocks, and each block exactly
+// as big as it is reserved (the last one holds what is left). An empty list takes nothing.
+template <class T>
+inline size_t blockListBytes(size_t count) {
+  if (!count) return 0;
+  constexpr size_t PerBlock = BlockList<T>::PerBlock;
+  const size_t blocks = (count + PerBlock - 1) / PerBlock;
+  size_t bytes = heapCharge(blocks * sizeof(std::vector<T>)) + count / PerBlock * heapCharge(PerBlock * sizeof(T));
+  if (count % PerBlock) bytes += heapCharge(count % PerBlock * sizeof(T));
+  return bytes;
+}
+
 // What the engine adds to `theme` (parsed, not yet given to the engine): the
-// states of the layers in their blocks, the header slots of the picture
-// layers (one block), the texts that outgrow a string's own room, and the
-// dirty list of the first frame.
+// states of the layers in their blocks, the texts of the text layers and the
+// schedules of the scrolling ones (a list each, with an entry only for those
+// layers), the header slots of the picture layers (one block), the texts that
+// outgrow a string's own room, and the dirty list of the first frame.
 inline size_t engineBytes(const Theme& theme) {
   size_t bytes = 0;
   const size_t layers = theme.layers.size();
   // Engine::setTheme() makes one AssetSlot for each image or animation layer,
   // in one block of exactly that many. A text or shape layer has none.
-  size_t pictures = 0;
-  for (size_t i = 0; i < layers; ++i)
-    if (theme.layers[i].type == LayerType::Image || theme.layers[i].type == LayerType::Animation) ++pictures;
-  if (pictures) bytes += heapCharge(pictures * sizeof(AssetSlot));
-  if (layers) {
-    // BlockList<LayerState>: a vector of blocks, and each block exactly as big
-    // as it is reserved (the last one holds what is left).
-    constexpr size_t PerBlock = BlockList<LayerState>::PerBlock;
-    const size_t blocks = (layers + PerBlock - 1) / PerBlock;
-    bytes += heapCharge(blocks * sizeof(std::vector<LayerState>));
-    bytes += layers / PerBlock * heapCharge(PerBlock * sizeof(LayerState));
-    if (layers % PerBlock) bytes += heapCharge(layers % PerBlock * sizeof(LayerState));
+  // It makes one string for each text layer and one ScrollState for each
+  // text layer that scrolls, in a BlockList each.
+  size_t pictures = 0, texts = 0, scrolling = 0;
+  for (size_t i = 0; i < layers; ++i) {
+    const Layer& layer = theme.layers[i];
+    if (layer.type == LayerType::Image || layer.type == LayerType::Animation) ++pictures;
+    if (layer.type == LayerType::Text) {
+      ++texts;
+      if (layer.scroll.enabled) ++scrolling;
+    }
   }
+  if (pictures) bytes += heapCharge(pictures * sizeof(AssetSlot));
+  bytes += blockListBytes<LayerState>(layers) + blockListBytes<std::string>(texts) + blockListBytes<ScrollState>(scrolling);
   for (size_t i = 0; i < layers; ++i) {
     const Layer& layer = theme.layers[i];
     if (layer.type != LayerType::Text) continue;

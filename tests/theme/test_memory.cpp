@@ -1872,14 +1872,41 @@ static std::string pictureManifest(int pictures, int texts) {
   }
   return json + "]}";
 }
+// A manifest with one letter for each layer: s a rectangle, t a text of `length` characters,
+// l a text with a loop scroll, b a text with a bounce scroll, p an image.
+static std::string kindsManifest(const std::string& kinds, size_t length = 4) {
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"est\",\"name\":\"Est\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  for (size_t i = 0; i < kinds.size(); ++i) {
+    if (i) json += ",";
+    const std::string id = "\"id\":\"k" + std::to_string(i) + "\",", at = "\"x\":" + std::to_string(i % 200) + ",\"y\":" + std::to_string(i * 5 % 200);
+    switch (kinds[i]) {
+      case 's': json += "{" + id + "\"type\":\"shape\",\"shape\":\"rectangle\"," + at + ",\"width\":2,\"height\":2,\"fill\":\"#ffffff\"}"; break;
+      case 'p': json += "{" + id + "\"type\":\"image\"," + at + ",\"source\":\"i" + std::to_string(i) + ".png\"}"; break;
+      default: {
+        json += "{" + id + "\"type\":\"text\"," + at + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"" + std::string(length, 'z') + "\"";
+        if (kinds[i] == 'l') json += ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"loop\",\"pause\":500,\"gap\":10}";
+        if (kinds[i] == 'b') json += ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"bounce\",\"pause\":500}";
+        json += "}";
+      }
+    }
+  }
+  return json + "]}";
+}
+static std::string repeated(const char* pattern, size_t count) {
+  std::string out;
+  for (size_t i = 0; i < count; ++i) out += pattern[i % strlen(pattern)];
+  return out;
+}
 static void testSlotsCounted() {
   // The estimate against the parse and setTheme() alone (footprint()): the slots are
   // allocated by setTheme(), so the measurement holds them without a package.
   expectEstimate("1 picture layer, 3 texts", footprint(pictureManifest(1, 3), true, 0));
   expectEstimate("5 picture layers, 10 texts", footprint(pictureManifest(5, 10), true, 0));
   expectEstimate("all picture layers", footprint(pictureManifest(int(MaxLayers), 0), true, 0));
-  // 32 picture layers hold 648 B more than 32 text layers of a short word (one block of 32 slots).
-  assert(MaxLayers != 32 || footprint(pictureManifest(32, 0), true, 0).measured - footprint(pictureManifest(0, 32), true, 0).measured == 648);
+  // 32 picture layers hold 648 B more than 32 rectangles (one block of 32 slots). (Not text layers
+  // any more: those have a list of their own, one string each.)
+  assert(MaxLayers != 32 || footprint(kindsManifest(std::string(32, 'p')), true, 0).measured - footprint(kindsManifest(std::string(32, 's')), true, 0).measured == 648);
   // The heap charge of N slots written out: 20 bytes each, 4 bytes of header,
   // whole blocks of 8: 1 -> 24, 5 -> 104, 8 -> 168, 32 -> 648.
   const struct { int layers, pictures; size_t charge; } cases[] = {
@@ -1900,6 +1927,88 @@ static void testSlotsCounted() {
     assert(without.predicted - size_t(without.added) <= 8);
   }
   assert(sizeof(AssetSlot) == 20);
+}
+
+// ---- The text list and the schedule list of the engine (#183, PR 2) ----
+//
+// A running theme holds one LayerState for every layer. The text of a text layer
+// and the schedule of a scrolling text layer are not in it: they sit in lists
+// (Engine::texts_, Engine::scrolls_) that have an entry only for the layers
+// that need one, in blocks like the states. engineBytes() must count both lists in
+// the same change that makes them. Each case below measures the engine with
+// the parse and setTheme() and a first update() (footprint()), and holds the
+// estimate to what the heap holds: never under it and, for short texts, at
+// most 8 bytes over, so a term that counts too little or too much fails here.
+// A case that fails is counted and reported, and testStateLists() fails at its end, so one run shows every case.
+static int listFailures = 0;
+static void expectBytes(const char* what, long got, long want) {
+  ++estimateCases;
+  printf("lists: %-52s %6ld B\n", what, got);
+  if (got != want) {
+    fprintf(stderr, "lists %s: got %ld B, expected %ld B\n", what, got, want);
+    ++listFailures;
+  }
+}
+// The estimate against the heap, for layers whose text has no token: never under, and at most 8 bytes over.
+static void expectTight(const char* what, const Footprint& f) {
+  ++estimateCases;
+  printf("lists: %-52s engine adds %5zu B, estimate %5zu B\n", what, f.measured, f.predicted);
+  if (f.predicted < f.measured || f.predicted - f.measured > 8) {
+    fprintf(stderr, "lists %s: predicted %zu B, measured %zu B\n", what, f.predicted, f.measured);
+    ++listFailures;
+  }
+}
+static void testStateLists() {
+  // The record of a layer's state: its text (24 B) and its scroll schedule (20 B) are no longer in it.
+  ++estimateCases;
+  printf("lists: sizeof(LayerState) %zu, sizeof(ResolvedLayer) %zu\n", sizeof(LayerState), sizeof(ResolvedLayer));
+  if (sizeof(LayerState) > 48) {
+    fprintf(stderr, "lists: sizeof(LayerState) %zu, expected at most 48\n", sizeof(LayerState));
+    ++listFailures;
+  }
+  // The resolved values: 4 coordinates of 16 bits, 8 sizes of one byte, 3 colours, one flag.
+  if (sizeof(ResolvedLayer) > 24) {
+    fprintf(stderr, "lists: sizeof(ResolvedLayer) %zu, expected at most 24\n", sizeof(ResolvedLayer));
+    ++listFailures;
+  }
+  // 20 shapes and 2 texts: the text list holds 2 entries, not 22. Its block is one index entry (12 B, charged 16) and
+  // 2 strings of 24 B (48 B, charged 56): 72 B more than the same theme with 22 shapes.
+  const Footprint shapes = footprint(kindsManifest(std::string(22, 's')), true, 0);
+  const Footprint twoTexts = footprint(kindsManifest(std::string(20, 's') + "tt"), true, 0);
+  expectBytes("20 shapes + 2 texts: the text list", long(twoTexts.measured) - long(shapes.measured), 72);
+  expectBytes("22 shapes: the engine adds", long(shapes.measured), 1200 - 72);
+  expectBytes("20 shapes + 2 texts: the engine adds", long(twoTexts.measured), 1200);
+  expectTight("22 shapes", shapes);
+  expectTight("20 shapes + 2 texts", twoTexts);
+  // Many texts: 32 texts are one block of 768 B (charged 776) and its index (16).
+  const std::string texts32 = std::string(32, 't');
+  const Footprint manyTexts = footprint(kindsManifest(texts32), true, 0), manyShapes = footprint(kindsManifest(std::string(32, 's')), true, 0);
+  expectBytes("32 texts instead of 32 shapes: the text list", long(manyTexts.measured) - long(manyShapes.measured), 792);
+  expectTight("32 texts", manyTexts);
+  expectTight("32 shapes", manyShapes);
+  // Scrolling layers among plain texts: a schedule is 20 B, in blocks of 38: 4 of them are one index entry (16) and 80 B (charged 88).
+  const std::string plain8 = "tttttttt", scrolling8 = "tlbtlbtt";
+  expectBytes("8 texts, 4 of them scrolling: the schedule list",
+              long(footprint(kindsManifest(scrolling8), true, 0).measured) - long(footprint(kindsManifest(plain8), true, 0).measured), 16 + 88);
+  expectBytes("32 scrolling texts: the schedule list",
+              long(footprint(kindsManifest(repeated("lb", 32)), true, 0).measured) - long(footprint(kindsManifest(texts32), true, 0).measured), 16 + 648);
+  expectTight("8 texts, 4 of them scrolling", footprint(kindsManifest(scrolling8), true, 0));
+  expectTight("32 scrolling texts", footprint(kindsManifest(repeated("lb", 32)), true, 0));
+  expectTight("loop and bounce among plain texts, 24 layers", footprint(kindsManifest(repeated("tltbtt", 24)), true, 0));
+  // Pictures among texts and shapes.
+  expectTight("pictures, shapes and texts, 20 layers", footprint(kindsManifest(repeated("pstp", 20)), true, 0));
+  expectTight("pictures and scrolling texts, 16 layers", footprint(kindsManifest(repeated("plpb", 16)), true, 0));
+  // A mix at the layer limit, short texts and longer ones.
+  expectTight("a mix at MaxLayers", footprint(kindsManifest(repeated("tsplbtssb", MaxLayers)), true, 0));
+  expectTight("a mix at MaxLayers, 20 characters", footprint(kindsManifest(repeated("tsplbtssb", MaxLayers), 20), true, 0));
+  // The steps at which a text outgrows its string: 15, 16, 30 and 31 characters, plain and scrolling.
+  for (size_t length : {size_t(15), size_t(16), size_t(30), size_t(31)}) {
+    expectTight(("8 texts of " + std::to_string(length) + " characters").c_str(), footprint(kindsManifest("tttttttt", length), true, 0));
+    expectTight(("4 scrolling texts of " + std::to_string(length) + " characters").c_str(), footprint(kindsManifest("lblb", length), true, 0));
+    expectEstimate(("6 mixed texts of " + std::to_string(length) + " characters").c_str(), footprint(kindsManifest("tlsbpt", length), true, 0));
+  }
+  if (listFailures) fprintf(stderr, "lists: %d cases failed\n", listFailures);
+  assert(listFailures == 0);
 }
 
 int main(int argc, char** argv) {
@@ -1947,6 +2056,7 @@ int main(int argc, char** argv) {
   testModelArithmetic();
   testEstimate();
   testSlotsCounted();
+  testStateLists();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.
   if (sizeof(ShowRule) > 40) fprintf(stderr, "sizeof(ShowRule) %zu\n", sizeof(ShowRule));
