@@ -539,3 +539,11 @@ class Display {
 // Rebuilds each dirty row in layer order; no display readback or full framebuffer.
 bool render(const Engine& engine, const std::vector<Rect>& dirty, Assets& assets, Display& display);
 }
+
+// The records a running theme holds once for every layer, on the device. A byte more is paid for by every layer of every
+// theme: change the number only on purpose, in the commit that changes the record.
+#if (defined(ARDUINO) && defined(SMALLTV_ESP8266)) || defined(SMALLTV_DEVICE_LAYOUT)
+static_assert(sizeof(void*) == 4, "the device layout is a 32-bit one");
+static_assert(sizeof(smalltv::Layer) == 120, "sizeof(Layer) changed: see the comment above");
+static_assert(sizeof(smalltv::LayerState) == 48, "sizeof(LayerState) changed: see the comment above");
+#endif
