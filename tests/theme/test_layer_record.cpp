@@ -522,8 +522,9 @@ static void testRangeFits() {
   expectNumber("rangeFits<int>(-2147483647 - 1, 2147483647)", rangeFits<int>(-2147483647 - 1, 2147483647), 1);
   expectNumber("rangeFits<int>(0, 1000)", rangeFits<int>(0, 1000), 1);
   // It is a constant expression, so a template argument or a static_assert can use it.
-  static_assert(rangeFits<uint8_t>(1, 240), "constexpr");
+  constexpr bool fitsAByte = rangeFits<uint8_t>(1, 240);
   constexpr bool tooWide = rangeFits<uint8_t>(1, 241 + 15);
+  expectNumber("rangeFits<uint8_t>(1, 240), as a constant", fitsAByte, 1);
   expectNumber("rangeFits<uint8_t>(1, 256), as a constant", tooWide, 0);
 }
 
