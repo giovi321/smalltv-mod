@@ -1,14 +1,17 @@
-// MessageWrap.h - where a long message on the message screen breaks into lines.
+// MessageWrap.h - where a long message on the message screen, or the second line
+// of the boot screen, breaks into lines.
 //
 // Pure logic: no Arduino headers, no String, no heap, so the native tests can
 // run it. The long wait and refusal texts of the theme mode are drawn exactly
 // when the heap is short, and the loop stack is nearly full, so the code that
 // draws them must not allocate. A line is a small record that points into the
-// original text; nothing is copied until gfxMessage() draws it.
+// original text; nothing is copied until gfxDrawWrapped() draws it (it serves
+// gfxMessage() and gfxBoot()).
 //
 // The built-in font is 6x8 px, scaled by the text size. At size 2 a character
 // is 12 px wide, so 20 of them fill the 240 px screen; a longer text used to
-// start at the left edge and run off the right one.
+// start at the left edge and run off the right one. The boot screen has the same
+// limit: its second line can be "WiFi: <name>" (up to 47 characters).
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
