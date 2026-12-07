@@ -41,6 +41,8 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -DEXPECT_DOUBLE_JSON=1 -Isrc/features/th
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_blend_row.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-blend-row-tests
 /tmp/smalltv-theme-blend-row-tests
 sh tests/theme/check_render_stack.sh
+# The size check at the end of ThemeEngine.h fires on a wrong number, and only on the device layout.
+sh tests/theme/check_record_sizes.sh
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_language.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-language-tests
 /tmp/smalltv-theme-language-tests
 /tmp/smalltv-theme-validation-tests
