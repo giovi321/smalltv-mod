@@ -22,8 +22,11 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_frames.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-frames-tests
 /tmp/smalltv-theme-layer-frames-tests
 # The Layer record: what a parsed layer keeps, in the form of the smaller record. 32-bit with double alignment, so sizeof() is the device's.
-c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_record.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-record-tests
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_record.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-record-tests
 /tmp/smalltv-theme-layer-record-tests
+# The guard of Fields::number(): a range that does not fit the narrow field is refused before it is stored (the test includes the parser's source).
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_number_guard.cpp -o /tmp/smalltv-theme-number-guard-tests
+/tmp/smalltv-theme-number-guard-tests
 c++ -std=c++11 -Wall -Wextra -Werror -g -pthread -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_data.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-data-tests
 /tmp/smalltv-theme-data-tests
 # The allocator that holds a data reply's parse to a ceiling.

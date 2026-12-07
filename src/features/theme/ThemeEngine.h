@@ -77,6 +77,9 @@ bool validPath(const std::string& path);
 // keeps every layer and its state in RAM, and on the ESP8266 the 16-bit
 // fields and 1-byte enums are what leave room for the web server and WiFi.
 using Coord = int16_t;
+// True when every integer from `lo` to `hi` fits `T`. (A stub that says yes, until the code that makes a field narrower.)
+template <typename T>
+constexpr bool rangeFits(long, long) { return true; }
 
 enum class LayerType : uint8_t { Text, Image, Animation, Shape };
 // Arc, Hand and Ticks are spec 2 (#31). Angles are whole degrees, 0 at 12 o'clock
