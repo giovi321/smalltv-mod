@@ -364,6 +364,10 @@ class Engine {
   std::vector<Rect> update(uint32_t now, const tm* time);
   const Theme& theme() const { return theme_; }
   const BlockList<LayerState>& states() const { return states_; }
+  // How many texts and how many scroll schedules the engine holds. Every layer has a string and a schedule
+  // in its state, so both are the number of layers (stand-ins, until the lists exist).
+  size_t textCount() const { return states_.size(); }
+  size_t scrollCount() const { return states_.size(); }
   // One slot for every image or animation layer (LayerState::slot says which),
   // empty after setTheme(): render() hands each layer's slot to the asset
   // provider, which keeps the header of the file the layer draws now in it.
