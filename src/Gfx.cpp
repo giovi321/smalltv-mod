@@ -2,6 +2,7 @@
 #include "Platform.h"
 #include "SunTimes.h"
 #include "BacklightPlan.h"
+#include "MessageWrap.h"
 #include <Arduino_GFX_Library.h>
 #include <SPI.h>
 #if !defined(SMALLTV_FAMILY_ESP32)
@@ -258,7 +259,16 @@ void gfxMessage(const char* title, const char* msg, uint16_t titleColor) {
   if (!gfx) return;
   gfx->fillScreen(C_BLACK);
   gfxDrawCentered(title, 90, 3, titleColor);
-  if (msg && msg[0]) gfxDrawCentered(msg, 130, 2, C_GRAY);
+  // The message is wrapped at spaces: 20 characters fill a line at size 2, and a
+  // longer text used to run off the edge. No heap: the long messages are drawn
+  // when memory is short.
+  smalltv::WrapLine lines[smalltv::MSG_LINES];
+  const uint8_t n = smalltv::wrapLines(msg, smalltv::MSG_CHARS, lines, smalltv::MSG_LINES);
+  char line[smalltv::MSG_CHARS + 1];
+  for (uint8_t i = 0; i < n; i++) {
+    smalltv::wrapCopy(msg, lines[i], line);
+    gfxDrawCentered(line, smalltv::MSG_Y + i * smalltv::MSG_PITCH, 2, C_GRAY);
+  }
 }
 
 // Persistent crash screen shown in safe mode (after an exception reset). Holds the
