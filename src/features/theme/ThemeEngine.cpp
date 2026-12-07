@@ -2596,6 +2596,29 @@ __attribute__((noinline)) static bool fontRow(const Engine& e, const Layer& l, c
   }
   return true;
 }
+// Draws the part `r` (one row) of a text layer in the built-in font into `pixels`, which
+// starts at r.x. `local` is the pixel's position within the text's origin; scrollContentColumn
+// maps it to `contentX`, its position within the full expanded text, or reports "no ink here"
+// for a loop mode's inter-copy gap. From there it is an ordinary glyph-cell lookup: which
+// character (charIndex), which column within its 6-wide cell (col, with column 5 always blank
+// as spacing), and which row within the glyph (scaled from pixel row to the font's fixed 8-row
+// bitmap by `resolved.size`). Out of line, like fontRow(): the text's own locals are not in
+// render()'s frame, which is the one under the image path.
+__attribute__((noinline)) static void textRow(const Engine& e, const Layer& l, const LayerState& s, Display& display,
+                                              int y, Rect r, uint16_t* pixels) {
+  const std::string& text = e.textOf(s);
+  const int scrollOffset = l.scroll.enabled ? e.scrollOf(s).scrollOffset : 0;
+  const int width = textPixelWidth(e.theme(), l, s.resolved.size, text), originX = textOriginX(l, s, width);
+  const int cell = (s.resolved.size * 6 + 7) / 8;
+  for (int x = r.x; x < r.x + r.w; ++x) {
+    int contentX = 0;
+    if (!scrollContentColumn(l, scrollOffset, width, x - originX, contentX)) continue;
+    const int col = (contentX % cell) * 6 / cell, charIndex = contentX / cell;
+    const int row = (y - s.bounds.y) * 8 / s.resolved.size;
+    if (col < 5 && charIndex < static_cast<int>(text.size()) && (display.glyphColumn(text[charIndex], col) & (1 << row)))
+      pixels[x - r.x] = s.resolved.color;
+  }
+}
 // Rebuilds every dirty row from scratch, in layer order back to front, and
 // streams each finished row straight to `display` -- there is no persistent
 // 240x240 framebuffer anywhere in this path. `handles` caches one resolved
@@ -2632,15 +2655,9 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
           if (!fontRow(e, l, s, r, handles[i], assets, pixels + (r.x - region.x))) return false;
           continue;
         }
-        // A text layer's own text and scroll position, found once for the row.
-        const std::string* text = nullptr;
-        int scrollOffset = 0;
-        int textWidth = 0, originX = s.bounds.x;
         if (l.type == LayerType::Text) {
-          text = &e.textOf(s);
-          if (l.scroll.enabled) scrollOffset = e.scrollOf(s).scrollOffset;
-          textWidth = textPixelWidth(e.theme(), l, s.resolved.size, *text);
-          originX = textOriginX(l, s, textWidth);
+          textRow(e, l, s, display, y, r, pixels + (r.x - region.x));
+          continue;
         }
         // The rotation shapes' per-row setup: one sine for a whole row of
         // pixels instead of one per pixel.
@@ -2652,25 +2669,7 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
         for (int x = r.x; x < r.x + r.w; ++x) {
           uint16_t c = 0;
           bool draw = false;
-          if (l.type == LayerType::Text) {
-            // `local` is the pixel's position within the viewport (s.bounds);
-            // scrollContentColumn maps it to `contentX`, its position within
-            // the full expanded text, or reports "no ink here" for a loop
-            // mode's inter-copy gap. From there it is an ordinary glyph-cell
-            // lookup: which character (charIndex), which column within its
-            // 6-wide cell (col, with column 5 always blank as spacing), and
-            // which row within the glyph (scaled from pixel row to the font's
-            // fixed 8-row bitmap by `resolved.size`).
-            const int cell = (s.resolved.size * 6 + 7) / 8, local = x - originX;
-            int contentX = 0;
-            if (scrollContentColumn(l, scrollOffset, textWidth, local, contentX)) {
-              const int col = (contentX % cell) * 6 / cell, charIndex = contentX / cell;
-              const int row = (y - s.bounds.y) * 8 / s.resolved.size;
-              draw = col < 5 && charIndex < static_cast<int>(text->size()) &&
-                (display.glyphColumn((*text)[charIndex], col) & (1 << row));
-              c = s.resolved.color;
-            }
-          } else if (rotationShape(l.shape)) {
+          if (rotationShape(l.shape)) {
             const int dx = x - s.resolved.x, dy = y - s.resolved.y, dist = dx * dx + dy * dy;
             if (l.shape == Shape::Arc) {
               const int outer = s.resolved.radius, inner = std::max(0, outer - s.resolved.strokeWidth);

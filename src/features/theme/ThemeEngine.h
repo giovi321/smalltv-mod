@@ -51,7 +51,7 @@ Rect unite(Rect a, Rect b);
 struct Box {
   int16_t x = 0, y = 0, w = 0, h = 0;
   static constexpr int Low = -16384, High = 16383;
-  static Box from(Rect r) {
+  __attribute__((noinline)) static Box from(Rect r) {   // out of line: inlined in update() it costs 16 B of its frame on the device
     Box box;
     cut(r.x, r.w, box.x, box.w);
     cut(r.y, r.h, box.y, box.h);
