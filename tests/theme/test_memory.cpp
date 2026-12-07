@@ -1962,8 +1962,13 @@ static void testStateLists() {
   // The record of a layer's state: its text (24 B) and its scroll schedule (20 B) are no longer in it.
   ++estimateCases;
   printf("lists: sizeof(LayerState) %zu, sizeof(ResolvedLayer) %zu\n", sizeof(LayerState), sizeof(ResolvedLayer));
-  if (sizeof(LayerState) > 64) {
-    fprintf(stderr, "lists: sizeof(LayerState) %zu, expected at most 64\n", sizeof(LayerState));
+  if (sizeof(LayerState) > 56) {
+    fprintf(stderr, "lists: sizeof(LayerState) %zu, expected at most 56\n", sizeof(LayerState));
+    ++listFailures;
+  }
+  // The resolved values: 4 coordinates of 16 bits, 8 sizes of one byte, 3 colours, one flag.
+  if (sizeof(ResolvedLayer) > 24) {
+    fprintf(stderr, "lists: sizeof(ResolvedLayer) %zu, expected at most 24\n", sizeof(ResolvedLayer));
     ++listFailures;
   }
   // 20 shapes and 2 texts: the text list holds 2 entries, not 22. Its block is one index entry (12 B, charged 16) and
@@ -1971,8 +1976,8 @@ static void testStateLists() {
   const Footprint shapes = footprint(kindsManifest(std::string(22, 's')), true, 0);
   const Footprint twoTexts = footprint(kindsManifest(std::string(20, 's') + "tt"), true, 0);
   expectBytes("20 shapes + 2 texts: the text list", long(twoTexts.measured) - long(shapes.measured), 72);
-  expectBytes("22 shapes: the engine adds", long(shapes.measured), 1552 - 72);
-  expectBytes("20 shapes + 2 texts: the engine adds", long(twoTexts.measured), 1552);
+  expectBytes("22 shapes: the engine adds", long(shapes.measured), 1376 - 72);
+  expectBytes("20 shapes + 2 texts: the engine adds", long(twoTexts.measured), 1376);
   expectTight("22 shapes", shapes);
   expectTight("20 shapes + 2 texts", twoTexts);
   // Many texts: 32 texts are one block of 768 B (charged 776) and its index (16).

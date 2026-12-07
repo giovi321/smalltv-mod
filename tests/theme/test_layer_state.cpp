@@ -182,7 +182,137 @@ static void testReload() {
   expectInt("fresh pause", long(e.states()[0].scrollPauseUntil), 7100);
 }
 
+// ---- The resolved sizes are bytes (PR 2) -----------------------------------------------------------------------
+//
+// A layer's resolved width, height, radius, corner radius, size, stroke width and scroll viewport and speed are never
+// above 240 (the parser and the binding clamp see to it), so each is one byte. These cases hold the largest value of
+// each, through the parser and through a binding, and what a number that does not fit becomes: it saturates, never wraps.
+
+static std::string version2(const std::string& layers, const std::string& data = "") {
+  return "{\"spec\":2,\"theme\":{\"id\":\"t\",\"name\":\"T\",\"author\":\"A\",\"version\":\"1\"},\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"}," +
+    data + "\"layers\":[" + layers + "]}";
+}
+static const char* const kData = "\"data\":[{\"id\":\"w\",\"url\":\"http://example.test/a.json\",\"interval\":60,\"fields\":[{\"id\":\"v\",\"path\":\"v\"}]}],";
+static Theme parse2(const std::string& layers, bool data = false) {
+  Theme theme;
+  std::string error;
+  if (!parseTheme(version2(layers, data ? kData : ""), theme, error)) { std::cerr << error << "\n"; assert(false); }
+  return theme;
+}
+static std::string bindLinear(const std::string& property, int lo, int hi) {
+  return ",\"bind\":{\"" + property + "\":{\"source\":\"w.v\",\"input\":[0,1],\"output\":[" + std::to_string(lo) + "," + std::to_string(hi) + "],\"clamp\":false}}";
+}
+static ResolvedLayer resolvedWith(const std::string& layer, const std::string& value) {
+  Engine e;
+  e.setTheme(parse2(layer, true), 0);
+  e.setValues({{"w.v", value}});
+  e.update(0, nullptr);
+  return e.states()[0].resolved;
+}
+static const std::string kRect240 = "{\"id\":\"r\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":240,\"height\":240,\"cornerRadius\":120,\"fill\":\"#ff0000\",\"strokeWidth\":32,\"stroke\":\"#00ff00\"";
+
+static void testLargestValues() {
+  // From the manifest: the parser's own limits.
+  const ResolvedLayer rect = resolvedWith(kRect240 + "}", "0");
+  expectInt("rectangle width", rect.width, 240);
+  expectInt("rectangle height", rect.height, 240);
+  expectInt("rectangle corner radius", rect.cornerRadius, 120);
+  expectInt("rectangle stroke width", rect.strokeWidth, 32);
+  const ResolvedLayer circle = resolvedWith("{\"id\":\"c\",\"type\":\"shape\",\"shape\":\"circle\",\"x\":0,\"y\":0,\"radius\":240,\"fill\":\"#ff0000\"}", "0");
+  expectInt("circle radius", circle.radius, 240);
+  const ResolvedLayer text = resolvedWith("{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":96,\"color\":\"#ffffff\",\"scroll\":{\"width\":240,\"speed\":240,\"mode\":\"loop\"}}", "0");
+  expectInt("text size", text.size, 96);
+  expectInt("scroll width", text.scrollWidth, 240);
+  expectInt("scroll speed", text.scrollSpeed, 240);
+  const ResolvedLayer hand = resolvedWith("{\"id\":\"h\",\"type\":\"shape\",\"shape\":\"hand\",\"x\":0,\"y\":0,\"length\":240,\"tail\":240,\"angle\":-360,\"stroke\":\"#ffffff\",\"strokeWidth\":32}", "0");
+  expectInt("hand length", hand.radius, 240);
+  expectInt("hand tail", hand.cornerRadius, 240);
+  expectInt("hand angle", hand.x2, -360);   // an angle is 16 bits, as are x, y and y2
+  expectInt("hand stroke width", hand.strokeWidth, 32);
+  const ResolvedLayer arc = resolvedWith("{\"id\":\"a\",\"type\":\"shape\",\"shape\":\"arc\",\"x\":479,\"y\":-240,\"radius\":240,\"start\":360,\"sweep\":-360,\"stroke\":\"#ffffff\"}", "0");
+  expectInt("arc radius", arc.radius, 240);
+  expectInt("arc x", arc.x, 479);
+  expectInt("arc y", arc.y, -240);
+  expectInt("arc start", arc.x2, 360);
+  expectInt("arc sweep", arc.y2, -360);
+  // The default of a size and a stroke width that the manifest leaves out.
+  const ResolvedLayer line = resolvedWith("{\"id\":\"l\",\"type\":\"shape\",\"shape\":\"line\",\"x\":1,\"y\":2,\"x2\":3,\"y2\":4,\"stroke\":\"#ffffff\"}", "0");
+  expectInt("line stroke width", line.strokeWidth, 1);
+}
+
+// A binding fed a value far past its limit comes out at the limit of the property, never wrapped.
+static int pick(const ResolvedLayer& r, const std::string& property) {
+  return property == "width" ? r.width : property == "height" ? r.height : property == "radius" ? r.radius :
+    property == "cornerRadius" ? r.cornerRadius : property == "size" ? r.size : property == "strokeWidth" ? r.strokeWidth :
+    property == "scroll.width" ? r.scrollWidth : r.scrollSpeed;
+}
+static void testBindingsAtTheirLimits() {
+  struct Case { const char* name; std::string layer; std::string property; int lo, hi; };
+  const std::string rect = "{\"id\":\"r\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":240,\"height\":240,\"fill\":\"#ff0000\"";
+  const std::string circle = "{\"id\":\"c\",\"type\":\"shape\",\"shape\":\"circle\",\"x\":0,\"y\":0,\"radius\":240,\"fill\":\"#ff0000\"";
+  const std::string text = "{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":16,\"color\":\"#ffffff\"";
+  const std::string scrolling = "{\"id\":\"s\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":16,\"color\":\"#ffffff\",\"scroll\":{\"width\":50,\"speed\":50,\"mode\":\"loop\"}";
+  const Case cases[] = {
+    {"width", rect, "width", 0, 240}, {"height", rect, "height", 0, 240}, {"radius", circle, "radius", 0, 240},
+    {"corner radius", kRect240, "cornerRadius", 0, 120}, {"size", text, "size", 8, 96}, {"stroke width", circle, "strokeWidth", 1, 32},
+    {"scroll width", scrolling, "scroll.width", 1, 240}, {"scroll speed", scrolling, "scroll.speed", 1, 240},
+  };
+  for (const Case& c : cases) {
+    const std::string layer = c.layer + bindLinear(c.property, c.lo, c.hi) + "}";
+    for (const char* huge : {"1000000", "100000000000"}) {
+      const std::string name = std::string(c.name) + " bound to " + huge;
+      expectInt((name + ", far above").c_str(), pick(resolvedWith(layer, huge), c.property), c.hi);
+      expectInt((name + ", far below").c_str(), pick(resolvedWith(layer, std::string("-") + huge), c.property), c.lo);
+    }
+    // The two ends of the map itself.
+    expectInt((std::string(c.name) + " at the top").c_str(), pick(resolvedWith(layer, "1"), c.property), c.hi);
+    expectInt((std::string(c.name) + " at the bottom").c_str(), pick(resolvedWith(layer, "0"), c.property), c.lo);
+  }
+}
+
+// A Layer built by hand (not by the parser) may hold a size that does not fit a byte: it saturates at 255, and a negative
+// one at 0, and never wraps (1000 would be 232 as a wrapped byte, 256 would be 0).
+static void testHandBuiltLayersSaturate() {
+  Theme theme = parse2("{\"id\":\"r\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"fill\":\"#ff0000\"},"
+                       "{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":16,\"color\":\"#ffffff\",\"scroll\":{\"width\":50,\"speed\":50,\"mode\":\"loop\"}}");
+  Layer& rect = theme.layers[0];
+  rect.width = 1000; rect.height = 256; rect.radius = 255; rect.cornerRadius = -5; rect.strokeWidth = 32767;
+  Layer& text = theme.layers[1];
+  text.size = 300; text.scroll.width = -1000; text.scroll.speed = 511;
+  Engine e;
+  e.setTheme(theme, 0);
+  const ResolvedLayer r = e.states()[0].resolved, t = e.states()[1].resolved;
+  expectInt("width 1000", r.width, 255);
+  expectInt("height 256", r.height, 255);
+  expectInt("radius 255", r.radius, 255);
+  expectInt("corner radius -5", r.cornerRadius, 0);
+  expectInt("stroke width 32767", r.strokeWidth, 255);
+  expectInt("size 300", t.size, 255);
+  expectInt("scroll width -1000", t.scrollWidth, 0);
+  expectInt("scroll speed 511", t.scrollSpeed, 255);
+  // What a package font gives a text layer: a size of 0..255 (the font's line height), which a byte holds.
+  Theme font = parse2("{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":16,\"color\":\"#ffffff\"}");
+  font.layers[0].size = 255;
+  Engine f;
+  f.setTheme(font, 0);
+  expectInt("package font size 255", f.states()[0].resolved.size, 255);
+}
+
+// A rectangle's corner radius is cut to half its smaller side after the bindings, as before.
+static void testCornerClampAfterBindings() {
+  const std::string rect = "{\"id\":\"r\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":100,\"height\":100,\"cornerRadius\":60,\"fill\":\"#ff0000\"";
+  expectInt("static corner radius 60 on 100 x 100", resolvedWith(rect + "}", "0").cornerRadius, 50);
+  expectInt("bound width 10", resolvedWith(rect + bindLinear("width", 0, 240) + "}", "0.0416666").cornerRadius, 5);
+  expectInt("bound width 11 (odd)", resolvedWith(rect + bindLinear("width", 0, 240) + "}", "0.0458333").cornerRadius, 5);
+  expectInt("bound width 0", resolvedWith(rect + bindLinear("width", 0, 240) + "}", "0").cornerRadius, 0);
+  expectInt("bound height 30", resolvedWith(rect + bindLinear("height", 0, 240) + "}", "0.125").cornerRadius, 15);
+}
+
 int main() {
+  testLargestValues();
+  testBindingsAtTheirLimits();
+  testHandBuiltLayersSaturate();
+  testCornerClampAfterBindings();
   testSchedulesAreOwn();
   testViewOfLayerWithoutEntries();
   testListSizes();
