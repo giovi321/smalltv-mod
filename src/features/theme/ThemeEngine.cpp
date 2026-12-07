@@ -1866,6 +1866,14 @@ std::string assetPath(const Layer& l, uint16_t frame) {
   snprintf(b, sizeof(b), "/%03u.png.sti", frame);
   return l.source + b;
 }
+// The one place a size is narrowed to the byte a ResolvedLayer keeps. A size is
+// never above 240 as the parser and the bindings leave it (a package font's `size` is
+// a byte), so this only matters for a Layer built by hand: it saturates at 0 and 255
+// and never wraps. When Layer's own sizes are bytes, this goes and the assignments
+// above and below become plain ones.
+static uint8_t narrowToByte(int value) {
+  return value < 0 ? 0 : value > 255 ? 255 : static_cast<uint8_t>(value);
+}
 // Recomputes one layer's ResolvedLayer from scratch: start from the static
 // manifest values, then let each binding whose source currently has a valid
 // finite value override its one property. A binding whose source is missing
@@ -1876,16 +1884,16 @@ void Engine::resolveLayer(size_t index) {
   ResolvedLayer resolved;
   resolved.x = layer.x;
   resolved.y = layer.y;
-  resolved.width = layer.width;
-  resolved.height = layer.height;
+  resolved.width = narrowToByte(layer.width);
+  resolved.height = narrowToByte(layer.height);
   resolved.x2 = layer.x2;
   resolved.y2 = layer.y2;
-  resolved.radius = layer.radius;
-  resolved.cornerRadius = layer.cornerRadius;
-  resolved.size = layer.size;
-  resolved.strokeWidth = layer.strokeWidth;
-  resolved.scrollWidth = layer.scroll.width;
-  resolved.scrollSpeed = layer.scroll.speed;
+  resolved.radius = narrowToByte(layer.radius);
+  resolved.cornerRadius = narrowToByte(layer.cornerRadius);
+  resolved.size = narrowToByte(layer.size);
+  resolved.strokeWidth = narrowToByte(layer.strokeWidth);
+  resolved.scrollWidth = narrowToByte(layer.scroll.width);
+  resolved.scrollSpeed = narrowToByte(layer.scroll.speed);
   resolved.color = layer.color;
   resolved.fill = layer.fill;
   resolved.stroke = layer.stroke;
@@ -1927,16 +1935,16 @@ void Engine::resolveLayer(size_t index) {
     switch (binding.property) {
       case BoundProperty::X: resolved.x = number; break;
       case BoundProperty::Y: resolved.y = number; break;
-      case BoundProperty::Width: resolved.width = number; break;
-      case BoundProperty::Height: resolved.height = number; break;
-      case BoundProperty::Radius: resolved.radius = number; break;
-      case BoundProperty::CornerRadius: resolved.cornerRadius = number; break;
+      case BoundProperty::Width: resolved.width = narrowToByte(number); break;
+      case BoundProperty::Height: resolved.height = narrowToByte(number); break;
+      case BoundProperty::Radius: resolved.radius = narrowToByte(number); break;
+      case BoundProperty::CornerRadius: resolved.cornerRadius = narrowToByte(number); break;
       case BoundProperty::X2: resolved.x2 = number; break;
       case BoundProperty::Y2: resolved.y2 = number; break;
-      case BoundProperty::Size: resolved.size = number; break;
-      case BoundProperty::StrokeWidth: resolved.strokeWidth = number; break;
-      case BoundProperty::ScrollWidth: resolved.scrollWidth = number; break;
-      case BoundProperty::ScrollSpeed: resolved.scrollSpeed = number; break;
+      case BoundProperty::Size: resolved.size = narrowToByte(number); break;
+      case BoundProperty::StrokeWidth: resolved.strokeWidth = narrowToByte(number); break;
+      case BoundProperty::ScrollWidth: resolved.scrollWidth = narrowToByte(number); break;
+      case BoundProperty::ScrollSpeed: resolved.scrollSpeed = narrowToByte(number); break;
       case BoundProperty::Angle: resolved.x2 = number; break;
       case BoundProperty::Sweep: resolved.y2 = number; break;
       default: break;

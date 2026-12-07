@@ -120,8 +120,13 @@ struct Binding {
 // binding with a missing/non-finite source) applies. Never persisted; the
 // parsed Theme stays immutable.
 struct ResolvedLayer {
-  Coord x = 0, y = 0, width = 0, height = 0, x2 = 0, y2 = 0, radius = 0, cornerRadius = 0;
-  Coord size = 16, strokeWidth = 1, scrollWidth = 0, scrollSpeed = 0;
+  // A position and an angle can be negative and range to 479: 16 bits.
+  Coord x = 0, y = 0, x2 = 0, y2 = 0;
+  // The sizes are never above 240 (the parser refuses more and a binding is clamped to its
+  // property's range, resolveLayer()), so each is one byte. A size comes in through
+  // narrowToByte() in ThemeEngine.cpp only.
+  uint8_t width = 0, height = 0, radius = 0, cornerRadius = 0;
+  uint8_t size = 16, strokeWidth = 1, scrollWidth = 0, scrollSpeed = 0;
   uint16_t color = 0xffff, fill = 0, stroke = 0;
   // False while one of the layer's `show` rules does not hold.
   bool visible = true;
