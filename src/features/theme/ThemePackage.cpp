@@ -44,32 +44,94 @@ class EntryManifest : public ManifestSource {
   Source& source_;
   uint32_t offset_, length_;
 };
-static uint32_t pathHash(const std::string& path) {
+static uint32_t pathHash(const char* path, size_t length) {
   uint32_t hash = 2166136261u;
-  for (unsigned char c : path) hash = (hash ^ c) * 16777619u;
+  for (size_t i = 0; i < length; ++i) hash = (hash ^ static_cast<unsigned char>(path[i])) * 16777619u;
   return hash;
 }
-// Compares `path` with the entry's path as stored in the package. In small
-// pieces: this runs while a frame is drawn, when little loop stack is left.
-bool Package::samePath(const Entry& entry, const std::string& path) const {
-  if (entry.pathLength != path.size()) return false;
+// A frame's path as assetPath() builds it: "<folder>/NNN.png.sti", three
+// digits. Gives its number and the length of the folder with its '/'.
+static bool frameNumber(const std::string& path, unsigned& number, size_t& folder) {
+  static const char tail[] = ".png.sti";
+  const size_t length = path.size();
+  if (length < 12 || path[length - 12] != '/' || memcmp(path.data() + length - 8, tail, 8)) return false;
+  number = 0;
+  for (size_t i = length - 11; i < length - 8; ++i) {
+    if (path[i] < '0' || path[i] > '9') return false;
+    number = number * 10 + (path[i] - '0');
+  }
+  folder = length - 11;
+  return true;
+}
+// Compares `path` with the path stored in the package just before the
+// payload at `offset`. In small pieces: this runs while a frame is drawn,
+// when little loop stack is left.
+bool Package::samePath(uint32_t offset, uint8_t pathLength, const std::string& path) const {
+  if (pathLength != path.size()) return false;
   char piece[16];
   for (size_t at = 0; at < path.size(); at += sizeof(piece)) {
     size_t count = std::min(sizeof(piece), path.size() - at);
-    if (!source_.read(entry.offset - entry.pathLength + at, piece, count) || memcmp(piece, path.data() + at, count)) return false;
+    if (!source_.read(offset - pathLength + at, piece, count) || memcmp(piece, path.data() + at, count)) return false;
   }
   return true;
 }
-// The entry's position in the index, or entries_.size() if there is none.
-size_t Package::indexOf(const std::string& path) const {
-  const uint32_t hash = pathHash(path);
-  size_t i = 0;
-  while (i < entries_.size() && (entries_[i].hash != hash || !samePath(entries_[i], path))) ++i;
-  return i;
+// The file's position in package order, or NoSlot if there is none. A frame
+// is looked for in the runs of its folder; a run whose hash matches but
+// whose path does not (equal hashes) is passed over.
+size_t Package::slotOf(const std::string& path) const {
+  unsigned number = 0;
+  size_t folder = 0;
+  const bool frame = frameNumber(path, number, folder);
+  const uint32_t hash = frame ? pathHash(path.data(), folder) : pathHash(path.data(), path.size());
+  for (size_t i = 0; i < runs_.size(); ++i) {
+    const Run& run = runs_[i];
+    if (run.hash != hash || run.pathLength != path.size() || (run.kind == Run::Frames) != frame) continue;
+    if (frame && (number < run.first || number - run.first >= run.count)) continue;
+    const size_t slot = run.slot + (frame ? number - run.first : 0);
+    if (samePath(offsets_[slot], run.pathLength, path)) return slot;
+  }
+  return NoSlot;
 }
-const Package::Entry* Package::find(const std::string& path) const {
-  size_t i = indexOf(path);
-  return i < entries_.size() ? &entries_[i] : nullptr;
+// The run that holds a file (runs are in package order).
+const Package::Run* Package::runOf(size_t slot) const {
+  size_t low = 0, high = runs_.size();
+  while (low < high) {
+    const size_t middle = (low + high) / 2;
+    if (runs_[middle].slot <= slot) low = middle + 1; else high = middle;
+  }
+  if (!low) return nullptr;
+  const Run& run = runs_[low - 1];
+  return slot < size_t(run.slot) + run.count ? &run : nullptr;
+}
+// Reads what the index does not keep of a file: the payload length from its
+// record and an image's header. The package was checked at load.
+bool Package::describe(size_t slot, Entry& e) const {
+  const Run* run = runOf(slot);
+  if (!run || slot >= offsets_.size()) return false;
+  uint8_t b[12];
+  e = Entry();
+  e.offset = offsets_[slot];
+  e.pathLength = run->pathLength;
+  if (e.offset < e.pathLength + 4u || !source_.read(e.offset - e.pathLength - 4, b, 4)) return false;
+  e.length = u32(b);
+  if (run->kind == Run::Manifest) return true;
+  if (e.length < 12 || !source_.read(e.offset, b, 12) || memcmp(b, "STI", 3) || (b[3] != '1' && b[3] != '2')) return false;
+  e.compressed = b[3] == '2';
+  e.width = u16(b + 4);
+  e.height = u16(b + 6);
+  e.stride = b[8] ? 3 : 2;
+  e.palette = e.compressed ? b[9] : 0;
+  return true;
+}
+// Where theme.json's payload is. Out of line, so load() keeps only two
+// numbers on its stack while the manifest is parsed.
+__attribute__((noinline)) bool Package::findManifest(uint32_t& offset, uint32_t& length) const {
+  const size_t slot = slotOf("theme.json");
+  Entry manifest;
+  if (slot == NoSlot || !describe(slot, manifest)) return false;
+  offset = manifest.offset;
+  length = manifest.length;
+  return true;
 }
 // Reads and validates an .stheme container's index, then its manifest, then
 // cross-checks every image/animation layer's declared source against the
@@ -84,14 +146,14 @@ const Package::Entry* Package::find(const std::string& path) const {
 // stack, and the other phases' locals are dead by then.
 bool Package::load(Theme& theme, std::string& error) {
   if (!readIndex(error)) return false;
-  const Entry* manifest = find("theme.json");
-  if (!manifest) {
+  uint32_t manifestAt = 0, manifestLength = 0;
+  if (!findManifest(manifestAt, manifestLength)) {
     error = "Missing theme.json";
     return false;
   }
   // Parsed straight from the package: a copy of the manifest in RAM could
   // by itself exceed what the ESP8266 has free next to a running theme.
-  EntryManifest json(source_, manifest->offset, manifest->length);
+  EntryManifest json(source_, manifestAt, manifestLength);
   Theme candidate;
   if (!parseTheme(json, candidate, error) || !checkSpec(candidate, error) || !checkAssets(candidate, error) ||
       !loadFonts(candidate, error)) return false;
@@ -99,8 +161,14 @@ bool Package::load(Theme& theme, std::string& error) {
   error.clear();
   return true;
 }
+// One number per load of any package (it wraps after 65,536 loads): a slot filled
+// in an earlier load, by this object or another, is not trusted in this one.
+static uint16_t loadCount = 0;
 __attribute__((noinline)) bool Package::readIndex(std::string& error) {
-  entries_.clear();
+  offsets_.clear();
+  runs_.clear();
+  firstCompressed_ = NoSlot;
+  generation_ = ++loadCount;
   std::vector<Glyph>().swap(glyphs_);
   error = "Invalid or truncated .stheme package";
   uint8_t b[12];
@@ -109,9 +177,10 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
   if (size < 8 || size > MaxPackage || !source_.read(0, b, 8) || memcmp(b, "STH1", 4) || u16(b + 6)) return false;
   unsigned count = u16(b + 4);
   if (!count || count > MaxEntries) return false;
-  entries_.reserve(count);
+  offsets_.reserve(count);
   uint32_t pos = 8;
   size_t fonts = 0;
+  bool font = false;
   for (unsigned i = 0; i < count; ++i) {
     // Each entry: uint16 path length, uint32 payload length, path bytes,
     // then the payload itself (read lazily, never buffered here).
@@ -122,11 +191,11 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
     pos += 6;
     if (!len || len > 120 || len > size - pos) return false;
     std::string path(len, '\0');
-    if (!source_.read(pos, &path[0], len) || !validPath(path) || find(path)) return false;
-    e.hash = pathHash(path);
+    if (!source_.read(pos, &path[0], len) || !validPath(path) || slotOf(path) != NoSlot) return false;
     e.pathLength = static_cast<uint8_t>(len);
     pos += len;
     e.offset = pos;
+    font = false;
     if (e.length > size - pos) return false;
     if (path == "theme.json") {
       if (e.length == 0 || e.length > MaxManifest) return false;
@@ -153,6 +222,7 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
       e.compressed = true;
       e.width = b[6];
       e.height = b[7];
+      font = true;
       if (!checkFont(e)) return false;
     } else {
       // Every non-manifest entry must be a well-formed .sti image: "STI1"
@@ -174,29 +244,54 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
           b[10] || b[11]) return false;
       if (e.compressed ? !checkRows(e) : e.length != 12 + uint32_t(e.width) * e.height * e.stride) return false;
     }
+    // Into the index: a frame whose folder and number follow the last
+    // frame's joins its run, anything else starts a new one.
+    unsigned number = 0;
+    size_t folder = 0;
+    const bool frame = frameNumber(path, number, folder);
+    const uint32_t hash = pathHash(path.data(), frame ? folder : path.size());
+    if (e.compressed && firstCompressed_ == NoSlot) firstCompressed_ = offsets_.size();
+    bool joined = false;
+    if (frame && runs_.size()) {
+      Run& last = runs_[runs_.size() - 1];
+      // Equal hashes of two folders could join frames of different folders
+      // here. That is harmless: slotOf() confirms every match against the
+      // path in the package, and passes a run over that does not match.
+      if (last.kind == Run::Frames && last.hash == hash && last.pathLength == len && number == unsigned(last.first) + last.count) {
+        ++last.count;
+        joined = true;
+      }
+    }
+    if (!joined) {
+      Run& run = runs_.emplace_back();
+      run.hash = hash;
+      run.slot = static_cast<uint16_t>(offsets_.size());
+      run.first = static_cast<uint16_t>(font ? e.width | e.height << 8 : number);
+      run.pathLength = e.pathLength;
+      run.kind = frame ? Run::Frames : path == "theme.json" ? Run::Manifest : font ? Run::Font : Run::Image;
+    }
+    offsets_.push_back(e.offset);
     const uint32_t length = e.length;
-    entries_.push_back(std::move(e));
     pos += length;
   }
-  return pos == size;
+  if (pos != size) return false;
+  runs_.shrink_to_fit();
+  return true;
 }
 // STI2 images and fonts need a spec 2 manifest (#31), so a package says
 // which firmware it needs. (Firmware up to 3.1.1 refuses any STI2 image, and
 // up to 3.3.0 any font, with "Invalid or truncated .stheme package", before
 // it reads the manifest.) Every entry counts, also one that no layer uses.
 bool Package::checkSpec(const Theme& theme, std::string& error) const {
-  if (theme.spec >= 2) return true;
-  for (size_t i = 0; i < entries_.size(); ++i) {
-    const Entry& e = entries_[i];
-    if (!e.compressed) continue;
-    std::string path(e.pathLength, '\0');
-    if (!source_.read(e.offset - e.pathLength, &path[0], path.size())) path = e.font() ? "a font" : "an image";
-    error = path;
-    if (e.font()) appendFlash(error, fontNeedsSpec2);
-    else error += ": STI2 image needs \"spec\": 2";
-    return false;
-  }
-  return true;
+  if (theme.spec >= 2 || firstCompressed_ == NoSlot) return true;
+  const Run* run = runOf(firstCompressed_);
+  const bool font = run && run->kind == Run::Font;
+  std::string path(run ? run->pathLength : 0, '\0');
+  if (!run || !source_.read(offsets_[firstCompressed_] - run->pathLength, &path[0], path.size())) path = font ? "a font" : "an image";
+  error = path;
+  if (font) appendFlash(error, fontNeedsSpec2);
+  else error += ": STI2 image needs \"spec\": 2";
+  return false;
 }
 // Assets are validated against the parsed manifest only after parseTheme()
 // succeeds, into a `candidate` that only replaces `theme` on full success --
@@ -208,15 +303,16 @@ __attribute__((noinline)) bool Package::checkAssets(Theme& candidate, std::strin
     const std::string field = "layers[" + std::to_string(i) + "].source: ";
     if (l.type != LayerType::Image && l.type != LayerType::Animation) continue;
     for (unsigned frame = 0; frame < l.frames; ++frame) {
-      const Entry* e = find(assetPath(l, frame));
-      if (!e || !e->stride) {
+      Entry e;
+      const size_t slot = slotOf(assetPath(l, frame));
+      if (slot == NoSlot || !describe(slot, e) || !e.stride) {
         error = field + "missing asset: " + assetPath(l, frame);
         return false;
       }
       if (l.type == LayerType::Image) {
-        l.width = e->width;
-        l.height = e->height;
-      } else if (l.width != e->width || l.height != e->height) {
+        l.width = e.width;
+        l.height = e.height;
+      } else if (l.width != e.width || l.height != e.height) {
         error = field + "frame dimensions do not match width/height: " + assetPath(l, frame);
         return false;
       }
@@ -224,13 +320,14 @@ __attribute__((noinline)) bool Package::checkAssets(Theme& candidate, std::strin
   }
   return true;
 }
-// An asset handle is simply an entry's index into `entries_`; `stride` doubles
-// as "is this entry an image, not the manifest" -- the manifest entry always
-// has stride 0 and so can never be resolved as an asset. A font resolves
-// too, for glyphRow(); row() refuses it, and glyphRow() an image.
+// An asset handle is a file's position in package order (its slot in
+// `offsets_`). The manifest has a handle too but can never be resolved as an
+// asset. A font resolves, for glyphRow(); row() refuses it (describe() reads
+// no image header from it), and glyphRow() refuses an image.
 AssetHandle Package::resolve(const std::string& path) {
-  size_t i = indexOf(path);
-  return i < entries_.size() && (entries_[i].stride || entries_[i].font()) ? static_cast<AssetHandle>(i) : InvalidAsset;
+  const size_t slot = slotOf(path);
+  const Run* run = slot == NoSlot ? nullptr : runOf(slot);
+  return run && run->kind != Run::Manifest ? static_cast<AssetHandle>(slot) : InvalidAsset;
 }
 namespace {
 // Reads a package byte by byte through a 64-byte window: row() runs while a
@@ -378,13 +475,28 @@ bool Package::checkRows(const Entry& e) const {
 // rows are raw pixels (RGB565, plus an alpha byte for a transparent asset);
 // STI2 rows are runs (see walkRow()). Runs before `x` are skipped.
 // The pixels go to `colors`/`alpha`, or, with `pixels` set, are blended over
-// it. Inlined into row() and blendRow() (an extra call would put a frame of
-// its own on the stack of every image row, and its seventh argument another).
-inline __attribute__((always_inline)) bool Package::readRow(AssetHandle handle, int y, int x, int count,
+// it. Inlined into row() and the blendRow()s (an extra call would put a frame of
+// its own on the stack of every image row, and its eighth argument another).
+// The engine asks for an image row by row, and for the rows of every picture
+// layer in turn: with the layer's `slot` the header is read once for each
+// picture (and again only when the layer's frame changes). Without one, every
+// call describes the image again into `scratch_`.
+inline __attribute__((always_inline)) bool Package::readRow(AssetHandle handle, AssetSlot* slot, int y, int x, int count,
                                                             uint16_t* colors, uint8_t* alpha, uint16_t* pixels) {
   const RowOut out{colors, alpha, pixels};
-  if (handle >= entries_.size()) return false;
-  const Entry* e = &entries_[handle];
+  if (handle >= offsets_.size()) return false;
+  const Entry* e = &scratch_;
+  if (!slot) {
+    if (!describe(handle, scratch_)) return false;
+  } else {
+    if (slot->handle != handle || slot->generation != generation_) {
+      slot->handle = InvalidAsset;   // a failed description leaves the slot empty
+      if (!describe(handle, *slot)) return false;
+      slot->handle = handle;
+      slot->generation = generation_;
+    }
+    e = slot;
+  }
   if (!e->stride || x < 0 || y < 0 || y >= e->height || count < 0 || count > 240 || x + count > e->width) return false;
   if (!e->compressed) {
     const uint32_t at = e->offset + 12 + (uint32_t(y) * e->width + x) * e->stride;
@@ -410,12 +522,16 @@ inline __attribute__((always_inline)) bool Package::readRow(AssetHandle handle, 
   return walkRow(reader, e->stride, e->palette, e->width, paletteColor, paletteAlpha, x, x + count, out);
 }
 bool Package::row(AssetHandle handle, int y, int x, int count, uint16_t* colors, uint8_t* alpha) {
-  return readRow(handle, y, x, count, colors, alpha, nullptr);
+  return readRow(handle, nullptr, y, x, count, colors, alpha, nullptr);
 }
 // The same row, blended over `pixels` as it is read: the engine needs no row
 // buffers of its own, which were 720 bytes of the loop stack.
 bool Package::blendRow(AssetHandle handle, int y, int x, int count, uint16_t* pixels) {
-  return readRow(handle, y, x, count, nullptr, nullptr, pixels);
+  return readRow(handle, nullptr, y, x, count, nullptr, nullptr, pixels);
+}
+// What render() calls: the same, with the layer's slot (see readRow()).
+bool Package::blendRow(AssetHandle handle, AssetSlot& slot, int y, int x, int count, uint16_t* pixels) {
+  return readRow(handle, &slot, y, x, count, nullptr, nullptr, pixels);
 }
 // An STF font (spec 2): the 12-byte header (see readIndex()), one 8-byte
 // record per code point from the first on, then the glyph bitmaps. A record
@@ -481,9 +597,11 @@ __attribute__((noinline)) bool Package::loadFonts(Theme& candidate, std::string&
     if (glyphs_.empty()) glyphs_.resize(GlyphSlots);
     ThemeFont& font = candidate.fonts[l.font - 1];
     const std::string path = "fonts/" + font.name + ".stf";
-    const Entry* e = find(path);
+    const size_t slot = slotOf(path);
+    const Run* run = slot == NoSlot ? nullptr : runOf(slot);
+    const uint32_t offset = run ? offsets_[slot] : 0;
     uint8_t h[12];
-    if (!e || !e->font() || !source_.read(e->offset, h, 12)) {
+    if (!run || run->kind != Run::Font || !source_.read(offset, h, 12)) {
       error = "layers[" + std::to_string(i);
       appendFlash(error, missingFont);
       error += path;
@@ -494,7 +612,7 @@ __attribute__((noinline)) bool Package::loadFonts(Theme& candidate, std::string&
     font.first = h[6];
     font.fallback = h[8];
     font.advances.assign(h[7], 0);
-    Reader reader(source_, e->offset + 12, e->offset + 12 + 8u * h[7]);
+    Reader reader(source_, offset + 12, offset + 12 + 8u * h[7]);
     for (uint8_t& advance : font.advances) {
       uint8_t g[8];
       for (uint8_t& byte : g) if (!reader.byte(byte)) return false;
@@ -507,13 +625,15 @@ __attribute__((noinline)) bool Package::loadFonts(Theme& candidate, std::string&
 // row is read into the start of `coverage` and spread out from the end, so
 // no second buffer is needed.
 bool Package::glyphRow(AssetHandle handle, uint8_t code, int y, uint8_t* coverage, int& left, int& width) {
-  if (handle >= entries_.size()) return false;
-  const Entry& e = entries_[handle];
-  if (!e.font() || code < e.width || code >= e.width + e.height || glyphs_.empty()) return false;
+  if (handle >= offsets_.size()) return false;
+  const Run* run = runOf(handle);
+  const unsigned first = run ? run->first & 255 : 0, records = run ? run->first >> 8 : 0;
+  if (!run || run->kind != Run::Font || code < first || code >= first + records || glyphs_.empty()) return false;
+  const uint32_t offset = offsets_[handle];
   Glyph& g = glyphs_[code % GlyphSlots];
   if (g.code != code || g.font != handle) {
     uint8_t b[8];
-    if (!source_.read(e.offset + 12 + 8u * (code - e.width), b, 8)) return false;
+    if (!source_.read(offset + 12 + 8u * (code - first), b, 8)) return false;
     g.font = static_cast<uint8_t>(handle);   // below MaxEntries
     g.code = code;
     g.bitmap = u16(b);
@@ -527,7 +647,7 @@ bool Package::glyphRow(AssetHandle handle, uint8_t code, int y, uint8_t* coverag
   if (y < g.top || y >= g.top + g.rows) return true;
   if (g.width > MaxGlyphWidth) return false;   // the load check allows none; `coverage` has no room for it
   const unsigned bytes = (g.width + 1) / 2;
-  if (!source_.read(e.offset + 12 + 8u * e.height + g.bitmap + (y - g.top) * bytes, coverage, bytes)) return false;
+  if (!source_.read(offset + 12 + 8u * records + g.bitmap + (y - g.top) * bytes, coverage, bytes)) return false;
   for (int i = g.width - 1; i >= 0; --i) coverage[i] = (i % 2 ? coverage[i / 2] & 15 : coverage[i / 2] >> 4) * 17;
   width = g.width;
   return true;

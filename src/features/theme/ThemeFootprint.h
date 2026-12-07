@@ -4,7 +4,8 @@
 // (tests/theme/test_memory.cpp, "estimate").
 //
 // The parse leaves a Theme. Engine::setTheme() then builds one LayerState for
-// every layer, and the first update() expands the text of every text layer
+// every layer and one AssetSlot (20 bytes) for every image or animation layer,
+// and the first update() expands the text of every text layer
 // into a string of its own. Together that is most of what a running theme
 // holds, and the ESP8266 has no room to find out by trying: a theme that takes
 // the heap under the Wi-Fi reserve (WifiReserve.h) can crash the device inside
@@ -81,11 +82,18 @@ inline size_t expandedLengthBound(const std::string& value) {
 }
 
 // What the engine adds to `theme` (parsed, not yet given to the engine): the
-// states of the layers in their blocks, the texts that outgrow a string's own
-// room, and the dirty list of the first frame.
+// states of the layers in their blocks, the header slots of the picture
+// layers (one block), the texts that outgrow a string's own room, and the
+// dirty list of the first frame.
 inline size_t engineBytes(const Theme& theme) {
   size_t bytes = 0;
   const size_t layers = theme.layers.size();
+  // Engine::setTheme() makes one AssetSlot for each image or animation layer,
+  // in one block of exactly that many. A text or shape layer has none.
+  size_t pictures = 0;
+  for (size_t i = 0; i < layers; ++i)
+    if (theme.layers[i].type == LayerType::Image || theme.layers[i].type == LayerType::Animation) ++pictures;
+  if (pictures) bytes += heapCharge(pictures * sizeof(AssetSlot));
   if (layers) {
     // BlockList<LayerState>: a vector of blocks, and each block exactly as big
     // as it is reserved (the last one holds what is left).
