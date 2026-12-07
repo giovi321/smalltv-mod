@@ -4,7 +4,7 @@
 #include <limits>
 using namespace smalltv;
 static Theme scrollingTheme(ScrollMode mode=ScrollMode::Loop) {
-  Theme theme;Layer text;text.value="ABCDEFGHIJ";text.size=8;
+  Theme theme;Layer text;text.content="ABCDEFGHIJ";text.size=8;
   text.x=120;text.y=100;text.anchorX=text.anchorY=1;
   text.scroll.enabled=true;text.scroll.width=24;text.scroll.speed=20;
   text.scroll.pauseMs=1000;text.scroll.gap=6;text.scroll.mode=mode;
@@ -67,7 +67,7 @@ static void testScrollTiming() {
     continuous.update(start+3600,nullptr);assert(continuous.states()[0].scrollOffset==0);
 
     for(const char* value:{"","ABC","ABCD"}) {
-      Theme shortText=scrollingTheme();shortText.layers[0].value=value;
+      Theme shortText=scrollingTheme();shortText.layers[0].content=value;
       Engine fixed;fixed.setTheme(shortText,start);fixed.update(start,nullptr);
       assert(fixed.states()[0].bounds.w==24);
       assert(fixed.update(start+1000000,nullptr).empty());
@@ -82,7 +82,7 @@ static Binding scrollBinding(BoundProperty property,const char* source,int low,i
 static void testScrollReset() {
   for(uint32_t start:{0u,0xffffffc0u}) {
     Theme theme=scrollingTheme(ScrollMode::Bounce);auto& layer=theme.layers[0];
-    layer.value="{data.text}";
+    layer.content="{data.text}";
     layer.bindings={scrollBinding(BoundProperty::Size,"data.size",8,16),
       scrollBinding(BoundProperty::ScrollWidth,"data.width",24,30),
       scrollBinding(BoundProperty::ScrollSpeed,"data.speed",20,40),

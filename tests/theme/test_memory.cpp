@@ -726,11 +726,11 @@ static void testBlockList() {
     BlockList<Layer> layers;
     layers.reserve(MaxLayers);
     Layer first;
-    first.value = "first";
+    first.content = "first";
     layers.push_back(first);
     const Layer* address = &layers[0];
     for (size_t i = 1; i < MaxLayers; ++i) layers.push_back(Layer());
-    assert(&layers[0] == address && layers[0].value == "first" && layers.size() == MaxLayers);
+    assert(&layers[0] == address && layers[0].content == "first" && layers.size() == MaxLayers);
   }
   counting = false;
   if (largest > LargestBlockBudget) fprintf(stderr, "BlockList<Layer>: largest block %zu B\n", largest);

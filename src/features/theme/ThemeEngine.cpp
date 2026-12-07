@@ -1329,8 +1329,8 @@ static size_t translationCost(size_t length) {
 __attribute__((noinline)) static bool parseTextValue(JsonObjectConst o, Theme& t, const Fields& f, Layer& l) {
   JsonObjectConst languages = o["value"].as<JsonObjectConst>();
   if (languages.isNull()) {
-    if (!f.text("value", l.value, 128)) return false;
-    return validText(l.value, t) || f.fail("value", "use printable ASCII and declared clock/data variables only");
+    if (!f.text("value", l.content, 128)) return false;
+    return validText(l.content, t) || f.fail("value", "use printable ASCII and declared clock/data variables only");
   }
   if (t.spec < 2) return f.fail("value", "a text per language needs spec 2");
   bool english = false;
@@ -1344,7 +1344,7 @@ __attribute__((noinline)) static bool parseTextValue(JsonObjectConst o, Theme& t
     if (!validText(text, t)) return f.fail("value", "use printable ASCII and declared clock/data variables only");
     if (index == 0) {
       english = true;
-      l.value = std::move(text);
+      l.content = std::move(text);
     } else {
       size_t cost = translationCost(text.size());
       if (t.translationBytes + cost > MaxTranslationBytes)
@@ -1412,8 +1412,8 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, Bl
     l.anchorY = a / 3;
   } else if (type == "image" || type == "animation") {
     l.type = type == "image" ? LayerType::Image : LayerType::Animation;
-    if (!f.keys(type == "image" ? imageKeys : animationKeys) || !f.text("source", l.source, 110)) return false;
-    if (!validPath(l.source)) return f.fail("source", "expected a safe relative asset path");
+    if (!f.keys(type == "image" ? imageKeys : animationKeys) || !f.text("source", l.content, 110)) return false;
+    if (!validPath(l.content)) return f.fail("source", "expected a safe relative asset path");
     if (type == "animation") {
       int frames = 0, fps = 0;
       if (!f.number("width", 1, 240, l.width) || !f.number("height", 1, 240, l.height) || !f.number("frames", 1, 240, frames) || !f.number("fps", 1, 15, fps)) return false;
@@ -1674,7 +1674,7 @@ static std::string localName(const char* slot, size_t width) {
   b[width - 1] = 0;
   return std::string(b);
 }
-// The text of a layer in `language`: its translation, else the English value.
+// The text of a layer in `language`: its translation, else the English text (`content`).
 // A reference into the theme, so a re-expansion copies nothing.
 const std::string& layerText(const Theme& theme, const Layer& l, uint8_t language) {
   if (language)
@@ -1682,7 +1682,7 @@ const std::string& layerText(const Theme& theme, const Layer& l, uint8_t languag
       const LocalizedText& item = theme.translations[l.firstTranslation + i];
       if (item.language == language) return item.text;
     }
-  return l.value;
+  return l.content;
 }
 // How many ISO weeks `year` has: 53 when it ends on a Thursday, or when the
 // year before ends on a Wednesday (a leap year that starts on a Thursday).
@@ -1856,16 +1856,15 @@ static std::string expandTextWith(const std::string& value, const tm* t, const s
   }
   return out;
 }
-// Maps a layer's logical `source` to the compiled .sti path inside the
+// Maps a layer's logical `source` (its `content`) to the compiled .sti path inside the
 // package: an image is exactly "<source>.sti", an animation frame is
 // "<source>/<3-digit frame>.png.sti" -- the same convention theme_pack.py
 // uses when building the container, so the two never drift apart.
-std::string Layer::content;
 std::string assetPath(const Layer& l, uint16_t frame) {
-  if (l.type == LayerType::Image) return l.source + ".sti";
+  if (l.type == LayerType::Image) return l.content + ".sti";
   char b[24];
   snprintf(b, sizeof(b), "/%03u.png.sti", frame);
-  return l.source + b;
+  return l.content + b;
 }
 // The one place a size is narrowed to the byte a ResolvedLayer keeps. A size is
 // never above 240 as the parser and the bindings leave it (a package font's `size` is
@@ -2395,7 +2394,7 @@ std::vector<Rect> Engine::update(uint32_t now, const tm* time) {
       // spec 1 `device` data source with no fetched value shows "--", never
       // what the firmware supplies, and spec 1 names stay English. Only spec 2
       // rounds a field with `decimals`, which a spec 1 theme cannot have.
-      std::string text = theme_.spec >= 2 ? expandTextWith(layerText(theme_, l, language_), time, values_, &theme_.data, device_, language_) : expandText(l.value, time, values_);
+      std::string text = theme_.spec >= 2 ? expandTextWith(layerText(theme_, l, language_), time, values_, &theme_.data, device_, language_) : expandText(l.content, time, values_);
       std::string& shown = texts_[s.textSlot];
       if (text != shown) {
         shown = std::move(text);

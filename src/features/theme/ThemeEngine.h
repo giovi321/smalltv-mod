@@ -202,8 +202,10 @@ uint16_t resolveColorBinding(const ColorBinding& binding, double value);
 // each layer's `id` (valid, unique) but does not keep it: nothing reads it
 // once the theme is parsed, and every running layer would carry it in RAM.
 struct Layer {
-  std::string value, source;
-  static std::string content;   // only so that the tests of the next commit compile; a static member keeps the record's size
+  // One string for what a layer shows or draws from, so that no layer holds two: a text layer's text (spec 2: the English text of
+  // a localized layer, the others are Theme::translations), the manifest's `value`; an image layer's path, or an animation layer's
+  // folder, without ".sti" (see assetPath()), the manifest's `source`. A shape layer uses neither, and nothing uses both.
+  std::string content;
   LayerType type = LayerType::Text;
   Shape shape = Shape::Rectangle;
   Coord x = 0, y = 0, width = 0, height = 0, x2 = 0, y2 = 0, radius = 0;
@@ -545,6 +547,6 @@ bool render(const Engine& engine, const std::vector<Rect>& dirty, Assets& assets
 // theme: change the number only on purpose, in the commit that changes the record.
 #if (defined(ARDUINO) && defined(SMALLTV_ESP8266)) || defined(SMALLTV_DEVICE_LAYOUT)
 static_assert(sizeof(void*) == 4, "the device layout is a 32-bit one");
-static_assert(sizeof(smalltv::Layer) == 120, "sizeof(Layer) changed: see the comment above");
+static_assert(sizeof(smalltv::Layer) == 96, "sizeof(Layer) changed: see the comment above");
 static_assert(sizeof(smalltv::LayerState) == 48, "sizeof(LayerState) changed: see the comment above");
 #endif
