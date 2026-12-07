@@ -257,6 +257,57 @@ static void testScreen() {
   }
 }
 
+// The texts that reach the second line of the boot screen (gfxBoot): the version
+// label, the progress texts of netBegin() and the update texts of main.cpp. Names
+// and addresses here are made up. These checks pin the behaviour of the header for
+// the boot texts; they also hold on the header as it was before gfxBoot used it.
+static std::string withoutSpaces(const std::string& s) {
+  std::string r;
+  for (size_t i = 0; i < s.size(); i++) if (s[i] != ' ') r += s[i];
+  return r;
+}
+
+static void testBootTexts() {
+  // Short texts: one line, as they are (the boot screen looks as before).
+  CHECK(is(wrap("WiFi: home-wifi-01"), "WiFi: home-wifi-01"));                    // 18
+  CHECK(is(wrap("WiFi failed -> AP"), "WiFi failed -> AP"));
+  CHECK(is(wrap("No WiFi saved"), "No WiFi saved"));
+  CHECK(is(wrap("3.15.2+bw-abcdef1"), "3.15.2+bw-abcdef1"));
+  CHECK(is(wrap("198.51.100.200"), "198.51.100.200"));
+  CHECK(is(wrap("Scanning..."), "Scanning..."));
+  CHECK(is(wrap("updating..."), "updating..."));
+  CHECK(is(wrap("update failed"), "update failed"));
+  // A 32-character Wi-Fi name with no space: "WiFi:" alone, then pieces of 20.
+  CHECK(is(wrap("WiFi: home-wifi-01-made-up-name-longer"),
+           "WiFi:|home-wifi-01-made-up|-name-longer"));                            // 38
+  // A name with spaces wraps at them.
+  CHECK(is(wrap("WiFi: Made Up Guest Network 5 GHz"), "WiFi: Made Up Guest|Network 5 GHz"));   // 33
+  // The longest text the code can make: "WiFi: " + 41 characters (the buffer is 48 bytes).
+  const std::string worst = std::string("WiFi: ") + "0123456789012345678901234567890123456789" + "A";
+  CHECK(worst.size() == 47);
+  CHECK(is(wrap(worst.c_str()), "WiFi:|01234567890123456789|01234567890123456789|A"));
+  // A version label with a long fork suffix.
+  CHECK(is(wrap("3.15.2-community-fork-build-7"), "3.15.2-community-for|k-build-7"));   // 29
+  // The worst case as a property: at most MSG_LINES lines, every line fits, no character is lost.
+  const std::vector<std::string> v = wrap(worst.c_str(), smalltv::MSG_CHARS, smalltv::MSG_LINES);
+  CHECK(v.size() <= smalltv::MSG_LINES);
+  std::string all;
+  for (size_t i = 0; i < v.size(); i++) {
+    CHECK(v[i].size() <= smalltv::MSG_CHARS);
+    all += v[i];
+  }
+  CHECK(withoutSpaces(all) == withoutSpaces(worst));
+  // The same for a name of every length the buffer can hold (0 to 41 characters, no space).
+  for (unsigned len = 0; len <= 41; len++) {
+    const std::string t = "WiFi: " + letters(len);
+    const std::vector<std::string> w = wrap(t.c_str(), smalltv::MSG_CHARS, smalltv::MSG_LINES);
+    CHECK(w.size() <= 4);                                     // the text takes at most 4 lines
+    std::string joinedLines;
+    for (size_t i = 0; i < w.size(); i++) joinedLines += w[i];
+    CHECK(withoutSpaces(joinedLines) == withoutSpaces(t));
+  }
+}
+
 static void printReal() {
   const char* texts[] = {"Waiting for free memory", "not enough memory to run this theme"};
   for (size_t k = 0; k < sizeof(texts) / sizeof(texts[0]); k++) {
@@ -277,6 +328,7 @@ int main() {
   testCap();
   testSweep();
   testScreen();
+  testBootTexts();
   printReal();
   if (failures) { std::printf("message wrap tests: %d failure(s)\n", failures); return 1; }
   std::printf("message wrap tests passed\n");

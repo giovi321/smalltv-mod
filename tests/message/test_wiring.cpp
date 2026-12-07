@@ -1,12 +1,16 @@
-// gfxMessage() in src/Gfx.cpp cannot run on this machine, so this reads its text:
-// that it draws the lines of src/MessageWrap.h and no longer hands the whole
-// message to gfxDrawCentered (which cuts a text of more than 20 characters off at
-// the edge). Only that one function is read. Comments and all white space are
-// removed first, so a reformat, a comment, or a Windows checkout (CRLF) changes
-// nothing. It also reads src/MessageWrap.h (no heap, no Arduino) and the
-// screen and font sizes in src/config.h and src/Gfx.h.
+// gfxMessage() and gfxBoot() in src/Gfx.cpp cannot run on this machine, so this
+// reads their text: that both draw their text through gfxDrawWrapped(), which
+// draws the lines of src/MessageWrap.h, and that neither hands the whole text to
+// gfxDrawCentered any more (which cuts a text of more than 20 characters off at
+// the edge). Only these three functions are read. Comments and all white space
+// are removed first, so a reformat, a comment, or a Windows checkout (CRLF)
+// changes nothing. It also reads src/MessageWrap.h (no heap, no Arduino), the
+// screen and font sizes in src/config.h and src/Gfx.h, and the buffer in
+// src/Net.cpp that holds "WiFi: <name>" (the longest boot text), which must
+// wrap into at most MSG_LINES lines.
 // c++ -std=c++11 -Wall -Wextra -Werror -g tests/message/test_wiring.cpp -o /tmp/smalltv-message-wiring
-// Run it from the repository root; optional arguments name other copies of Gfx.cpp and MessageWrap.h.
+// Run it from the repository root; optional arguments name other copies of Gfx.cpp,
+// MessageWrap.h and Net.cpp.
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -74,33 +78,87 @@ static int constValue(const std::string& squeezedSrc, const std::string& name) {
 int main(int argc, char** argv) {
   const std::string gfxPath = argc > 1 ? argv[1] : "src/Gfx.cpp";
   const std::string hdrPath = argc > 2 ? argv[2] : "src/MessageWrap.h";
+  const std::string netPath = argc > 3 ? argv[3] : "src/Net.cpp";
   const std::string src = squeezed(gfxPath);
   CHECK(!src.empty());
+  const size_t npos = std::string::npos;
 
+  // The helper: wraps the text and draws every line. Defined once, static, and before gfxBoot.
+  const std::string helper = functionAround(src, "voidgfxDrawWrapped(");
+  CHECK(!helper.empty());
+  CHECK(count(src, "voidgfxDrawWrapped(") == 1);
+  CHECK(count(src, "staticvoidgfxDrawWrapped(constchar*msg){") == 1);
+  CHECK(src.find("staticvoidgfxDrawWrapped(") != npos);
+  CHECK(src.find("staticvoidgfxDrawWrapped(") < src.find("voidgfxBoot("));
+  CHECK(src.find("staticvoidgfxDrawWrapped(") < src.find("voidgfxMessage("));
+  // The message is wrapped with the header's own limits ...
+  CHECK(count(helper, "wrapLines(") == 1);
+  CHECK(helper.find("wrapLines(msg,smalltv::MSG_CHARS,") != npos);
+  CHECK(helper.find(",smalltv::MSG_LINES)") != npos);
+  // ... each line is copied into a buffer of MSG_CHARS + 1 bytes ...
+  CHECK(helper.find("charline[smalltv::MSG_CHARS+1];") != npos);
+  // ... the line records have room for MSG_LINES lines, and every one of the n lines is drawn.
+  CHECK(helper.find("smalltv::WrapLinelines[smalltv::MSG_LINES];") != npos);
+  CHECK(helper.find("for(uint8_ti=0;i<n;i++){smalltv::wrapCopy(msg,lines[i],line);") != npos);
+  CHECK(count(helper, "wrapCopy(msg,") == 1);
+  // ... and drawn by gfxDrawCentered at MSG_Y + i * MSG_PITCH, size 2, gray, one call per line.
+  CHECK(count(helper, "gfxDrawCentered(line,smalltv::MSG_Y+i*smalltv::MSG_PITCH,2,C_GRAY);") == 1);
+  // One draw call in all. The message itself is never passed.
+  CHECK(count(helper, "gfxDrawCentered(") == 1);
+  CHECK(helper.find("gfxDrawCentered(msg") == npos);
+  // The helper is called twice in all, once with each text, and from nowhere else.
+  CHECK(count(src, "gfxDrawWrapped(") == 3);                 // the definition and the two calls
+  CHECK(count(src, "gfxDrawWrapped(msg);") == 1);
+  CHECK(count(src, "gfxDrawWrapped(line2);") == 1);
+
+  // gfxMessage: nothing is drawn without a display; the screen is cleared before anything is drawn;
+  // the title as before; the text through the helper.
   const std::string body = functionAround(src, "voidgfxMessage(");
   CHECK(!body.empty());
-
-  // The title is drawn as before.
-  CHECK(count(body, "gfxDrawCentered(title,90,3,titleColor);") == 1);
-  // The message is wrapped with the header's own limits ...
-  CHECK(count(body, "wrapLines(") == 1);
-  CHECK(body.find("wrapLines(msg,smalltv::MSG_CHARS,") != std::string::npos);
-  CHECK(body.find(",smalltv::MSG_LINES)") != std::string::npos);
-  // ... each line is copied into a buffer of MSG_CHARS + 1 bytes ...
-  CHECK(body.find("charline[smalltv::MSG_CHARS+1];") != std::string::npos);
-  // ... the line records have room for MSG_LINES lines, and every one of the n lines is drawn.
-  CHECK(body.find("smalltv::WrapLinelines[smalltv::MSG_LINES];") != std::string::npos);
-  CHECK(body.find("for(uint8_ti=0;i<n;i++){smalltv::wrapCopy(msg,lines[i],line);") != std::string::npos);
-  CHECK(count(body, "wrapCopy(msg,") == 1);
-  // ... and drawn by gfxDrawCentered at MSG_Y + i * MSG_PITCH, size 2, gray, one call per line.
-  CHECK(count(body, "gfxDrawCentered(line,smalltv::MSG_Y+i*smalltv::MSG_PITCH,2,C_GRAY);") == 1);
-  // Two draw calls in all: the title and the line. The message itself is never passed.
-  CHECK(count(body, "gfxDrawCentered(") == 2);
-  CHECK(body.find("gfxDrawCentered(msg") == std::string::npos);
-  // The screen is cleared before anything is drawn, and nothing is drawn without a display.
   CHECK(body.find("if(!gfx)return;") == 1);
-  CHECK(body.find("fillScreen(C_BLACK)") != std::string::npos);
+  CHECK(body.find("fillScreen(C_BLACK)") != npos);
   CHECK(body.find("fillScreen(C_BLACK)") < body.find("gfxDrawCentered("));
+  CHECK(count(body, "gfxDrawCentered(title,90,3,titleColor);") == 1);
+  CHECK(count(body, "gfxDrawWrapped(msg);") == 1);
+  CHECK(count(body, "gfxDrawWrapped(") == 1);
+  CHECK(count(body, "gfxDrawCentered(") == 1);               // the title only
+  CHECK(body.find("gfxDrawCentered(msg") == npos);
+  CHECK(body.find("gfxDrawCentered(title") < body.find("gfxDrawWrapped("));
+
+  // gfxBoot: the same shape. Title at y 95, size 3, white; the second line through the helper.
+  const std::string boot = functionAround(src, "voidgfxBoot(");
+  CHECK(!boot.empty());
+  CHECK(boot.find("if(!gfx)return;") == 1);
+  CHECK(boot.find("fillScreen(C_BLACK)") != npos);
+  CHECK(boot.find("fillScreen(C_BLACK)") < boot.find("gfxDrawCentered("));
+  CHECK(count(boot, "gfxDrawCentered(line1,95,3,C_WHITE);") == 1);
+  CHECK(count(boot, "gfxDrawWrapped(line2);") == 1);
+  CHECK(count(boot, "gfxDrawWrapped(") == 1);
+  CHECK(count(boot, "gfxDrawCentered(") == 1);               // the title only
+  CHECK(boot.find("gfxDrawCentered(line2") == npos);
+  CHECK(boot.find("gfxDrawCentered(line1") < boot.find("gfxDrawWrapped("));
+  CHECK(boot.find("fillScreen(C_BLACK)") < boot.find("gfxDrawWrapped("));
+
+  // The buffer for "WiFi: <name>" in Net.cpp: the worst text is "WiFi:" on a line of its own, then
+  // one word of N - 1 - 6 characters, which needs (MSG_LINES - 1) lines of MSG_CHARS at most.
+  // Missing anchors fail the test; it must never pass without having found the buffer.
+  const std::string net = plain(netPath);
+  const size_t fmt = net.find("\"WiFi: %s\"");
+  CHECK(fmt != npos);
+  const size_t bufAt = fmt == npos ? npos : net.rfind("char msg[", fmt);
+  CHECK(bufAt != npos);
+  if (fmt != npos && bufAt != npos) {
+    CHECK(fmt - bufAt < 200);                                // the buffer and its snprintf are close
+    const int bufN = std::atoi(net.c_str() + bufAt + 9);
+    CHECK(bufN > 7);
+    const std::string netSq = squeezed(netPath);
+    CHECK(netSq.find("snprintf(msg,sizeof(msg),\"WiFi:%s\"") != npos);
+    const int lines = constValue(squeezed(hdrPath), "MSG_LINES");
+    const int chars = constValue(squeezed(hdrPath), "MSG_CHARS");
+    CHECK(lines > 1 && chars > 0);
+    CHECK(bufN - 1 - 6 <= (lines - 1) * chars);
+  }
+
   // The header is included in Gfx.cpp.
   CHECK(src.find("#include\"MessageWrap.h\"") != std::string::npos);
 
