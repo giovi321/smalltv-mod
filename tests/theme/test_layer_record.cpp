@@ -376,9 +376,129 @@ static void testDefaultsAndNeighbours() {
 static void testSizes() {
   printf("sizeof(Scroll) %zu, sizeof(Layer) %zu\n", sizeof(Scroll), sizeof(Layer));
   expectNumber("sizeof(Scroll)", long(sizeof(Scroll)), 8);
-  // After the rename Layer is 96 bytes (one string less than 120). The narrow fields take it below that.
-  expectNumber("sizeof(Layer) is below the 96 bytes of the rename", long(sizeof(Layer) < 96), 1);
+  // 120 bytes before pull request 3, 96 after the rename (one string less), 84 with the narrow fields, and with the five flags in
+  // one byte: 80, the 4-byte members first (the string, the vector, Scroll), then the 2-byte ones, then the bytes.
+  expectNumber("sizeof(Layer)", long(sizeof(Layer)), 80);
 }
+// ---- T4: the five flags of a Layer, one bit each ----
+//
+// hasFill, hasStroke, loop (true by default), timeBound and frameBound share one byte. They are tested one at a time against the
+// other four (a bit that lands on a neighbour's shows here), against the byte fields next to them, through a copy, and through the
+// parser, which sets them.
+struct Flag {
+  const char* name;
+  bool byDefault;
+  bool (*get)(const Layer&);
+  void (*set)(Layer&, bool);
+};
+static const Flag flags[] = {
+  {"hasFill", false, [](const Layer& l) { return bool(l.hasFill); }, [](Layer& l, bool v) { l.hasFill = v; }},
+  {"hasStroke", false, [](const Layer& l) { return bool(l.hasStroke); }, [](Layer& l, bool v) { l.hasStroke = v; }},
+  {"loop", true, [](const Layer& l) { return bool(l.loop); }, [](Layer& l, bool v) { l.loop = v; }},
+  {"timeBound", false, [](const Layer& l) { return bool(l.timeBound); }, [](Layer& l, bool v) { l.timeBound = v; }},
+  {"frameBound", false, [](const Layer& l) { return bool(l.frameBound); }, [](Layer& l, bool v) { l.frameBound = v; }},
+};
+static const int flagCount = sizeof(flags) / sizeof(flags[0]);
+static std::string flagsOf(const Layer& l) {
+  std::string s;
+  for (const Flag& f : flags) s += f.get(l) ? '1' : '0';
+  return s;
+}
+static void testFlags() {
+  // Every flag starts as it did: loop on, the other four off.
+  {
+    const Layer fresh;
+    expectText("a new Layer: flags (hasFill hasStroke loop timeBound frameBound)", flagsOf(fresh), "00100");
+    const Layer copy = fresh;
+    expectText("a copy of a new Layer: flags", flagsOf(copy), "00100");
+    std::vector<Layer> several(3);
+    for (size_t i = 0; i < several.size(); ++i) expectText("a Layer in a vector: flags", flagsOf(several[i]), "00100");
+    BlockList<Layer> blocks;
+    blocks.reserve(3);
+    blocks.emplace_back();
+    blocks.push_back(fresh);
+    expectText("a Layer made in a BlockList: flags", flagsOf(blocks[0]), "00100");
+    expectText("a Layer pushed into a BlockList: flags", flagsOf(blocks[1]), "00100");
+  }
+  // One flag at a time: set it to the opposite of its default; the others do not move. Then back.
+  for (int i = 0; i < flagCount; ++i) {
+    Layer l;
+    l.font = 3; l.group = 7; l.translationCount = 9;   // neighbours in the byte fields: a value each
+    const std::string before = flagsOf(l);
+    flags[i].set(l, !flags[i].byDefault);
+    std::string want = before;
+    want[i] = flags[i].byDefault ? '0' : '1';
+    expectText((std::string(flags[i].name) + " set to the opposite of its default: flags").c_str(), flagsOf(l), want);
+    expectNumber((std::string(flags[i].name) + " flipped: font").c_str(), l.font, 3);
+    expectNumber((std::string(flags[i].name) + " flipped: group").c_str(), l.group, 7);
+    expectNumber((std::string(flags[i].name) + " flipped: translationCount").c_str(), l.translationCount, 9);
+    const Layer copy = l;
+    expectText((std::string(flags[i].name) + " flipped: flags in a copy").c_str(), flagsOf(copy), want);
+    Layer assigned;
+    assigned = l;
+    expectText((std::string(flags[i].name) + " flipped: flags in an assignment").c_str(), flagsOf(assigned), want);
+    flags[i].set(l, flags[i].byDefault);
+    expectText((std::string(flags[i].name) + " set back: flags").c_str(), flagsOf(l), before);
+    // And the same flag set twice to the same value changes nothing.
+    flags[i].set(l, flags[i].byDefault);
+    expectText((std::string(flags[i].name) + " set back twice: flags").c_str(), flagsOf(l), before);
+  }
+  // All 32 combinations, set one flag after the other, read back whole, and copied.
+  for (int pattern = 0; pattern < (1 << flagCount); ++pattern) {
+    Layer l;
+    l.font = 200; l.group = 255; l.translationCount = 1;
+    std::string want;
+    for (int i = 0; i < flagCount; ++i) {
+      const bool on = pattern >> i & 1;
+      flags[i].set(l, on);
+      want += on ? '1' : '0';
+    }
+    expectText(("pattern " + std::to_string(pattern) + ": flags").c_str(), flagsOf(l), want);
+    const Layer copy = l;
+    expectText(("pattern " + std::to_string(pattern) + ": flags in a copy").c_str(), flagsOf(copy), want);
+    expectNumber(("pattern " + std::to_string(pattern) + ": font").c_str(), copy.font, 200);
+    expectNumber(("pattern " + std::to_string(pattern) + ": group").c_str(), copy.group, 255);
+    expectNumber(("pattern " + std::to_string(pattern) + ": translationCount").c_str(), copy.translationCount, 1);
+  }
+  // What the parser sets.
+  Theme theme;
+  std::string error;
+  const struct { const char* what; std::string layer; const char* flags; } parsed[] = {
+    {"text layer", textLayer("\"t\""), "00100"},
+    {"image layer", imageLayer("p/one"), "00100"},
+    {"rectangle, fill only", "{\"id\":\"s\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"fill\":\"#ff0000\"}", "10100"},
+    {"rectangle, stroke only", "{\"id\":\"s\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"stroke\":\"#ff0000\"}", "01100"},
+    {"rectangle, fill and stroke", "{\"id\":\"s\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"fill\":\"#ff0000\",\"stroke\":\"#00ff00\"}", "11100"},
+    {"line", shapeWith("line", "\"x2\":5,\"y2\":5"), "01100"},
+    {"animation, looping", animationWith(8, 8, 3, 5, 0), "00100"},
+    {"animation, not looping", "{\"id\":\"a\",\"type\":\"animation\",\"x\":0,\"y\":0,\"width\":8,\"height\":8,\"source\":\"a/b\",\"frames\":3,\"fps\":5,\"loop\":false}", "00000"},
+    {"animation, frame bound", "{\"id\":\"a\",\"type\":\"animation\",\"x\":0,\"y\":0,\"width\":8,\"height\":8,\"source\":\"a/b\",\"frames\":3,\"fps\":5,\"loop\":true,"
+     "\"bind\":{\"frame\":{\"source\":\"d.a\",\"input\":[0,1],\"output\":[0,2]}}}", "00101"},
+    {"animation, frame bound by the clock, not looping", "{\"id\":\"a\",\"type\":\"animation\",\"x\":0,\"y\":0,\"width\":8,\"height\":8,\"source\":\"a/b\",\"frames\":3,\"fps\":5,\"loop\":false,"
+     "\"bind\":{\"frame\":{\"source\":\"time.second\",\"input\":[0,59],\"output\":[0,2]}}}", "00011"},
+    {"rectangle bound to the clock", "{\"id\":\"s\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"fill\":\"#ff0000\","
+     "\"bind\":{\"width\":{\"source\":\"time.minute\",\"input\":[0,59],\"output\":[1,200]}}}", "10110"},
+    {"rectangle bound to a data field", "{\"id\":\"s\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":9,\"height\":9,\"fill\":\"#ff0000\","
+     "\"bind\":{\"width\":{\"source\":\"d.a\",\"input\":[0,59],\"output\":[1,200]}}}", "10100"},
+    {"text layer shown by the clock", "{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":16,\"color\":\"#ffffff\",\"show\":[{\"source\":\"time.hour\",\"in\":[[0,6]]}]}", "00110"},
+    {"text layer shown by a data field", "{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":16,\"color\":\"#ffffff\",\"show\":[{\"source\":\"d.a\",\"in\":[[0,6]]}]}", "00100"},
+  };
+  for (const auto& c : parsed) {
+    if (!parseWithData(c.layer, theme, error)) { fprintf(stderr, "FAIL parsed %s: %s\n", c.what, error.c_str()); ++failures; continue; }
+    expectText((std::string(c.what) + ": flags (hasFill hasStroke loop timeBound frameBound)").c_str(), flagsOf(theme.layers[0]), c.flags);
+  }
+  // Two layers of one theme do not share a flag: the second one is not touched by the first.
+  if (!parseWithData(shapes[0] + "," + "{\"id\":\"b\",\"type\":\"animation\",\"x\":0,\"y\":0,\"width\":8,\"height\":8,\"source\":\"a/b\",\"frames\":3,\"fps\":5,\"loop\":false,"
+                     "\"bind\":{\"frame\":{\"source\":\"time.second\",\"input\":[0,59],\"output\":[0,2]}}}," + textLayer("\"c\"", "c"), theme, error)) {
+    fprintf(stderr, "FAIL three layers: %s\n", error.c_str());
+    ++failures;
+  } else {
+    expectText("three layers: the rectangle", flagsOf(theme.layers[0]), "10100");
+    expectText("three layers: the animation", flagsOf(theme.layers[1]), "00011");
+    expectText("three layers: the text", flagsOf(theme.layers[2]), "00100");
+  }
+}
+
 // ---- rangeFits: a range of integers fits a type when its ends do ----
 static void testRangeFits() {
   expectNumber("rangeFits<uint8_t>(0, 255)", rangeFits<uint8_t>(0, 255), 1);
@@ -537,6 +657,7 @@ int main() {
   testPauseFrames();
   testDefaultsAndNeighbours();
   testSizes();
+  testFlags();
   testRangeFits();
   testImageSizes();
   testFontSizes();
