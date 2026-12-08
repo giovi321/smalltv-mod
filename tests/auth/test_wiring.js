@@ -236,11 +236,35 @@ const body=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '
 for(const f of files){
  assert.ok(!/dg45-stack|scripts\/dg\d+/.test(fs.readFileSync(f,'utf8')),f+' names a helper script that is not in the repository');
 }
-// 4. The theme upload.
+// 4. The theme upload: its login is decided once at the start and latched for
+// the request (UploadLatch.h), as for the firmware upload, so a nonce that runs
+// out while a large package streams in does not refuse it at the end (#172).
 {
  const theme=fs.readFileSync(path.join(root,'features/theme/ThemeWeb.cpp'),'utf8');
- assert.ok(/uploadAllowed = allowed\(\) && \(!settings->auth\.pass\.length\(\) \|\| loginOk\(\)\)/.test(theme),
-  'theme upload: password alone, then the login');
+ assert.ok(/#include "UploadLatch\.h"/.test(theme),'ThemeWeb.cpp includes UploadLatch.h');
+ assert.ok(!/uploadAllowed/.test(theme),'no separate flag next to the latch');
+ const r=body(theme,'void receiveUpload() {');
+ assert.ok(r.includes('uploadLatch.start(allowed() && (!settings->auth.pass.length() || loginOk()));'),
+  'theme upload: guard, then the password alone, then the login, latched at the start');
+ assert.equal((r.match(/loginOk\(/g)||[]).length,1,'the upload callback asks for the login in one place only');
+ const f=body(theme,'void finishUpload() {');
+ const fin=f.indexOf('const bool latched = uploadLatch.finish();');
+ const ask=f.indexOf('if (!latched && !auth())');
+ assert.ok(fin>=0&&ask>fin,'the final handler takes the latched result once, and logs in itself only without one');
+ assert.equal((f.match(/auth\(\)/g)||[]).length,1,'the final handler asks for the login once at most');
+ assert.ok(/void resetUpload\(\) \{[^}]*uploadLatch\.abort\(\);/.test(theme),'a reset closes the latch');
+ // Every latch is closed before each handleClient(): a request the core drops
+ // halfway must not leave one open for the next request.
+ const lp=body(portal,'void webPortalLoop() {').replace(/^\s*\/\/.*\n/gm,'');
+ const serve=lp.indexOf('server.handleClient();');
+ for(const close of ['themeWebCloseLatch();','rainMapWebCloseLatch();']){
+  const at=lp.indexOf(close);
+  assert.ok(at>=0&&serve>at,close+' runs before server.handleClient()');
+  assert.equal(lp.indexOf(close,at+1),-1,close+' once');
+ }
+ assert.ok(/void themeWebCloseLatch\(\) \{ uploadLatch\.abort\(\); \}/.test(theme),'themeWebCloseLatch closes the latch');
+ const rain=fs.readFileSync(path.join(root,'features/rain/RainMapWeb.cpp'),'utf8');
+ assert.ok(/void rainMapWebCloseLatch\(\) \{ g_latch\.abort\(\); \}/.test(rain),'rainMapWebCloseLatch closes the latch');
 }
 // 5. Save and import (both can carry the password, and the remove key) start with the login check.
 for(const head of ['static void handlePostConfig() {','static void handleImport() {']){

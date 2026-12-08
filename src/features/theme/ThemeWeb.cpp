@@ -3,6 +3,7 @@
 #include "ThemeMode.h"
 #include "ThemeCatalog.h"
 #include "Clock.h"
+#include "UploadLatch.h"
 #include <ArduinoJson.h>
 #include <algorithm>
 #if WITH_RAIN
@@ -18,7 +19,11 @@ bool (*loginOk)();   // the login check, without a reply, for the upload callbac
 bool (*uploadActive)();   // whether server->upload() points at an upload (#171)
 File upload;
 String uploadError;
-bool uploadAllowed = false, uploadEnded = false;
+// The login of an install, decided once at UPLOAD_FILE_START and kept for the
+// request (UploadLatch.h): a package of up to 3 MiB can outlive the Digest nonce
+// it started with, and must not be refused at the end for that (#172).
+UploadLatch uploadLatch;
+bool uploadEnded = false;
 unsigned uploadParts = 0;
 uint32_t uploaded = 0, uploadBudget = 0;
 constexpr unsigned MaxThemes = 16;
@@ -137,7 +142,7 @@ void resetUpload() {
   LittleFS.remove(staging);
   forgetFreeBytes();
   uploadParts = 0;
-  uploadAllowed = false;
+  uploadLatch.abort();
   uploadEnded = false;
   uploaded = 0;
 }
@@ -163,8 +168,8 @@ void receiveUpload() {
     uploadError = "";
     uploaded = 0;
     uploadEnded = false;
-    uploadAllowed = allowed() && (!settings->auth.pass.length() || loginOk());
-    if (!uploadAllowed) return;
+    uploadLatch.start(allowed() && (!settings->auth.pass.length() || loginOk()));
+    if (!uploadLatch.allows()) return;
     if (!up.filename.endsWith(".stheme")) {
       uploadError = "Expected a .stheme file";
       return;
@@ -202,7 +207,7 @@ void receiveUpload() {
     upload = LittleFS.open(staging, "w");
     if (!upload) uploadError = "Cannot create staging file";
   } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (!uploadAllowed || uploadError.length()) return;
+    if (!uploadLatch.allows() || uploadError.length()) return;
     if (!upload || up.currentSize > uploadBudget - uploaded) {
       uploadError = "Package exceeds available storage or 3 MiB";
       upload.close();
@@ -216,7 +221,7 @@ void receiveUpload() {
     uploaded += up.currentSize;
   } else if (up.status == UPLOAD_FILE_END) {
     upload.close();
-    uploadEnded = uploadAllowed && !uploadError.length() && uploaded == up.totalSize;
+    uploadEnded = uploadLatch.allows() && !uploadError.length() && uploaded == up.totalSize;
     if (!uploadEnded && !uploadError.length()) uploadError = "Incomplete upload";
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     resetUpload();
@@ -228,12 +233,15 @@ void receiveUpload() {
 // upload is guaranteed installable), then publishes it under a filename
 // derived from the theme's own declared ID.
 void finishUpload() {
-  if (!auth()) {
+  // The upload's own check at its start stands for the whole request; a request
+  // with no upload of its own logs in here.
+  const bool latched = uploadLatch.finish();
+  if (!latched && !auth()) {
     resetUpload();
     return;
   }
   upload.close();
-  if (!uploadAllowed || !uploadEnded || uploadError.length()) {
+  if (!latched || !uploadEnded || uploadError.length()) {
     reply(400, uploadError.length() ? uploadError : String("No complete package uploaded"));
     resetUpload();
     return;
@@ -588,6 +596,11 @@ void themeUploadReading(uint16_t& heap, uint16_t& blk) {
 // `loginValid` is the login check without the 401 reply, for the same reason.
 // `uploadInProgress` says whether the server has an upload object: a POST that
 // is not a multipart form reaches the upload callback without one on the ESP32.
+// Before every handleClient() (WebPortal): a latch never outlives its request.
+// The core can drop a request after a finished upload part without ABORTED and
+// without the final handler, and an open latch would then let the next install
+// through without a login.
+void themeWebCloseLatch() { uploadLatch.abort(); }
 void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)(), bool (*uploadInProgress)()) {
   server = &web;
   settings = &s;
