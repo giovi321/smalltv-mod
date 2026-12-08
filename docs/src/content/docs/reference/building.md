@@ -44,6 +44,7 @@ Four more buffers come from the heap only while their feature is used, so a stan
 - the radar's aircraft list and TLS session (about 1 KB), while the radar is the mode or ticked in the carousel
 - the MQTT `WiFiClient`, the broker snapshot and the topic buffers (672 B), together with the MQTT client above
 - the usage mascot's 400-byte diff buffer, from the first time the mascot is drawn until a save switches the usage page off
+- the notification items (the overlay on screen and the queue behind it, 234 B on the ESP8266), from the request that starts an overlay until the last one has expired. A request that finds no room answers HTTP 503
 
 Both ESP8266 images keep Arduino_GFX's YCbCr lookup tables (6,804 bytes) in flash instead of DRAM. The library declares them as plain `static const` arrays, which the ESP8266 copies into DRAM, and its virtual `writeYCbCrPixels` keeps them although the firmware never calls it. `tools/patch_gfx_ycbcr.py`, a `pre:` script of the ESP8266 envs, patches the installed library before each build: the tables get `PROGMEM` and the function reads them with `pgm_read_word`. The script checks the hash of each file first and stops the build if the library is not the pinned 1.6.9, so a version bump needs the patch reviewed. CI checks that no table is left in DRAM (`python3 tools/ci_checks.py ycbcr`).
 

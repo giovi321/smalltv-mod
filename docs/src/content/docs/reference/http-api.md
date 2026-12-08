@@ -35,7 +35,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `POST /update` | Manual firmware upload, one multipart file. Answers `OK` and restarts, or a plain-text error. On the ESP8266 an upload that cannot get its 4 KB buffer is refused at the start (v3.6.0 or later) |
 | `POST /api/usage` | The usage daemon's push: `{"s":29,"sr":142,"w":4,"wr":9876,"st":"normal","ok":true}`, session and weekly percent and minutes to each reset. See [Claude usage meter](/smalltv-mod/features/usage/) |
 | `POST /api/activity?state=running\|done\|idle` | The Claude Code prompt state on the usage screen (v3.4.0 or later) |
-| `POST /api/notify` | A notification overlay, see [Notifications](/smalltv-mod/features/notify/) |
+| `POST /api/notify` | A notification overlay, see [Notifications](/smalltv-mod/features/notify/). Answers 400 for a bad request, 429 for a full queue, and 503 (`notify: no memory`) when the device had no heap for the overlay: send it again |
 | `POST /api/ha/clear` | Wipes every Home Assistant screen from the device and deletes the broker's retained copies: `{"ok":true,"cleared":N,"broker":<bool>}` |
 | `GET /api/themes`, `POST /api/themes/install`, `/select`, `/delete` | Theme packages, see [Theme clocks](/smalltv-mod/features/themes/#http-api) |
 
