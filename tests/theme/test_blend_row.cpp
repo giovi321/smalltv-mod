@@ -165,7 +165,7 @@ static Theme imageTheme() {
   Theme theme;
   theme.spec = 2; theme.background = 0x07e0;
   Layer image;
-  image.type = LayerType::Image; image.x = 10; image.y = 5; image.width = 6; image.height = 3; image.source = "img";
+  image.type = LayerType::Image; image.x = 10; image.y = 5; image.width = 6; image.height = 3; image.content = "img";
   theme.layers = {image};
   return theme;
 }

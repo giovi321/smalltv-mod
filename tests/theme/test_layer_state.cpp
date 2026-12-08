@@ -277,27 +277,12 @@ static void testBindingsAtTheirLimits() {
   }
 }
 
-// A Layer built by hand (not by the parser) may hold a size that does not fit a byte: it saturates at 255, and a negative
-// one at 0, and never wraps (1000 would be 232 as a wrapped byte, 256 would be 0).
-static void testHandBuiltLayersSaturate() {
-  Theme theme = parse2("{\"id\":\"r\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"fill\":\"#ff0000\"},"
-                       "{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":16,\"color\":\"#ffffff\",\"scroll\":{\"width\":50,\"speed\":50,\"mode\":\"loop\"}}");
-  Layer& rect = theme.layers[0];
-  rect.width = 1000; rect.height = 256; rect.radius = 255; rect.cornerRadius = -5; rect.strokeWidth = 32767;
-  Layer& text = theme.layers[1];
-  text.size = 300; text.scroll.width = -1000; text.scroll.speed = 511;
-  Engine e;
-  e.setTheme(theme, 0);
-  const ResolvedLayer r = e.states()[0].resolved, t = e.states()[1].resolved;
-  expectInt("width 1000", r.width, 255);
-  expectInt("height 256", r.height, 255);
-  expectInt("radius 255", r.radius, 255);
-  expectInt("corner radius -5", r.cornerRadius, 0);
-  expectInt("stroke width 32767", r.strokeWidth, 255);
-  expectInt("size 300", t.size, 255);
-  expectInt("scroll width -1000", t.scrollWidth, 0);
-  expectInt("scroll speed 511", t.scrollSpeed, 255);
-  // What a package font gives a text layer: a size of 0..255 (the font's line height), which a byte holds.
+// A Layer's sizes are bytes (issue #183, pull request 3), so a Layer built by hand can no longer hold one that does not fit
+// a byte (there was a test here for a size of 1000 or -5 saturating at 255 or 0, back when a Layer's sizes were 16 bits).
+// What is left to hold: a size that a byte holds whole reaches the resolved layer. A package font gives a text layer a
+// size of 6 to 96 (its line height; Package::checkFont() refuses any other before loadFonts() runs). The test sets 255,
+// the top of a byte, by hand, only to show that nothing is cut on the way.
+static void testPackageFontSize() {
   Theme font = parse2("{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"value\":\"x\",\"size\":16,\"color\":\"#ffffff\"}");
   font.layers[0].size = 255;
   Engine f;
@@ -405,7 +390,7 @@ int main() {
   testWideTextBoxes();
   testLargestValues();
   testBindingsAtTheirLimits();
-  testHandBuiltLayersSaturate();
+  testPackageFontSize();
   testCornerClampAfterBindings();
   testSchedulesAreOwn();
   testViewOfLayerWithoutEntries();

@@ -1068,7 +1068,7 @@ int main(int argc, char** argv) {
   job=requests.start(source,0);job->finish(false);result=requests.take();
   assert(result && !result->success && !requests.busy());
   // An asynchronous fetched text change resets scrolling once, on consumption.
-  Theme scrolling;Layer text;text.value="{new.value}";text.size=8;
+  Theme scrolling;Layer text;text.content="{new.value}";text.size=8;
   text.scroll.enabled=true;text.scroll.width=24;text.scroll.speed=20;
   text.scroll.pauseMs=1000;text.scroll.gap=6;scrolling.layers.push_back(text);
   engine.setValues({{"new.value","ABCDEFGHIJ"}});engine.setTheme(scrolling,0);

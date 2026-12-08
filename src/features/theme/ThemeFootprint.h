@@ -121,7 +121,7 @@ inline size_t engineBytes(const Theme& theme) {
   for (size_t i = 0; i < layers; ++i) {
     const Layer& layer = theme.layers[i];
     if (layer.type != LayerType::Text) continue;
-    size_t longest = expandedLengthBound(layer.value);
+    size_t longest = expandedLengthBound(layer.content);
     for (size_t t = 0; t < layer.translationCount; ++t) {
       const size_t other = expandedLengthBound(theme.translations[layer.firstTranslation + t].text);
       if (other > longest) longest = other;

@@ -252,7 +252,7 @@ int main() {
   assert(parseTheme(json,theme,error));assert(theme.layers.size()==1 && theme.data.size()==1);
   // A repeated `layers` key keeps the last list, as ArduinoJson does for any repeated key.
   json=std::string(base);json.insert(json.find("\"layers\""),R"("layers":[{"id":"a","type":"text","x":0,"y":0,"value":"A","size":8,"color":"#ffffff"},{"id":"b","type":"text","x":0,"y":0,"value":"B","size":8,"color":"#ffffff"}],)");
-  assert(parseTheme(json,theme,error));assert(theme.layers.size()==1 && theme.layers[0].value=="{HH}:{MM}");
+  assert(parseTheme(json,theme,error));assert(theme.layers.size()==1 && theme.layers[0].content=="{HH}:{MM}");
   // Syntax errors inside a layer name the absolute byte.
   json=base;json.insert(json.find("\"size\":48")+9,",}");
   assert(!parseTheme(json,theme,error));

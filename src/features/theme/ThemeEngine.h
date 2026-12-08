@@ -4,6 +4,7 @@
 #include "Languages.h"
 #include <cstdint>
 #include <ctime>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,12 @@ bool validPath(const std::string& path);
 // keeps every layer and its state in RAM, and on the ESP8266 the 16-bit
 // fields and 1-byte enums are what leave room for the web server and WiFi.
 using Coord = int16_t;
+// True when every integer from `lo` to `hi` fits `T` (a type of at most 16 bits, or int): the ends do. Fields::number() asks it
+// before it stores a manifest number in a field, so that a range the field cannot hold never wraps a number into it.
+template <typename T>
+constexpr bool rangeFits(long lo, long hi) {
+  return lo >= static_cast<long>(std::numeric_limits<T>::min()) && hi <= static_cast<long>(std::numeric_limits<T>::max());
+}
 
 enum class LayerType : uint8_t { Text, Image, Animation, Shape };
 // Arc, Hand and Ticks are spec 2 (#31). Angles are whole degrees, 0 at 12 o'clock
@@ -88,9 +95,11 @@ enum class ScrollMode : uint8_t { Loop, Bounce };
 // is the viewport, not the text; `gap` only matters in loop mode, where it is
 // the blank run between the end of one copy and the start of the next.
 struct Scroll {
+  // The manifest bounds them: width and speed 1..240, gap 0..240 (bytes), pause 0..10,000 ms (16 bits).
+  uint16_t pauseMs = 1000;
   bool enabled = false;
-  Coord width = 0, speed = 0, pauseMs = 1000, gap = 24;
   ScrollMode mode = ScrollMode::Loop;
+  uint8_t width = 0, speed = 0, gap = 24;
 };
 
 // Every property a `bind` object may target. Which ones apply to which layer
@@ -150,8 +159,8 @@ struct ResolvedLayer {
   // A position and an angle can be negative and range to 479: 16 bits.
   Coord x = 0, y = 0, x2 = 0, y2 = 0;
   // The sizes are never above 240 (the parser refuses more and a binding is clamped to its
-  // property's range, resolveLayer()), so each is one byte. A size comes in through
-  // narrowToByte() in ThemeEngine.cpp only.
+  // property's range, resolveLayer()), so each is one byte. A bound size comes in through
+  // narrowToByte() in ThemeEngine.cpp only; a Layer's own sizes are bytes.
   uint8_t width = 0, height = 0, radius = 0, cornerRadius = 0;
   uint8_t size = 16, strokeWidth = 1, scrollWidth = 0, scrollSpeed = 0;
   uint16_t color = 0xffff, fill = 0, stroke = 0;
@@ -202,30 +211,44 @@ uint16_t resolveColorBinding(const ColorBinding& binding, double value);
 // each layer's `id` (valid, unique) but does not keep it: nothing reads it
 // once the theme is parsed, and every running layer would carry it in RAM.
 struct Layer {
-  std::string value, source;
+  // One string for what a layer shows or draws from, so that no layer holds two: a text layer's text (spec 2: the English text of
+  // a localized layer, the others are Theme::translations), the manifest's `value`; an image layer's path, or an animation layer's
+  // folder, without ".sti" (see assetPath()), the manifest's `source`. A shape layer uses neither, and nothing uses both.
+  std::string content;
+  std::vector<Binding> bindings;
+  Scroll scroll;
+  // The order of the fields is the record's size: on the device the 4-byte members come first, then the 2-byte ones, then the bytes,
+  // so that nothing is padded (see the size check at the end of this file).
+  uint16_t color = 0xffff, fill = 0, stroke = 0;
+  // Positions, and angles (-360..360): the manifest allows -240..479 for the first four.
+  Coord x = 0, y = 0, x2 = 0, y2 = 0;
+  // `pauseFrames`: hidden frames after the last one in each loop (`pause`).
+  uint16_t frames = 1, fps = 1, pauseFrames = 0;
+  // Spec 2: this layer's other languages are Theme::translations[firstTranslation]
+  // and the translationCount - 1 after it; 0 for a layer with a single text.
+  uint16_t firstTranslation = 0;
   LayerType type = LayerType::Text;
   Shape shape = Shape::Rectangle;
-  Coord x = 0, y = 0, width = 0, height = 0, x2 = 0, y2 = 0, radius = 0;
+  // Sizes are bytes: the manifest allows at most 240 for each of them (Fields::number() refuses more, and a range that does not
+  // fit a byte). Two do not come from the manifest: an image layer's width and height are its picture's (Package::checkAssets(),
+  // pictures are at most 240 on a side), and a package font's line height (6 to 96) is the `size` of a text layer that uses it.
   // The rotation shapes (spec 2) reuse fields rather than add their own, since
   // every running layer carries a Layer and a LayerState: arc is radius, x2 =
   // start, y2 = sweep; hand is radius = length, cornerRadius = tail, x2 = angle;
   // ticks is radius, x2 = count, y2 = length. A binding writes the resolved x2/y2.
-  Coord size = 16, strokeWidth = 1, cornerRadius = 0;
+  uint8_t width = 0, height = 0, radius = 0, size = 16, strokeWidth = 1, cornerRadius = 0;
   uint8_t anchorX = 0, anchorY = 0;
-  uint16_t color = 0xffff, fill = 0, stroke = 0;
-  bool hasFill = false, hasStroke = false, loop = true;
-  bool timeBound = false;   // some binding reads a time.* source
-  // Spec 2: this layer's other languages are Theme::translations[firstTranslation]
-  // and the translationCount - 1 after it; 0 for a layer with a single text.
-  uint16_t firstTranslation = 0;
   uint8_t translationCount = 0;
   uint8_t font = 0;   // 1 + index into Theme::fonts; 0 is the built-in font
-  bool frameBound = false;  // an animation whose frame is picked by a value (bind.frame)
-  uint8_t group = 0;        // bind.frame "group": frames per group, 0 = not grouped (the layer does not play)
-  // `pauseFrames`: hidden frames after the last one in each loop (`pause`).
-  uint16_t frames = 1, fps = 1, pauseFrames = 0;
-  Scroll scroll;
-  std::vector<Binding> bindings;
+  uint8_t group = 0;  // bind.frame "group": frames per group, 0 = not grouped (the layer does not play)
+  // The five flags are one byte. A bit-field has no default member initializer before C++20, so the constructor sets them; none of
+  // them can be passed as a reference (a function that takes `bool&` or `const bool&` is given a copy).
+  bool hasFill : 1;
+  bool hasStroke : 1;
+  bool loop : 1;         // an animation plays again after its last frame (the default)
+  bool timeBound : 1;    // some binding reads a time.* source
+  bool frameBound : 1;   // an animation whose frame is picked by a value (bind.frame)
+  Layer() : hasFill(false), hasStroke(false), loop(true), timeBound(false), frameBound(false) {}
 };
 // One language's text of a localized text layer.
 struct LocalizedText {
@@ -544,6 +567,6 @@ bool render(const Engine& engine, const std::vector<Rect>& dirty, Assets& assets
 // theme: change the number only on purpose, in the commit that changes the record.
 #if (defined(ARDUINO) && defined(SMALLTV_ESP8266)) || defined(SMALLTV_DEVICE_LAYOUT)
 static_assert(sizeof(void*) == 4, "the device layout is a 32-bit one");
-static_assert(sizeof(smalltv::Layer) == 120, "sizeof(Layer) changed: see the comment above");
+static_assert(sizeof(smalltv::Layer) == 80, "sizeof(Layer) changed: see the comment above");
 static_assert(sizeof(smalltv::LayerState) == 48, "sizeof(LayerState) changed: see the comment above");
 #endif

@@ -25,7 +25,7 @@ struct Images : Assets {
 // content column a viewport pixel maps to.
 static void testScrollRendering() {
   Theme loopTheme;loopTheme.background=0x0000;
-  Layer text;text.type=LayerType::Text;text.value="1000000000";text.size=8;
+  Layer text;text.type=LayerType::Text;text.content="1000000000";text.size=8;
   text.x=0;text.y=0;text.anchorX=0;text.anchorY=0;
   text.scroll.enabled=true;text.scroll.width=24;text.scroll.speed=20;
   text.scroll.pauseMs=1000;text.scroll.gap=6;text.scroll.mode=ScrollMode::Loop;
@@ -52,7 +52,7 @@ static void testScrollRendering() {
   assert(d.data[0]==0x0000 && d.data[1]!=0x0000);
   // Bounce: the far-edge offset packs the viewport with the trailing glyph,
   // with no blank overshoot past the end of the text.
-  Theme bounceTheme=loopTheme;bounceTheme.layers[0].value="0000000001";
+  Theme bounceTheme=loopTheme;bounceTheme.layers[0].content="0000000001";
   bounceTheme.layers[0].scroll.mode=ScrollMode::Bounce;
   Engine bounce;bounce.setTheme(bounceTheme,0);bounce.update(0,nullptr);
   assert(render(bounce,bounce.update(2800,nullptr),assets,d));
@@ -113,7 +113,7 @@ static void testLayerCapRendering() {
   Theme theme;theme.background=0x0000;
   Layer image;image.type=LayerType::Image;image.y=0;image.width=3;image.height=1;
   for(size_t i=0;i<MaxLayers;++i){
-    image.x=int(i)*4;image.source=i%2?"001":"000";   // "001" resolves to red, anything else to green
+    image.x=int(i)*4;image.content=i%2?"001":"000";   // "001" resolves to red, anything else to green
     theme.layers.push_back(image);
   }
   Engine e;Pixels d;Images assets;
@@ -228,7 +228,7 @@ static void testRotationRedraw() {
   Binding angle2=angle;angle2.source="d.minute";
   Binding radius;radius.property=BoundProperty::Radius;radius.source="d.radius";radius.numeric.input0=0;radius.numeric.input1=100;radius.numeric.output0=0;radius.numeric.output1=100;
   arc.bindings={sweep,radius};hand.bindings={angle};minute.bindings={angle2};
-  Layer text;text.type=LayerType::Text;text.value="{d.angle}";text.size=16;text.x=100;text.y=110;
+  Layer text;text.type=LayerType::Text;text.content="{d.angle}";text.size=16;text.x=100;text.y=110;
   theme.layers={bg,arc,ticks,hand,minute,text};
   Engine e;Images assets;
   e.setTheme(theme,0);e.setValues({{"d.sweep","0"},{"d.angle","0"},{"d.minute","0"},{"d.radius","100"}});
@@ -317,8 +317,8 @@ int main() {
  testRoundedRectRendering();
  Theme theme;theme.background=0x001f;
  Layer bg;bg.type=LayerType::Shape;bg.shape=Shape::Rectangle;bg.width=240;bg.height=240;bg.hasFill=true;bg.fill=0x001f;
- Layer text;text.type=LayerType::Text;text.value="{SS}";text.size=8;
- Layer animation;animation.type=LayerType::Animation;animation.x=30;animation.width=2;animation.height=2;animation.frames=3;animation.fps=8;animation.source="cat";
+ Layer text;text.type=LayerType::Text;text.content="{SS}";text.size=8;
+ Layer animation;animation.type=LayerType::Animation;animation.x=30;animation.width=2;animation.height=2;animation.frames=3;animation.fps=8;animation.content="cat";
  theme.layers={bg,text,animation};Engine e;e.setTheme(theme,0);tm t{};t.tm_sec=0;Images assets;Pixels d;
  assert(render(e,e.update(0,&t),assets,d));assert(d.data[0]==0xffff&&d.data[30]==0x001f&&d.data[31]==0x07e0);
  assert(assets.resolves==1 && assets.reads==2); // resolve once, stream both rows
@@ -337,8 +337,8 @@ int main() {
  Layer circle;circle.type=LayerType::Shape;circle.shape=Shape::Circle;circle.x=0;circle.y=0;circle.radius=2;circle.hasStroke=true;circle.stroke=0xf800;
  theme.layers={circle};e.setTheme(theme,0);assert(render(e,e.update(0,&t),assets,d));assert(d.data[2]==0xf800&&d.data[3]==0x001f);
  // A full-height asset needs one resolution, and handles remain distinct across layers.
- Layer image;image.type=LayerType::Image;image.width=240;image.height=240;image.source="background";
- Layer front=image;front.x=100;front.width=4;front.source="001";
+ Layer image;image.type=LayerType::Image;image.width=240;image.height=240;image.content="background";
+ Layer front=image;front.x=100;front.width=4;front.content="001";
  theme.layers={image,front};e.setTheme(theme,0);
  int lookups=assets.resolves;
  assert(render(e,e.update(0,&t),assets,d));
@@ -347,14 +347,14 @@ int main() {
  lookups=assets.resolves;
  assert(render(e,{Rect(0,0,5,2),Rect(0,10,5,2)},assets,d));assert(assets.resolves-lookups==1);
  // Data shrinkage must erase the previous glyphs and preserve overlapping layers.
- text.x=100;text.y=100;text.value="{data.value}";text.anchorX=1;
+ text.x=100;text.y=100;text.content="{data.value}";text.anchorX=1;
  Layer overlay;overlay.type=LayerType::Shape;overlay.width=1;overlay.height=8;overlay.x=100;overlay.y=100;overlay.hasFill=true;overlay.fill=0xf800;
  theme.layers={image,text,overlay};e.setTheme(theme,0);e.setValues({{"data.value","8888"}});
  assert(render(e,e.update(0,&t),assets,d));assert(d.data[100*240+89]==0xffff);
  e.setValues({{"data.value","1"}});dirty=e.update(1,&t);
  writes=d.writes;assert(render(e,dirty,assets,d));
  assert(d.writes-writes==8 && d.data[100*240+89]==0x07e0 && d.data[100*240+100]==0xf800);
- image.source="missing";theme.layers={image};e.setTheme(theme,0);
+ image.content="missing";theme.layers={image};e.setTheme(theme,0);
  assert(!render(e,e.update(0,&t),assets,d));
  std::cout<<"theme rendering tests passed\n";
 }

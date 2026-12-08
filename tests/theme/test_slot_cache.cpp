@@ -357,7 +357,7 @@ static Layer pictureLayer(LayerType type, int x, int y, const char* source) {
   Layer l;
   l.type = type;
   l.x = x; l.y = y; l.width = 4; l.height = 2;
-  l.source = source;
+  l.content = source;
   if (type == LayerType::Animation) { l.frames = 2; l.fps = 1; l.loop = true; }
   return l;
 }
@@ -365,7 +365,7 @@ static void testSlotsOfLayers() {
   Theme theme;
   theme.spec = 2;
   Layer text;
-  text.type = LayerType::Text; text.x = 0; text.y = 0; text.size = 8; text.value = "x";
+  text.type = LayerType::Text; text.x = 0; text.y = 0; text.size = 8; text.content = "x";
   // picture, text, picture, text, animation, picture (the first file again)
   theme.layers = {pictureLayer(LayerType::Image, 0, 0, "one"), text, pictureLayer(LayerType::Image, 10, 0, "two"), text,
                   pictureLayer(LayerType::Animation, 20, 0, "anim"), pictureLayer(LayerType::Image, 30, 0, "one")};

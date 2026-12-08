@@ -35,7 +35,7 @@ int main() {
 
   // Parse and fall back to English.
   assert(parses(2, R"({"en":"Hello {DD}","pt":"Ola {DD}","es":"Hola {DD}"})", theme, error));
-  assert(theme.spec == 2 && theme.layers[0].value == "Hello {DD}");
+  assert(theme.spec == 2 && theme.layers[0].content == "Hello {DD}");
   assert(rendered(theme, 0, t) == "Hello 17");
   assert(rendered(theme, languageFromCode("pt"), t) == "Ola 17");
   assert(rendered(theme, languageFromCode("es"), t) == "Hola 17");
@@ -172,8 +172,8 @@ int main() {
   {
     assert(parses(2, R"({"en":"One","pt":"Um"})", theme, error));
     assert(&layerText(theme, theme.layers[0], languageFromCode("pt")) == &theme.translations[0].text);
-    assert(&layerText(theme, theme.layers[0], 0) == &theme.layers[0].value);
-    assert(&layerText(theme, theme.layers[0], languageFromCode("de")) == &theme.layers[0].value);
+    assert(&layerText(theme, theme.layers[0], 0) == &theme.layers[0].content);
+    assert(&layerText(theme, theme.layers[0], languageFromCode("de")) == &theme.layers[0].content);
   }
   // The translations of a theme share 1024 bytes of RAM, each costing its entry
   // and, past the inline buffer, its text: as many of 128 characters as fit
