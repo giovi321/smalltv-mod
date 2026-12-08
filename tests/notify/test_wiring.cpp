@@ -87,8 +87,12 @@ int main() {
   const size_t nomem = handler.find("caseNOTIFY_NO_MEMORY:");
   CHECK(full != std::string::npos && nomem != std::string::npos);
   CHECK(handler.find("server.send(429,", full) < nomem);                     // a full queue is still 429
-  CHECK(handler.find("server.send(503,", nomem) != std::string::npos);        // no memory is 503 ...
-  CHECK(handler.find("server.send(503,", nomem) < handler.find("caseNOTIFY_ACCEPTED:"));
+  // No memory is 503, and its reply text is in flash (send_P with PSTR): a string
+  // literal in DRAM would take back 42 of the bytes this change frees on the ESP8266.
+  CHECK(handler.find("server.send_P(503,", nomem) != std::string::npos);
+  CHECK(handler.find("server.send_P(503,", nomem) < handler.find("caseNOTIFY_ACCEPTED:"));
+  CHECK(handler.find("PSTR(", nomem) != std::string::npos);
+  CHECK(handler.find("PSTR(", nomem) < handler.find("caseNOTIFY_ACCEPTED:"));
   {
     // The reason, as the client reads it (white space matters here, so the raw text).
     std::ifstream f("src/WebPortal.cpp");
