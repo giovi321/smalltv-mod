@@ -29,6 +29,8 @@ void stocksInit(const Settings& s) {
   g_refreshing = false;
 }
 
+const char* stocksProblem() { return nullptr; }
+
 void stocksForceRefresh() {
   uint32_t now = millis();
   for (uint8_t i = 0; i < g_count; i++) {

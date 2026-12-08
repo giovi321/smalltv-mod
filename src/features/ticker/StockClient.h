@@ -9,6 +9,11 @@ void  stocksInit(const Settings& s);        // (re)build list from settings
 void  stocksService(const Settings& s);     // call often; self-times the polling
 void  stocksForceRefresh();                 // poll ASAP (e.g. after config save)
 
+// Why the ticker is not as set, or nullptr: "ticker: no memory" when it is in
+// use but its price block could not be taken (retried on the next service
+// tick). Shown on the screen and in /api/status.
+const char*      stocksProblem();
+
 uint8_t          stocksCount();
 const StockData& stockAt(uint8_t i);
 bool             stocksAnyValid();
