@@ -504,16 +504,26 @@ void selectTheme() {
   g_themeMode.release();
   {
     ThemeFile file;
-    smalltv::Theme theme;
     std::string error;
     if (!file.open("/themes/" + id + ".stheme")) {
       reply(404, "Theme not installed");
       return;
     }
-    smalltv::Package package(file);
-    if (!package.load(theme, error) || theme.id != id.c_str()) {
-      reply(400, "Invalid installed theme");
-      return;
+    // Nothing is changed by any of the three answers below: the selection and
+    // the saved settings stay as they are. A load that only ran out of memory
+    // is told apart from an invalid package by the test the delete uses.
+    switch (smalltv::selectVerdict(file, id.c_str(), error)) {
+      case smalltv::SelectVerdict::MemoryError:
+        reply(503, F("Not enough memory to load this theme now; nothing was changed. Try again, or restart the device first."));
+        return;
+      case smalltv::SelectVerdict::LoadError:
+        reply(400, error.c_str());
+        return;
+      case smalltv::SelectVerdict::IdMismatch:
+        reply(400, F("the package's ID does not match its file name"));
+        return;
+      case smalltv::SelectVerdict::Ok:
+        break;
     }
   }
   // A refusal for lack of memory (ThemeMargin.h) puts these back.
