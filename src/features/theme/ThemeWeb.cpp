@@ -256,22 +256,31 @@ void finishUpload() {
   uploadHeap = uint16_t(std::min<uint32_t>(ESP.getFreeHeap(), 65535u));
   uploadBlk = uint16_t(std::min<uint32_t>(platformMaxFreeBlock(), 65535u));
 #endif
-  smalltv::Theme theme;
+  // The parsed theme ends with this block, before the rename, the index and
+  // the reply; what those need is copied out of it first.
+  smalltv::InstalledTheme entry;
   std::string error;
   bool valid = false;
   {
+    smalltv::Theme theme;
     ThemeFile file;
     if (file.open(staging)) {
       smalltv::Package package(file);
       valid = package.load(theme, error);
     } else error = "Cannot read uploaded package";
+    if (valid) {
+      entry.id = theme.id;
+      entry.name = theme.name;
+      entry.author = theme.author;
+      entry.version = theme.version;
+    }
   }
   if (!valid) {
     reply(400, error.c_str());
     resetUpload();
     return;
   }
-  String target = "/themes/" + String(theme.id.c_str()) + ".stheme";
+  String target = "/themes/" + String(entry.id.c_str()) + ".stheme";
   if (LittleFS.exists(target)) {
     reply(409, "Theme ID already installed; remove it or use a new ID");
     resetUpload();
@@ -284,16 +293,11 @@ void finishUpload() {
     resetUpload();
     return;
   }
-  g_themeMode.forgetRefusal(theme.id.c_str());   // a package of the same ID replaced after a removal is a new try; any other theme's refusal and pass stay
-  smalltv::InstalledTheme entry;
-  entry.id = theme.id;
-  entry.name = theme.name;
-  entry.author = theme.author;
-  entry.version = theme.version;
+  g_themeMode.forgetRefusal(entry.id.c_str());   // a package of the same ID replaced after a removal is a new try; any other theme's refusal and pass stay
   entry.bytes = uploaded;
   entry.valid = true;
-  updateIndex(theme.id.c_str(), &entry);
-  reply(201, theme.id.c_str());
+  updateIndex(entry.id.c_str(), &entry);
+  reply(201, entry.id.c_str());
   resetUpload();
 }
 // Shared by select/delete: reads a JSON body's `id` and validates it as a
