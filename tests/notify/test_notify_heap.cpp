@@ -307,6 +307,33 @@ int main() {
   drain();
   CHECK(liveBlocks() == 0, "given back");
 
+  // ---- queued items sit behind the current one and come out in order -----------
+  // Added after a mutation (the queue written over the current item) survived the
+  // tests above: a label too long for the panel scrolls, and every scroll step
+  // draws the CURRENT item, so what is printed says which item the block holds in
+  // its first slot.
+  {
+    const char* kLong = "a long label that scrolls across the whole panel";
+    CHECK(ask("info", kLong, 0) == R_ACCEPTED, "a scrolling label is accepted");
+    CHECK(ask("done", "second one", 0) == R_ACCEPTED, "a second is queued");
+    CHECK(ask("waiting", "third one", 0) == R_ACCEPTED, "a third is queued");
+    tick();                          // the first full draw
+    g_gfx.lastText[0] = '\0';
+    advanceMs(NOTIFY_SCROLL_PAUSE_MS + 100);   // one scroll step
+    CHECK(!strcmp(g_gfx.lastText, kLong), "the queue did not overwrite the current item: '%s'", g_gfx.lastText);
+    g_notifyMode.dismiss();
+    advanceMs(10);                   // the second takes the panel
+    tick();
+    CHECK(!strcmp(g_gfx.lastText, "second one"), "the second comes out first: '%s'", g_gfx.lastText);
+    g_notifyMode.dismiss();
+    advanceMs(10);
+    tick();
+    CHECK(!strcmp(g_gfx.lastText, "third one"), "then the third: '%s'", g_gfx.lastText);
+    CHECK(g_notifyMode.queued() == 0, "nothing left behind it");
+    drain();
+    CHECK(liveBlocks() == 0, "given back (%d)", liveBlocks());
+  }
+
   // ---- many runs, nothing leaks --------------------------------------------------
   for (int i = 0; i < 50; i++) {
     CHECK(ask("info", "loop") == R_ACCEPTED, "run %d accepted", i);
