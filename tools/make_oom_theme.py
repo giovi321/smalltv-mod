@@ -9,7 +9,7 @@ working.
 
 Usage: python3 tools/make_oom_theme.py <out.stheme> [layers] [chars]
                                        [--data] [--data-url URL] [--interval S]
-  layers  text layers, 1..32 (default 32, the most format V1 allows)
+  layers  text layers, 1..40 (default 32; 40 is the most the release images allow)
   chars   characters in each layer's text, 1..128 (default 65: with 32 layers
           this is the size that crashed a plain 3.8.0 device)
   --data  add one data source with one field, shown by the first layer, so a
@@ -27,8 +27,8 @@ import json
 import struct
 import sys
 
-MAX_LAYERS = 32
-DEFAULT_LAYERS = 32
+MAX_LAYERS = 40         # the firmware's default layer limit (THEME_MAX_LAYERS)
+DEFAULT_LAYERS = 32     # the package of issue #132 (32 x 65): a documented crash recipe, not the limit
 DEFAULT_CHARS = 65
 MAX_CHARS = 128          # the manifest's limit for a text value
 MIN_INTERVAL = 10        # the manifest's lower limit for a data interval

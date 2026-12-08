@@ -183,7 +183,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(data, oom.build(8, 20, data_url='http://203.0.113.5:9/x.json', interval=30))
 
     def test_bad_values_give_a_nonzero_code_and_no_file(self):
-        code, data = self.run_main('33')
+        code, data = self.run_main('41')   # one over the most the writer takes (40)
         self.assertNotEqual(code, 0)
         self.assertIsNone(data)
 
