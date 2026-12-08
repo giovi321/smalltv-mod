@@ -94,10 +94,9 @@ class NotifyMode : public DisplayMode {
   // is taken from the heap by request() when it arms an idle panel and given back
   // by retire() when the run ends, so an idle device holds none of it (it used to
   // be 280 B of static RAM on the ESP8266). It exists exactly while armed_ is true,
-  // so nothing reads the items without first checking armed_ (cur()) or qCount_
-  // (queue()), and qCount_ is 0 whenever there is no block.
+  // so nothing reads items_[0] without first checking armed_, or queue() without
+  // qCount_ > 0, and qCount_ is 0 whenever there is no block.
   NotifyItem* items_ = nullptr;
-  NotifyItem& cur() { return items_[0]; }
   NotifyItem* queue() { return items_ + 1; }
   uint8_t     qCount_ = 0;
 
