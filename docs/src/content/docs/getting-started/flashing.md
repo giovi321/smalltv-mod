@@ -135,7 +135,7 @@ If the stock update page says "Failed" after about a minute and the clock carrie
 Step 1 is one-way. The stock firmware is not published and the installer overwrites its partition table, so going back to it needs a backup read over the serial pads before step 1.
 :::
 
-Over the serial pads instead, with a 3.3 V USB-serial adapter: connect its TX to `RXD0`, its RX to `TXD0` and GND, hold `IO9` to GND while powering the board to enter download mode, back up the stock image with `read_flash 0x0 0x400000`, and write `smalltv-mod-firmware-c2-sdc2.factory.bin` at `0x0` with `--chip esp32c2`. Then release `IO9` and power-cycle the board.
+Over the serial pads instead, with a 3.3 V USB-serial adapter: connect its TX to `RXD0`, its RX to `TXD0` and GND (test pads on the back; the [programming header](/smalltv-mod/getting-started/hardware/#the-sdc2-board) has `G` and `9` too), hold `IO9` to GND while powering the board to enter download mode, back up the stock image with `read_flash 0x0 0x400000`, and write `smalltv-mod-firmware-c2-sdc2.factory.bin` at `0x0` with `--chip esp32c2`. Then release `IO9` and power-cycle the board.
 
 ## NM-TV-154 (classic ESP32)
 

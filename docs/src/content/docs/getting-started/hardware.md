@@ -106,11 +106,25 @@ A second ESP8684 SmallTV is sold in the same case. Its stock firmware calls it `
 | CS | GND | tied low on the panel, not driven |
 | Backlight | 5 | PWM, active-low |
 
-The pin map comes from the CAW Clock driver for this board and is confirmed on a device ([#173](https://github.com/giovi321/smalltv-mod/issues/173)). The serial pads on the back include `TXD0` and `RXD0`.
+The pin map comes from the CAW Clock driver for this board and is confirmed on a device ([#173](https://github.com/giovi321/smalltv-mod/issues/173)).
 
-![The bare ESP8684 and its 26 MHz crystal on the SDC2 board (photo: GregorioDiStefano)](/smalltv-mod/assets/board-sdc2-esp8684.jpg)
+| | |
+|---|---|
+| MCU | ESP8684H (ESP32-C2), 4 MB embedded flash, 26 MHz crystal |
+| USB-serial | none: the USB-C port is power only |
+| Regulator | 1117 3.3 V |
+| Display | 1.54" 240×240 IPS ST7789, 10-pin flex (marked `HD154010C10-V3` on one unit) |
+| PCB marking | `V1.2`, dated `2026/10/29` on one unit |
+| WireGuard VPN | included |
+| Build env | `smalltv_c2_sdc2` |
 
-![The back of the SDC2 board with the IO and TXD0/RXD0 pads (photo: GregorioDiStefano)](/smalltv-mod/assets/board-sdc2-pads.jpg) [Flashing](/smalltv-mod/getting-started/flashing/#the-sdc2-board) has both install routes.
+![The front of the SDC2 board: the ESP8684, the 26 MHz crystal, the display connector and the power-only USB-C port (photo: ozunisemono-byte)](/smalltv-mod/assets/board-sdc2-front.jpg)
+
+The back carries test pads for every free GPIO (`EN`, `IO0` to `IO7`, `IO9`, `IO10`, `IO18`, `TXD0`, `RXD0`) and a six-pad programming header on a 2.54 mm pitch, labelled `G`, `9`, `E`, `3V3`, `TX`, `TX`. `G` is ground, `9` is `IO9` (hold it low at power-up for download mode), `E` is `EN`. Both of the last two pads are labelled `TX` on the units photographed; one of them is presumably RX, which no one has checked electrically yet, so the `TXD0` and `RXD0` test pads are the safer choice for the serial lines.
+
+![The back of the SDC2 board: the GPIO test pads and the six-pad programming header (photo: ozunisemono-byte)](/smalltv-mod/assets/board-sdc2-back.jpg)
+
+[Flashing](/smalltv-mod/getting-started/flashing/#the-sdc2-board) has both install routes.
 
 ## NM-TV-154 (classic ESP32)
 
