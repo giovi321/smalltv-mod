@@ -114,7 +114,7 @@ static void put16(std::string& s, unsigned v) { s += char(v & 255); s += char(v 
 static void put32(std::string& s, unsigned v) { put16(s, v & 0xffff); put16(s, v >> 16); }
 // A package of `layers` text layers of `chars` characters (the shape of tools/make_oom_theme.py).
 static std::string makePackage(const std::string& id, int layers, int chars) {
-  std::string m = "{\"spec\":1,\"theme\":{\"id\":\"" + id + "\",\"name\":\"Test Theme\",\"author\":\"test\",\"version\":\"1.2\"},"
+  std::string m = "{\"spec\":1,\"theme\":{\"id\":\"" + id + "\",\"name\":\"Name Q\",\"author\":\"Author Q\",\"version\":\"7.3.1\"},"
                   "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
   for (int i = 0; i < layers; ++i) {
     char layer[400];
@@ -265,12 +265,71 @@ static void testInstall(const Case& c) {
 // whose name, author and version are known only inside the block.
 static void testIndexFields() {
   freshDevice();
-  const Seen s = install(makePackage("fields-01", 3, 10));
+  const std::string pkg = makePackage("fields-01", 3, 10);
+  const Seen s = install(pkg);
   CHECK(s.code == 201);
   const std::string index = LittleFS.files["/themes/.index"];
-  CHECKF(index.find("fields-01") != std::string::npos && index.find("Test Theme") != std::string::npos &&
-             index.find("test") != std::string::npos && index.find("1.2") != std::string::npos,
-         "the index line: [%s]", index.c_str());
+  // One line, each field with its own value (the package's size is what was stored).
+  CHECKF(index.find("\"id\":\"fields-01\"") != std::string::npos, "the index line: [%s]", index.c_str());
+  CHECKF(index.find("\"name\":\"Name Q\"") != std::string::npos, "the index line: [%s]", index.c_str());
+  CHECKF(index.find("\"author\":\"Author Q\"") != std::string::npos, "the index line: [%s]", index.c_str());
+  CHECKF(index.find("\"version\":\"7.3.1\"") != std::string::npos, "the index line: [%s]", index.c_str());
+  CHECKF(index.find("\"bytes\":" + std::to_string(pkg.size()) + ",") != std::string::npos, "the index line: [%s]", index.c_str());
+  CHECK(std::count(index.begin(), index.end(), '\n') == 1);
+}
+
+// A second install adds its line and keeps the first one's.
+static void testTwoThemes() {
+  freshDevice();
+  CHECK(install(makePackage("first-01", 2, 8)).code == 201);
+  CHECK(install(makePackage("second-01", 2, 8)).code == 201);
+  const std::string index = LittleFS.files["/themes/.index"];
+  CHECK(index.find("\"id\":\"first-01\"") != std::string::npos && index.find("\"id\":\"second-01\"") != std::string::npos);
+  CHECK(std::count(index.begin(), index.end(), '\n') == 2);
+}
+
+// Installing a theme lets that theme try again after a refusal, and no other
+// (ThemeMode::forgetRefusal(id) is called with the id the validation read).
+static void testRefusalForgotten() {
+  freshDevice();
+  const std::string heavy = makePackage("heavy-01", 32, 65);
+  LittleFS.files["/themes/heavy-01.stheme"] = heavy;
+  cfg = Settings();
+  cfg.mode = MODE_THEME;
+  cfg.themeId = "heavy-01";
+  g_themeMode.~ThemeMode();
+  new (&g_themeMode) ThemeMode();
+  g_millis += 1000000;
+  ESP.freeHeap = 60000;
+  ESP.maxBlock = 30000;
+  g_themeMode.begin(cfg);
+  // The heap is one byte short of what the theme needs beside the Wi-Fi reserve.
+  smalltv::Theme theme;
+  std::string error;
+  {
+    ThemeFile file;
+    file.open("/themes/heavy-01.stheme");
+    smalltv::Package package(file);
+    CHECK(package.load(theme, error));
+  }
+  ESP.freeHeap = uint32_t(smalltv::engineBytes(theme)) + WifiReserveFreeHeap - 1;
+  ESP.maxBlock = 20000;
+  for (unsigned t = 0; t < 500; t += 100) {
+    g_millis += 100;
+    g_themeMode.applyRefusal(cfg);
+    g_themeMode.service(cfg);
+  }
+  const String refused = g_themeMode.refusal();
+  CHECKF(refused.length() > 0, "the theme was not refused for memory (refusal [%s], error [%s])", refused.c_str(), g_themeMode.error().c_str());
+  // Another theme's install leaves the refusal alone.
+  ESP.freeHeap = 60000;
+  ESP.maxBlock = 30000;
+  CHECK(install(makePackage("other-01", 2, 8)).code == 201);
+  CHECK(g_themeMode.refusal() == refused);
+  // The refused theme is removed and installed again: its refusal goes.
+  LittleFS.files.erase("/themes/heavy-01.stheme");
+  CHECK(install(heavy).code == 201);
+  CHECKF(g_themeMode.refusal().length() == 0, "the refusal stays after the theme is installed again: [%s]", g_themeMode.refusal().c_str());
 }
 
 // The same id twice: the second answers 409, installs nothing, and the first stays.
@@ -298,7 +357,8 @@ static void testInvalid() {
   bad.replace(bad.find("\"spec\":1"), 8, "\"spec\":9");
   const Seen s = install(bad);
   CHECKF(s.code == 400, "an invalid package answered %d: %s", s.code, s.body.c_str());
-  CHECK(s.body.find("error") != std::string::npos);
+  std::printf("invalid package: %d %s\n", s.code, s.body.c_str());
+  CHECK(s.body.find("{\"error\":\"") == 0 && s.body.find("spec") != std::string::npos);   // the loader's own words, about the field that is wrong
   CHECK(!s.renamed && !s.indexed);
   CHECK(LittleFS.files.count("/themes/bad-01.stheme") == 0);
   CHECK(LittleFS.files.count("/themes/.upload") == 0);
@@ -314,8 +374,10 @@ int main() {
   CHECK(!cases[1].pkg.empty());
   for (const Case& c : cases) testInstall(c);
   testIndexFields();
+  testTwoThemes();
   for (const Case& c : cases) testDuplicate(c);
   testInvalid();
+  testRefusalForgotten();
   if (failures) { std::printf("test_install_scope: %d FAILED\n", failures); return 1; }
   std::printf("test_install_scope: all checks passed\n");
   return 0;
