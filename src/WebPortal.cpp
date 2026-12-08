@@ -896,7 +896,9 @@ static void handleNotify() {
       server.send(429, "application/json", "{\"ok\":false,\"error\":\"queue full\"}");
       return;
     case NOTIFY_NO_MEMORY:
-      server.send(503, "application/json", "{\"ok\":false,\"error\":\"notify: no memory\"}");
+      // In flash: a literal here would sit in DRAM and take back 42 of the bytes
+      // the items no longer hold (PSTR is a plain string on the ESP32).
+      server.send_P(503, "application/json", PSTR("{\"ok\":false,\"error\":\"notify: no memory\"}"));
       return;
     case NOTIFY_ACCEPTED:
       break;
