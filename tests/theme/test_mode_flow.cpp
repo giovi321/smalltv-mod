@@ -249,8 +249,8 @@ static std::string dataLayer(int index, const std::string& value) {
                 index ? "," : "", index, 4 + index * 14, value.c_str());
   return layer;
 }
-static std::string dataManifest(const std::string& id, int padding, int sourceCount = 2) {
-  std::string m = "{\"spec\":2,\"theme\":{\"id\":\"" + id + "\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
+static std::string dataManifest(const std::string& id, int padding, int sourceCount = 2, int spec = 2) {
+  std::string m = "{\"spec\":" + std::to_string(spec) + ",\"theme\":{\"id\":\"" + id + "\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
                   "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"data\":[";
   const char* const sources[2] = {"w", "s"};
   const char* const names[2] = {"a", "b"};
@@ -264,22 +264,27 @@ static std::string dataManifest(const std::string& id, int padding, int sourceCo
   int index = 0;
   for (int s = 0; s < sourceCount; ++s)
     for (int f = 1; f <= counts[s]; ++f) m += dataLayer(index++, std::string("{") + sources[s] + "." + names[s] + std::to_string(f) + "}");
-  for (int s = 0; s < sourceCount; ++s) m += dataLayer(index++, std::string("{") + sources[s] + ".age}");
+  if (spec >= 2)   // a spec 1 theme has no ages
+    for (int s = 0; s < sourceCount; ++s) m += dataLayer(index++, std::string("{") + sources[s] + ".age}");
   for (int p = 0; p < padding; ++p) m += dataLayer(index++, std::string(100, 'x'));
   return m + "]}";
 }
 // One source, one long text that scrolls: what an identical fetch must not restart.
-static std::string scrollManifest(const std::string& id) {
+// `scrolls` false: the same long text without the scroll (it does not move, so a frame that is told of
+// nothing allocates nothing).
+static std::string scrollManifest(const std::string& id, bool scrolls = true) {
   return "{\"spec\":2,\"theme\":{\"id\":\"" + id + "\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
          "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"data\":[{\"id\":\"w\",\"url\":\"" + std::string(DataUrl) +
          "\",\"interval\":10,\"fields\":[{\"id\":\"a1\",\"path\":\"a1\"}]}],\"layers\":[{\"id\":\"t00\",\"type\":\"text\",\"x\":4,\"y\":40,"
-         "\"value\":\"{w.a1} 0123456789 0123456789 0123456789 0123456789\",\"size\":12,\"color\":\"#ffffff\","
-         "\"scroll\":{\"width\":120,\"mode\":\"loop\",\"speed\":30,\"pause\":500,\"gap\":24}}]}";
+         "\"value\":\"{w.a1} 0123456789 0123456789 0123456789 0123456789\",\"size\":12,\"color\":\"#ffffff\"" +
+         (scrolls ? ",\"scroll\":{\"width\":120,\"mode\":\"loop\",\"speed\":30,\"pause\":500,\"gap\":24}" : "") + "}]}";
 }
 static const char* const DataTheme = "values";
 static const char* const DataTheme2 = "values2";   // the same theme under another id
+static const char* const DataTheme1 = "values1";   // the same, as a spec 1 theme: no `<source>.age` values
 static const char* const BigDataTheme = "valuesbig";   // the same, heavy enough to be refused
 static const char* const ScrollTheme = "scrolling";
+static const char* const LongTheme = "longtext";   // one source, one long text that does not scroll
 static const int Padding = 12;
 
 // What the next fetches of the two sources bring: nine values, the first one
@@ -1291,8 +1296,8 @@ static void testARefusalThatWaitsKeepsTheValues() {
 // The Wi-Fi comes up at `wifiAtMs` (0: never); the fetches bring nine values, or none that the
 // reply names when `emptyReply` is set; at `changeAtMs` (0: never) the next fetches bring another
 // first value; at `dipAtMs` the heap falls for four frames. True: the watch refused the theme.
-static bool dipRefuses(unsigned wifiAtMs, bool emptyReply, unsigned changeAtMs, unsigned dipAtMs) {
-  dataDevice(DataTheme, false, true);
+static bool dipRefuses(unsigned wifiAtMs, bool emptyReply, unsigned changeAtMs, unsigned dipAtMs, const char* id = DataTheme) {
+  dataDevice(id, false, true);
   if (emptyReply) {
     replies[0].values.clear();
     replies[1].values.clear();
@@ -1314,12 +1319,18 @@ static bool dipRefuses(unsigned wifiAtMs, bool emptyReply, unsigned changeAtMs, 
   ESP.freeHeap = 3000;
   ESP.maxBlock = 2000;
   frames(400);
-  return cfg.themeId != DataTheme;
+  return cfg.themeId != id;
 }
 static void testTheMarginWatchRestartsAtTheFirstValues() {
   CHECK(dipRefuses(5000, false, 0, 9000));    // first values at 5 s: the watch runs to about 13 s
   CHECK(!dipRefuses(0, false, 0, 9000));      // no fetch: the watch ended at 8 s, the dip comes later
   CHECK(dipRefuses(5000, true, 0, 9000));     // a fetch that ends well but brings no value restarts it as well
+  // A spec 1 theme has no ages, so a fetch that ends well and brings nothing new changes no text and
+  // makes no age: the watch restarts on the applied result all the same (what the base does), not on
+  // a difference of texts.
+  CHECK(dipRefuses(5000, true, 0, 9000, DataTheme1));
+  CHECK(!dipRefuses(0, true, 0, 9000, DataTheme1));
+  CHECK(dipRefuses(5000, false, 0, 9000, DataTheme1));
 }
 static void testTheMarginWatchRestartsOnlyAtTheFirstValues() {
   // Values at 1 s (the watch goes on to about 9 s), the next fetch at about 11 s brings a changed text
@@ -1393,6 +1404,22 @@ static void testTheBlockIsGivenBackByARefusal() {
   const long never = liveAfterARefusal(false);
   CHECK_EQUAL(liveAfterARefusal(true), never);
 }
+// The block is given back by the refusal itself, before the settings fix of the next loop top (it
+// saves the settings and needs the heap; its unload would free the list too, one frame later).
+static long liveAtTheRefusal(bool withValues) {
+  dataDevice(DataTheme, withValues, true);
+  frames(500);
+  ESP.freeHeap = 3000;
+  ESP.maxBlock = 2000;
+  serviceOnly(500);   // no loop top: applyRefusal() and the unload that follows it have not run
+  CHECK(g_themeMode.refusal() == Refused && cfg.themeId == DataTheme);
+  plenty();
+  return g_live;
+}
+static void testTheBlockIsGivenBackAtTheRefusal() {
+  const long never = liveAtTheRefusal(false);
+  CHECK_EQUAL(liveAtTheRefusal(true), never);
+}
 
 // A theme that leaves the screen (another mode is set and the modes are invalidated, main.cpp's
 // appInvalidate) frees its list at once, with nothing loaded after it to do that.
@@ -1447,10 +1474,11 @@ static void testAChangedPackageStartsWithNoValues() {
 
 // A fetch that brings the same texts does no work: the frame that collects it allocates what a
 // frame that collects a failed fetch does (nothing), so no copy of the list is made and no text
-// is expanded again. The scrolling theme has one source and a text that does not fit a string's
-// own bytes, so a text that is expanded again does allocate.
+// is expanded again (a frame that is told of nothing allocates what an idle frame of a plain theme
+// does, which is nothing). The long-text theme has one source and a text that does not fit a
+// string's own bytes, so a text that is expanded again does allocate.
 static unsigned long collectFrameAllocations(bool fetchWorks) {
-  reset(MODE_THEME, ScrollTheme);
+  reset(MODE_THEME, LongTheme);
   WiFi.connected = true;
   replies[0].values = {{"w.a1", "-12.3"}};
   replies[0].ok = true;
@@ -1463,9 +1491,20 @@ static unsigned long collectFrameAllocations(bool fetchWorks) {
   serviceOnly(100);   // the frame that collects it
   return g_news - before;
 }
+// What one frame allocates by itself: a loaded theme with no data source and no text beyond a
+// string's own bytes (nothing to build again whatever the engine is told).
+static unsigned long idleFrameAllocations() {
+  reset(MODE_THEME, Light);
+  frames(1000);
+  const unsigned long before = g_news;
+  serviceOnly(100);
+  return g_news - before;
+}
 static void testAnIdenticalFetchAllocatesNothingMore() {
   const unsigned long failed = collectFrameAllocations(false);
-  CHECK_EQUAL(collectFrameAllocations(true), failed);
+  const unsigned long identical = collectFrameAllocations(true);
+  CHECK_EQUAL(identical, failed);
+  CHECK_EQUAL(identical, idleFrameAllocations());   // a frame that is told of nothing builds nothing
 }
 
 int main() {
@@ -1473,8 +1512,10 @@ int main() {
   install(Light, 1, 5);
   LittleFS.files[std::string("/themes/") + DataTheme + ".stheme"] = wrapPackage(dataManifest(DataTheme, 0));
   LittleFS.files[std::string("/themes/") + DataTheme2 + ".stheme"] = wrapPackage(dataManifest(DataTheme2, 0));
+  LittleFS.files[std::string("/themes/") + DataTheme1 + ".stheme"] = wrapPackage(dataManifest(DataTheme1, 0, 2, 1));
   LittleFS.files[std::string("/themes/") + BigDataTheme + ".stheme"] = wrapPackage(dataManifest(BigDataTheme, Padding));
   LittleFS.files[std::string("/themes/") + ScrollTheme + ".stheme"] = wrapPackage(scrollManifest(ScrollTheme));
+  LittleFS.files[std::string("/themes/") + LongTheme + ".stheme"] = wrapPackage(scrollManifest(LongTheme, false));
   CHECK(bytesFor(Heavy) + WifiReserveFreeHeap - 1 >= ThemeMode::ParseFreeHeap);   // a load starts, then is refused
   CHECK(bytesFor(Light) + WifiReserveFreeHeap < 60000);
   CHECK(bytesFor(DataTheme) > 0 && bytesFor(DataTheme2) > 0 && bytesFor(ScrollTheme) > 0);   // they parse
@@ -1548,6 +1589,7 @@ int main() {
   testValuesHeldExactly();
   testTheBlockIsGivenBackByASwitch();
   testTheBlockIsGivenBackByARefusal();
+  testTheBlockIsGivenBackAtTheRefusal();
   testAnIdenticalFetchAllocatesNothingMore();
   testTheBlockIsGivenBackWhenTheThemeLeavesTheScreen();
   testAFailedFetchMakesNoBlock();
