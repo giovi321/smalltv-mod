@@ -32,7 +32,7 @@ else:
         fail.append("rainRemoveAll() is not called under #if WITH_RAIN in UPLOAD_FILE_START")
     else:
         pos = call.start()
-        for before in ("if (!uploadAllowed) return;", "installedCount() >= MaxThemes"):
+        for before in ("if (!uploadLatch.allows()) return;", "installedCount() >= MaxThemes"):
             i = branch.find(before)
             if i < 0 or i > pos:
                 fail.append(f"rainRemoveAll() comes before the check {before!r}")
