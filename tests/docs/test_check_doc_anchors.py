@@ -71,6 +71,18 @@ class AnchorTest(unittest.TestCase):
         self.assertIn("no such page", bad[0])
         self.assertIn("a.md:1", bad[0])
 
+    def test_anchor_must_be_on_the_linked_page(self):
+        self.page("a.md", "# A\n\n## Only here\n\n[x](b#only-here)\n")
+        self.page("b.md", "# B\n")
+        total, bad = self.check()
+        self.assertEqual((total, len(bad)), (1, 1))
+
+    def test_same_page_name_in_two_folders_matches_either(self):
+        self.page("a.md", "[x](/site/guide/#second)\n")
+        self.page("one/guide.md", "# First\n")
+        self.page("two/guide.md", "# Second\n")
+        self.assertEqual(self.check(), (1, []))
+
     def test_page_found_in_a_subfolder(self):
         self.page("a.md", "[x](/site/deep/b/#top)\n")
         self.page("deep/b.md", "# Top\n")

@@ -10,8 +10,8 @@ needs no Node and no build. Python standard library only.
   python3 tools/check_doc_anchors.py docs/src/content/docs [--list]
 
 Slug rule: lower case, drop everything that is not a letter, a digit, "_", "-" or
-a space, then each space becomes "-". Backticks and link targets are dropped
-first. A heading that repeats gets "-1", "-2" and so on. Headings in a code fence
+a space, then each space becomes "-". The target of a link in a heading is
+dropped first (its text stays). A heading that repeats gets "-1", "-2" and so on. Headings in a code fence
 do not count. A link to another page is resolved by the last part of its path
 (page, page/, page.md, /site/page/); links with a scheme (https:, mailto:) are
 skipped. A page name that exists in two folders matches either page.
@@ -32,7 +32,6 @@ FENCES = ("```", "~~~")
 
 def slug(text):
     """The id Starlight gives a heading with this text."""
-    text = text.replace("`", "")
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"[^\w\- ]", "", text.strip().lower())
     return text.replace(" ", "-")
