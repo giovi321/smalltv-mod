@@ -30,6 +30,9 @@
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+// The same for two numbers, which the failure line then says.
+#define CHECK_AT_MOST(value, limit) do { const long v_ = long(value), l_ = long(limit); if (v_ > l_) { std::printf("FAIL %s:%d  %s is %ld, more than %s = %ld\n", __FILE__, __LINE__, #value, v_, #limit, l_); failures++; } } while (0)
+#define CHECK_EQUAL(a, b) do { const long a_ = long(a), b_ = long(b); if (a_ != b_) { std::printf("FAIL %s:%d  %s is %ld, not %s = %ld\n", __FILE__, __LINE__, #a, a_, #b, b_); failures++; } } while (0)
 
 // ---- the heap, as the tests that count bytes see it ------------------------
 // Every allocation through operator new is counted: g_live is the bytes asked
@@ -1327,6 +1330,94 @@ static void testTheMarginWatchRestartsOnlyAtTheFirstValues() {
   CHECK(dipRefuses(5000, false, 0, 12000));
 }
 
+// ---- the values are held once ----------------------------------------------------
+// Before the change a theme with data sources held its values twice: ThemeMode's own list (grown
+// by push_back, so in a block of 16 slots for 9 values and 2 ages) and a copy of it in the engine.
+// These tests count the bytes that operator new has live (g_live: bytes asked for, so no
+// rounding), and say how many a theme's values hold. A ThemeValue is 64 bytes on this host (two
+// std::strings); every key and value of the test theme fits in the string itself, so the bytes
+// are the lists' and nothing else.
+//
+// Which of them were green before the change (guards) and which red is said in
+// cloud-results/values-dedupe/logs/red-*.log.
+static const long Slot = long(sizeof(smalltv::ThemeValue));
+static const long Values = 9 + 2;   // nine fetched values and the two `<source>.age` values
+static const long Slack = 0;
+
+// Bytes live once all the values have arrived and no fetch is in flight, minus the bytes live
+// before the first fetch (the theme loaded and drawn, no value).
+static long heldByTheValues() {
+  dataDevice(DataTheme, false);
+  frames(500);
+  const long before = g_live;
+  WiFi.connected = true;
+  frames(500);
+  WiFi.connected = false;
+  CHECK(fetchesStarted == 2);
+  return g_live - before;
+}
+// Not two lists: at most the one list that push_back grows (16 slots for these 11 values).
+static void testValuesHeldOnce() {
+  CHECK_AT_MOST(heldByTheValues(), 16 * Slot + Slack);
+}
+// And that one list is exact: the reserve at the first values asks for the 11 slots, not for a doubling.
+static void testValuesHeldExactly() {
+  CHECK_AT_MOST(heldByTheValues(), Values * Slot + Slack);
+}
+
+// After a theme switch and after the final refusal the list's block is given back, not only
+// emptied (std::vector::clear() keeps it): the bytes live equal those of a run that never had values.
+static void testTheBlockIsGivenBackByASwitch() {
+  dataDevice(DataTheme2);
+  failFetches();
+  frames(500);
+  const long never = g_live;   // the second theme loaded, no value fetched
+  dataDevice(DataTheme);
+  frames(500);
+  failFetches();
+  selectTheme(DataTheme2);
+  frames(500);
+  CHECK(g_themeMode.runs(DataTheme2));
+  CHECK_EQUAL(g_live, never);
+}
+static long liveAfterARefusal(bool withValues) {
+  dataDevice(DataTheme, withValues, true);
+  frames(500);
+  ESP.freeHeap = 3000;
+  ESP.maxBlock = 2000;
+  frames(500);
+  CHECK(cfg.themeId == "" && saves == 1 && g_themeMode.refusal() == Refused);
+  plenty();
+  return g_live;
+}
+static void testTheBlockIsGivenBackByARefusal() {
+  const long never = liveAfterARefusal(false);
+  CHECK_EQUAL(liveAfterARefusal(true), never);
+}
+
+// A fetch that brings the same texts does no work: the frame that collects it allocates what a
+// frame that collects a failed fetch does (nothing), so no copy of the list is made and no text
+// is expanded again. The scrolling theme has one source and a text that does not fit a string's
+// own bytes, so a text that is expanded again does allocate.
+static unsigned long collectFrameAllocations(bool fetchWorks) {
+  reset(MODE_THEME, ScrollTheme);
+  WiFi.connected = true;
+  replies[0].values = {{"w.a1", "-12.3"}};
+  replies[0].ok = true;
+  frames(2000);
+  CHECK(fetchesStarted == 1);
+  replies[0].ok = fetchWorks;   // the second fetch: the same text, or a failure
+  for (int i = 0; i < 200 && fetchesStarted < 2; ++i) serviceOnly(100);
+  CHECK(fetchesStarted == 2);
+  const unsigned long before = g_news;
+  serviceOnly(100);   // the frame that collects it
+  return g_news - before;
+}
+static void testAnIdenticalFetchAllocatesNothingMore() {
+  const unsigned long failed = collectFrameAllocations(false);
+  CHECK_EQUAL(collectFrameAllocations(true), failed);
+}
+
 int main() {
   install(Heavy, 32, 128);
   install(Light, 1, 5);
@@ -1403,6 +1494,11 @@ int main() {
   testARefusalThatWaitsKeepsTheValues();
   testTheMarginWatchRestartsAtTheFirstValues();
   testTheMarginWatchRestartsOnlyAtTheFirstValues();
+  testValuesHeldOnce();
+  testValuesHeldExactly();
+  testTheBlockIsGivenBackByASwitch();
+  testTheBlockIsGivenBackByARefusal();
+  testAnIdenticalFetchAllocatesNothingMore();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
     return 1;
