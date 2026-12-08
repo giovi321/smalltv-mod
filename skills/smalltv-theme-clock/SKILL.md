@@ -78,7 +78,7 @@ my-clock/
 
 Start from `scaffold` for digital faces, or write `theme.json` directly. Rules that matter:
 
-- Layers draw in array order, back to front. Max 32 layers on release images (a firmware build can raise it; set `SMALLTV_THEME_MAX_LAYERS` to the build's limit), unique IDs.
+- Layers draw in array order, back to front. Max 32 layers on release images (a firmware build can raise or lower it; set `SMALLTV_THEME_MAX_LAYERS` to the build's limit), unique IDs.
 - Text is the built-in 5×8 ASCII bitmap font, scaled: `size` is the cell height (8–96),
   cell width `ceil(size*6/8)`, text width = characters × cell width. Printable ASCII only:
   no `°`, `€`, accents or emoji (draw a small circle for a degree sign). Sizes that are
