@@ -352,10 +352,7 @@ void TickerMode::service(const Settings& s) {
   // Here and not in stocksService(), which is the fetch path.
   if (stocksProblem()) {
     stocksInit(s);
-    if (!stocksProblem()) {
-      renderedLastOk_ = 0xFFFFFFFF;
-      needRender_ = true;
-    }
+    if (!stocksProblem()) needRender_ = true;
   }
 
   stocksService(s);

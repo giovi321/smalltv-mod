@@ -222,6 +222,14 @@ jobs:
           # A check on WebPortal.cpp: the reply is framed by the request's HTTP version.
           node tests/status/test_wiring.js
 
+      # The ticker's price block on the heap only while the ticker is in use
+      # (taken, kept, given back, refused and retried), with the real client
+      # and mode code on the host, 32-bit; and the checks on the sources.
+      - name: Test ticker heap
+        run: |
+          sh tests/ticker/run.sh
+          node tests/ticker/test_wiring.js
+
       # Home Assistant takes its memory (screen store, MQTT client) once at
       # boot, only when a broker host is set, and stays off with a reason when
       # the heap says no. The real store and client code run on the host

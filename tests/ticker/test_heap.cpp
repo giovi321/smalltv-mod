@@ -367,6 +367,27 @@ int main() {
     CHECK(stockAt(0).error && stockAt(0).lowHeap);
     CHECK(blockTries == tries && liveBlock == held && blockFrees == 0);
     tlsReady = true;
+
+    // The service tick of the mode keeps the block and the prices it holds.
+    stocksInit(on);
+    body.bytes = "{\"price\":7.25}"; body.pos = 0;
+    unsigned allocs = blockAllocs;
+    g_tickerMode.service(on);
+    CHECK(stockAt(0).valid && stockAt(0).price == 7.25f);
+    g_tickerMode.service(on);
+    g_tickerMode.service(on);
+    CHECK(stockAt(0).valid && blockAllocs == allocs && liveBlock == held);
+
+    // A save in the middle of a pass starts the next pass at the first symbol.
+    Settings two = device(MODE_STOCKS, true, 2);
+    stocksInit(two);
+    body.bytes = "{\"price\":1.5}"; body.pos = 0;
+    stocksService(two);                         // symbol 0 fetched, symbol 1 is next
+    CHECK(stockAt(0).valid && !stockAt(1).valid);
+    stocksInit(two);                            // a save: all cleared, a new pass
+    body.pos = 0;
+    stocksService(two);
+    CHECK(stockAt(0).valid && !stockAt(1).valid);
   }
 
   // ---- E: a saved mode that is not compiled in -----------------------------
