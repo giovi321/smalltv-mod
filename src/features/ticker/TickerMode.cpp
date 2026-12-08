@@ -349,11 +349,10 @@ void TickerMode::render(const Settings& s) {
 void TickerMode::service(const Settings& s) {
   // The price block could not be taken at boot or at the save: try again on
   // every tick (one small allocation) until it fits, then show the tickers.
-  // Here and not in stocksService(), which is the fetch path.
-  if (stocksProblem()) {
-    stocksInit(s);
-    if (!stocksProblem()) needRender_ = true;
-  }
+  // Here and not in stocksService(), which is the fetch path. The page is
+  // drawn by the check below: renderedLastOk_ stays 0xFFFFFFFF while there are
+  // no tickers, so the first ticker that exists differs from it.
+  if (stocksProblem()) stocksInit(s);
 
   stocksService(s);
 
