@@ -2358,8 +2358,6 @@ int main(int argc, char** argv) {
   testStateLists();
   testPlainTextRoom();
   testPicturePathsAreNotText();
-  testFetchedValuesInTheEngine();
-  testNothingChangedCostsNothing();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.
   if (sizeof(ShowRule) > 40) fprintf(stderr, "sizeof(ShowRule) %zu\n", sizeof(ShowRule));
@@ -2383,6 +2381,9 @@ int main(int argc, char** argv) {
   testListReply();
   testLocalizedTheme();
   testShortTranslations();
+  // The fetched values: one list in the engine (placed here, away from the lines that other pull requests touch).
+  testFetchedValuesInTheEngine();
+  testNothingChangedCostsNothing();
   const char* examples[] = {"examples/themes/pixel-room.stheme", "examples/themes/live-status.stheme",
                             "examples/themes/terminal-ops.stheme"};
   // --below-reserve <package>...: each package leaves LESS than the Wi-Fi
