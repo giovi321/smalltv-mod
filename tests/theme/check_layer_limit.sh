@@ -1,19 +1,20 @@
 #!/bin/sh
-# The layer limit of a build (THEME_MAX_LAYERS, default 32), checked on the
+# The layer limit of a build (THEME_MAX_LAYERS, default 40), checked on the
 # compiled engine, not on the source text:
-#   1. No flag, and -DTHEME_MAX_LAYERS=32, give the same object file (the
-#      default is 32, and the error text is built from the same number).
+#   1. No flag, and -DTHEME_MAX_LAYERS=40, give the same object file (the
+#      default is 40, and the error text is built from the same number).
 #   2. The object file says "at most N layers" for the limit it was built with,
 #      and for no other.
 #   3. A limit of 0 or 256 or more does not compile (a show rule keeps its layer
-#      in one byte, so 255 is the most a layer index can name).
+#      in one byte, so 255 is the most a layer index can name); 1 and 255 do.
 #   4. The stack frame of render() holds one 2-byte handle per layer: 8 more
 #      layers cost 16 bytes (the compiler may round up by one 16-byte step).
-#      The two frames are printed: the figure for the stack cost of the cap.
-#   sh tests/theme/check_layer_limit.sh [raised limit]      (default 40)
+#      The two frames are printed: the figure for the stack cost of the default.
+#      No other function's frame depends on the limit.
+#   sh tests/theme/check_layer_limit.sh [lowered limit]      (default 32)
 set -eu
 cd "$(dirname "$0")/../.."
-RAISED=${1:-40}
+LOWERED=${1:-32}
 THEME_JSON_INCLUDE=.pio/libdeps/smalltv_esp32_8mb/ArduinoJson/src
 out=/tmp/smalltv-layer-limit
 mkdir -p "$out"
@@ -32,15 +33,15 @@ frame() {  # frame <name>: the stack bytes of render()
 }
 
 build default
-build at32 -DTHEME_MAX_LAYERS=32
-build raised "-DTHEME_MAX_LAYERS=$RAISED"
+build at40 -DTHEME_MAX_LAYERS=40
+build lowered "-DTHEME_MAX_LAYERS=$LOWERED"
 
-# 1. No flag is the same engine as the flag at 32.
-cmp "$out/default.o" "$out/at32.o" || { echo "FAIL: -DTHEME_MAX_LAYERS=32 differs from no flag"; exit 1; }
-echo "ok   no flag and 32 give the same object file"
+# 1. No flag is the same engine as the flag at 40.
+cmp "$out/default.o" "$out/at40.o" || { echo "FAIL: -DTHEME_MAX_LAYERS=40 differs from no flag"; exit 1; }
+echo "ok   no flag and 40 give the same object file"
 
 # 2. The message names the limit in use, and only that one.
-for spec in "default:32" "at32:32" "raised:$RAISED"; do
+for spec in "default:40" "at40:40" "lowered:$LOWERED"; do
   name=${spec%:*}
   limit=${spec#*:}
   strings -a "$out/$name.o" | grep -qxF "expected an array of at most $limit layers" \
@@ -48,7 +49,7 @@ for spec in "default:32" "at32:32" "raised:$RAISED"; do
   others=$(strings -a "$out/$name.o" | grep -c "expected an array of at most [0-9]* layers" || true)
   [ "$others" = 1 ] || { echo "FAIL: $name.o has $others layer-limit messages, expected 1"; exit 1; }
 done
-echo "ok   the message names the limit (32, and $RAISED when raised), once"
+echo "ok   the message names the limit (40, and $LOWERED when lowered), once"
 
 # 3. A limit that cannot work does not compile.
 for bad in 0 256 1000 040 010 0x28 32u; do
@@ -74,20 +75,20 @@ for good in 1 8 32 40 255; do
 done
 echo "ok   0, 256, 1000, 040, 010, 0x28 and 32u do not compile (the last four as not a plain decimal); 1, 8, 32, 40 and 255 do"
 
-# 4. The stack cost of the raised limit: 2 bytes a layer, in render() and nowhere else.
-f32=$(frame at32)
-fraised=$(frame raised)
-want=$(( (RAISED - 32) * 2 ))
-echo "render() frame: $f32 B at 32 layers, $fraised B at $RAISED (handles: 2 B x layers; expected +$want B)"
+# 4. The stack cost of the default against the lowered limit: 2 bytes a layer, in render() and nowhere else.
+fdefault=$(frame default)
+flowered=$(frame lowered)
+want=$(( (40 - LOWERED) * 2 ))
+echo "render() frame: $flowered B at $LOWERED layers, $fdefault B at 40 (handles: 2 B x layers; expected +$want B)"
 # The compiler rounds a frame to its stack alignment, so allow one step of 16 B
 # above the exact figure; a frame that does not grow at all (a fixed array) fails.
-[ $((fraised - f32)) -ge "$want" ] && [ $((fraised - f32)) -le $((want + 16)) ] \
-  || { echo "FAIL: render() grew by $((fraised - f32)) B, expected $want B"; exit 1; }
+[ $((fdefault - flowered)) -ge "$want" ] && [ $((fdefault - flowered)) -le $((want + 16)) ] \
+  || { echo "FAIL: render() grew by $((fdefault - flowered)) B, expected $want B"; exit 1; }
 # No other function's frame moves with the limit.
-for name in at32 raised; do
+for name in default lowered; do
   su=$(ls "$out/$name.su" "$out/$name.cpp.su" 2>/dev/null | head -1)
   grep -vF "smalltv::render(" "$su" | awk -F'\t' '{print $1 "\t" $2}' | sed 's/^[^:]*:[0-9]*:[0-9]*://' | sort > "$out/$name.frames"
 done
-cmp "$out/at32.frames" "$out/raised.frames" || { echo "FAIL: another function's frame depends on the limit"; exit 1; }
+cmp "$out/default.frames" "$out/lowered.frames" || { echo "FAIL: another function's frame depends on the limit"; exit 1; }
 echo "ok   only render() changes with the limit"
 echo "layer limit check: ok"
