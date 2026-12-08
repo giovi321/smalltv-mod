@@ -22,7 +22,10 @@ enum { WL_DISCONNECTED = 6, WL_CONNECTED = 3 };
 struct WiFiClass {
   void hostname(const char*) {}
   int encryptionType(int) { return 0; }
-  int status() { return WL_DISCONNECTED; }
+  // Never connected, unless a test sets `connected` (a theme's data fetch
+  // starts only while the Wi-Fi is up).
+  bool connected = false;
+  int status() { return connected ? WL_CONNECTED : WL_DISCONNECTED; }
 };
 extern WiFiClass WiFi;
 struct ESP8266WebServer {};
