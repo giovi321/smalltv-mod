@@ -1083,7 +1083,7 @@ them: the install is refused with `layers: expected an array of at most 32
 layers`. A firmware you build yourself can set another limit with
 `-DTHEME_MAX_LAYERS=<n>`, usually a higher one (1 to 255, default 32; without
 the flag the image is unchanged). Write `<n>` as a plain decimal
-number (see [Build options for forks](/smalltv-mod/reference/building/#build-options-for-forks)).
+number: a leading zero or `0x` is refused by the build (see [Build options for forks](/smalltv-mod/reference/building/#build-options-for-forks)).
 
 Each layer costs RAM (its record in the theme and its state in the engine) and 2
 bytes of stack in `render()`. Measured on the 32-bit host build with plain
@@ -1100,8 +1100,8 @@ before relying on a high limit. The error text names the limit of the build.
 
 The packer, the native tools and the skill check against the same number. Tell
 them the limit of the firmware the package is for with the environment variable
-`SMALLTV_THEME_MAX_LAYERS` (default 32, a number from 1 to 255; anything else is
-an error):
+`SMALLTV_THEME_MAX_LAYERS` (default 32, a plain decimal number from 1 to 255, so
+`040` is refused; anything else is an error):
 
 ```
 SMALLTV_THEME_MAX_LAYERS=40 python3 tools/theme_pack.py my-theme my-theme.stheme
@@ -1109,6 +1109,10 @@ SMALLTV_THEME_MAX_LAYERS=40 python3 tools/theme_pack.py my-theme my-theme.stheme
 
 A package packed for a limit above 32 still does not load on a release image if
 it has more than 32 layers.
+
+The tools know the layer limit only through that variable. The show-rule limit
+(36, or a build's `-DTHEME_MAX_SHOW_RULES=<n>`) has no variable: the tools check
+the default of 36 only.
 
 Packages live under `/themes/<id>.stheme`. Upload uses `/themes/.upload`; every
 entry, manifest, and referenced animation frame is checked before a rename makes

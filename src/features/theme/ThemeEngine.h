@@ -16,13 +16,20 @@ constexpr size_t MaxManifest = 16384;
 // The most layers a theme may have. Release images allow 32, the default (a
 // package with more layers does not load on them). A build may set another:
 // -DTHEME_MAX_LAYERS=<n>, 1 to 255 (a show rule keeps its layer in one byte).
-// Write <n> as a plain decimal (no leading zero: 040 is octal 32 to the compiler).
+// Write <n> as a plain decimal: a leading zero or 0x is refused below (040 is octal 32 to the compiler).
 // A layer costs RAM: its record in the theme and its state in the engine, and
 // 2 bytes of stack in render() (its handle array). The packer and the skill
 // check against the same number from SMALLTV_THEME_MAX_LAYERS.
 #ifndef THEME_MAX_LAYERS
 #define THEME_MAX_LAYERS 32
 #endif
+// The compiler reads 040 as octal 32 and 0x28 as 40, while the error text and the
+// tools read the digits as typed: so the flag must be a plain decimal, checked
+// on its text (first character 1-9, then digits only).
+constexpr bool themeDigitsOnly(const char* s) { return *s == 0 || (*s >= '0' && *s <= '9' && themeDigitsOnly(s + 1)); }
+constexpr bool themePlainDecimal(const char* s) { return *s >= '1' && *s <= '9' && themeDigitsOnly(s + 1); }
+static_assert(themePlainDecimal(SMALLTV_STRINGIFY(THEME_MAX_LAYERS)),
+              "THEME_MAX_LAYERS must be a plain decimal number (no leading zero, no 0x): 040 is octal to the compiler");
 static_assert(THEME_MAX_LAYERS >= 1 && THEME_MAX_LAYERS <= 255,
               "THEME_MAX_LAYERS must be 1 to 255 (a show rule keeps its layer in one byte)");
 constexpr size_t MaxLayers = THEME_MAX_LAYERS;
