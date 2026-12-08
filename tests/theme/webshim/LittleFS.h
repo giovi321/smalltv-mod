@@ -60,6 +60,9 @@ struct FSClass {
   // Called with the operation ("open-w", "rename", ...) and its first path.
   std::function<void(const char*, const std::string&)> onCall;
   size_t total = 1000000;
+  // A path whose next open for reading fails once (the file is there, the open
+  // answers "no file"); cleared when it has failed. Empty: every open works.
+  std::string failOpenRead;
   void note(const char* op, const char* path) {
     if (!onCall) return;
     std::string p;
@@ -71,6 +74,7 @@ struct FSClass {
     note(w ? "open-w" : "open-r", path);
     NoHeapCount skip;
     if (w) { std::string& s = files[path]; s.clear(); return File(&s, true); }
+    if (!failOpenRead.empty() && failOpenRead == path) { failOpenRead.clear(); return File(); }
     auto it = files.find(path);
     return it == files.end() ? File() : File(&it->second, false);
   }

@@ -364,6 +364,33 @@ static void testInvalid() {
   CHECK(LittleFS.files.count("/themes/.upload") == 0);
 }
 
+// The staged file cannot be opened for the validation (validateStaged(): "Cannot
+// read uploaded package"): 400 with that text, nothing written to the index, no
+// file installed, the staging file gone, and what was installed before is as it
+// was. The file system fails the one open of the staging file; the install
+// after it works, so nothing is left behind that spoils the next one.
+static void testCannotRead() {
+  freshDevice();
+  CHECK(install(makePackage("kept-01", 2, 8)).code == 201);
+  const std::map<std::string, std::string> before = LittleFS.files;   // the installed theme and the index line
+  const String refusalBefore = g_themeMode.refusal();
+  LittleFS.failOpenRead = "/themes/.upload";
+  const Seen s = install(makePackage("lost-01", 2, 8));
+  std::printf("staged file cannot be opened: %d %s\n", s.code, s.body.c_str());
+  CHECK(LittleFS.failOpenRead.empty());   // the failure was reached: the staging file was opened for reading
+  CHECKF(s.code == 400, "the answer was %d: %s", s.code, s.body.c_str());
+  CHECKF(s.body == "{\"error\":\"Cannot read uploaded package\"}", "the answer was: %s", s.body.c_str());
+  CHECK(!s.renamed && !s.indexed);
+  CHECK(LittleFS.files == before);   // no file added or changed, the staging file gone, the index as it was
+  CHECK(LittleFS.files.count("/themes/lost-01.stheme") == 0);
+  CHECK(LittleFS.files.count("/themes/.upload") == 0);
+  CHECK(LittleFS.files.count("/themes/.index.new") == 0);
+  CHECK(g_themeMode.refusal() == refusalBefore);
+  // The next install is not affected.
+  CHECK(install(makePackage("lost-01", 2, 8)).code == 201);
+  CHECK(LittleFS.files.count("/themes/lost-01.stheme") == 1);
+}
+
 int main() {
   themeWebBegin(web, settings, yes, yes, yes, yes);
   CHECK(web.done.count("/api/themes/install") == 1 && web.onUpload.count("/api/themes/install") == 1);
@@ -377,6 +404,7 @@ int main() {
   testTwoThemes();
   for (const Case& c : cases) testDuplicate(c);
   testInvalid();
+  testCannotRead();
   testRefusalForgotten();
   if (failures) { std::printf("test_install_scope: %d FAILED\n", failures); return 1; }
   std::printf("test_install_scope: all checks passed\n");
