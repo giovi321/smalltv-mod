@@ -50,7 +50,7 @@ def max_layers():
     tools/theme_native.py reads it the same way (this folder stands alone)."""
     value = os.environ.get('SMALLTV_THEME_MAX_LAYERS', '32')
     if not re.fullmatch(r'[1-9][0-9]{0,2}', value) or int(value) > 255:
-        raise ValueError('SMALLTV_THEME_MAX_LAYERS must be a number from 1 to 255')
+        raise ValueError('SMALLTV_THEME_MAX_LAYERS must be a plain decimal number from 1 to 255 (no leading zero)')
     return int(value)
 
 
