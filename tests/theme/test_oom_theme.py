@@ -73,9 +73,17 @@ class Sizes(unittest.TestCase):
             self.assertEqual({len(l['value']) for l in m['layers']}, {chars})
 
     def test_layer_count_limits(self):
-        for bad in (0, 33, -1):
+        for bad in (0, 41, -1):
             with self.assertRaises(ValueError):
                 oom.build(bad, 10)
+
+    def test_the_most_layers_is_40(self):
+        # The firmware's default limit (THEME_MAX_LAYERS): the writer takes up to 40, and says so for 41.
+        self.assertEqual(oom.MAX_LAYERS, 40)
+        self.assertEqual(len(manifest_of(oom.build(40, 128))['layers']), 40)
+        self.assertEqual(len(oom.manifest(40, 128)['layers']), 40)
+        with self.assertRaisesRegex(ValueError, r'layers must be 1\.\.40'):
+            oom.manifest(41, 128)
 
     def test_text_length_limits(self):
         # the manifest's own limit for a text value is 128 characters

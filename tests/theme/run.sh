@@ -110,12 +110,7 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=3
 # leaves about 8 KB and is let through (DeviceFreeLow in test_memory.cpp).
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-32x128.stheme 32 128
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-31x128.stheme 31 128
-python3 -c "
-import sys
-sys.path.insert(0, 'tools')
-import make_oom_theme as m
-m.MAX_LAYERS = 40
-open('/tmp/smalltv-oom-40x128.stheme', 'wb').write(m.build(40, 128))"
+python3 tools/make_oom_theme.py /tmp/smalltv-oom-40x128.stheme 40 128
 /tmp/smalltv-theme-memory-tests --below-reserve /tmp/smalltv-oom-40x128.stheme
 # The check before the engine builds a theme (#132): the estimate of what the
 # engine adds, against what it adds, for the measurement series (26 x 12 up to
