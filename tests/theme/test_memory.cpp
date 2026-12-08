@@ -140,6 +140,13 @@ constexpr size_t LargestBlockBudget = 1024;
 // leaves at least 5 KiB free while a theme runs, for the web server's
 // requests and for mDNS and WiFi. With 3.8 KiB free, a web request starved
 // both and crashed the device. The 5 KiB is a judgement, not a measured limit.
+//
+// This is a TOTAL: the package's entry index, plus the parsed theme, plus what
+// the engine adds. A test that has no package (parseTheme() and an Engine, as
+// showUsage() below) counts the theme and the engine, which is the total less
+// the index, so it is a lower bound of the total and must stay inside the
+// budget too. Setting only what the engine adds (`running` there) against this
+// number leaves out the theme, which is most of it (issue #205, item 2).
 constexpr size_t RunningBudget = 3840;
 // What a loaded theme leaves free on the device, from the host's "running"
 // bytes (issue #132). Measured on a plain v3.9.0 image: for nine test packages
@@ -177,6 +184,13 @@ static long bundledLeftFree(size_t deviceFree, size_t running) {
 // A bundled theme must leave at least the Wi-Fi reserve (exactly the reserve is enough).
 static bool bundledFits(size_t deviceFree, size_t running) {
   return bundledLeftFree(deviceFree, running) >= long(WifiReserveFreeHeap);
+}
+
+// A printed line must not read like a pass when a figure is over its budget:
+// this says so in words. `used` within `budget` is within; over it, OVER, by how much.
+static std::string againstBudget(size_t used, size_t budget) {
+  if (used <= budget) return "within the budget of " + std::to_string(budget) + " B, " + std::to_string(budget - used) + " B to spare";
+  return "OVER the budget of " + std::to_string(budget) + " B by " + std::to_string(used - budget) + " B";
 }
 
 struct NoDisplay : Display {
@@ -902,6 +916,7 @@ static void testLocalizedTheme() {
     assert(ok);
   }
   const size_t loadPeak = peak, loadLargest = largest;
+  const size_t loaded = live;   // what the parsed theme holds: the translations are in it
   assert(theme.translations.size() == 16 && theme.translationBytes == 16 * (sizeof(LocalizedText) + 31));
   live = peak = largest = 0;
   size_t running = 0;
@@ -914,9 +929,12 @@ static void testLocalizedTheme() {
     engine.update(1000, &time);
     running = live;
   }
-  printf("localized theme (4 layers x 5 languages): load peak %zu B, largest block %zu B, running %zu B\n", loadPeak, loadLargest, running);
+  // The running budget is a total: the theme and what the engine adds to it (RunningBudget).
+  const size_t total = loaded + running;
+  printf("localized theme (4 layers x 5 languages): load peak %zu B, largest block %zu B, theme %zu B + engine %zu B = %zu B (running budget %zu B)\n",
+         loadPeak, loadLargest, loaded, running, total, RunningBudget);
   counting = false;
-  assert(loadPeak <= LoadPeakBudget && loadLargest <= LargestBlockBudget && running <= RunningBudget);
+  assert(loadPeak <= LoadPeakBudget && loadLargest <= LargestBlockBudget && total <= RunningBudget);
   // The most the translations may take in all, spread over 32 layers.
   Theme full;
   assert(!parseTheme(localizedManifest(32, 30), full, error) && error.find("1024") != std::string::npos);
@@ -1156,9 +1174,11 @@ static std::string showManifest(const ShowShape& shape, const char* source, bool
   }
   return json + "]}";
 }
-// `loaded` is what the parsed theme holds once the load is done (the engine's own
-// state, `running`, is counted apart from it, as in the tests above).
-struct ShowUsage { size_t loadPeak, loadLargest, running, loaded; };
+// `loaded` is what the parsed theme holds once the load is done; `running` is what
+// the engine adds to it, and nothing else. `total` is their sum: what the theme and
+// the engine hold together, the figure the running budget (RunningBudget) is about
+// (it lacks only the package's entry index, which these tests have no use for).
+struct ShowUsage { size_t loadPeak, loadLargest, running, loaded, total; };
 static ShowUsage showUsage(const std::string& json) {
   Theme theme;
   std::string error;
@@ -1182,6 +1202,7 @@ static ShowUsage showUsage(const std::string& json) {
     engine.update(1000, &time);
     u.running = live;
   }
+  u.total = u.loaded + u.running;
   counting = false;
   return u;
 }
@@ -1209,22 +1230,24 @@ static void testShowRules() {
   const ShowShape full = shapes[3];
   const ShowUsage u = showUsage(showManifest(full, "weather.temperature", true));
   const ShowUsage none = showUsage(showManifest(full, "weather.temperature", false));
-  fprintf(stderr, "show at the cap (%d rules, %d layers): load peak %zu B (%zu B without, budget %zu B), loaded %zu B (%zu B without), largest block %zu B, running %zu B (%zu B without)\n",
-         full.rules, full.layers, u.loadPeak, none.loadPeak, LoadPeakBudget, u.loaded, none.loaded, u.loadLargest, u.running, none.running);
-  assert(u.loadPeak <= LoadPeakBudget && u.loadLargest <= LargestBlockBudget && u.running <= RunningBudget);
+  fprintf(stderr, "show at the cap (%d rules, %d layers): load peak %zu B (%zu B without, budget %zu B), loaded %zu B (%zu B without), largest block %zu B, engine %zu B (%zu B without), theme + engine %zu B (%zu B without; running budget %zu B)\n",
+         full.rules, full.layers, u.loadPeak, none.loadPeak, LoadPeakBudget, u.loaded, none.loaded, u.loadLargest, u.running, none.running,
+         u.total, none.total, RunningBudget);
+  // The running budget is a total, so the theme counts as well as the engine.
+  assert(u.loadPeak <= LoadPeakBudget && u.loadLargest <= LargestBlockBudget && u.total <= RunningBudget);
   assert(u.loadPeak - none.loadPeak <= size_t(full.rules) * (sizeof(ShowRule) + 8));
   // The same rules in heavier shapes (2 or 1 to a layer, as far as 32 layers go), printed only.
   for (int perLayer : {2, 1}) {
     const ShowShape s{(cap + perLayer - 1) / perLayer, cap, cap * 4, perLayer};
     if (s.layers > int(MaxLayers)) continue;
     const ShowUsage w = showUsage(showManifest(s, "weather.temperature", true));
-    fprintf(stderr, "same rules, %d to a layer (%d layers): load peak %zu B, largest block %zu B, running %zu B\n", perLayer, s.layers, w.loadPeak, w.loadLargest, w.running);
+    fprintf(stderr, "same rules, %d to a layer (%d layers): load peak %zu B, largest block %zu B, theme + engine %zu B\n", perLayer, s.layers, w.loadPeak, w.loadLargest, w.total);
   }
   // The sky-shaped theme has more layers than any budget here holds (31 are 8 KB
   // before the first rule), so only what its rules add is held to a bound, above.
   // Print what it takes in all.
   const ShowUsage sky = showUsage(showManifest(shapes[2], "weather.temperature", true));
-  fprintf(stderr, "sky-shaped theme: load peak %zu B, largest block %zu B, running %zu B\n", sky.loadPeak, sky.loadLargest, sky.running);
+  fprintf(stderr, "sky-shaped theme: load peak %zu B, largest block %zu B, theme + engine %zu B\n", sky.loadPeak, sky.loadLargest, sky.total);
   assert(sky.loadLargest <= LargestBlockBudget);
 }
 
@@ -1245,21 +1268,28 @@ static void testLayerCap() {
   const ShowUsage one = usage(1);
   const ShowUsage cap = usage(MaxLayers);
   const ShowUsage under = usage(MaxLayers - 1);
-  fprintf(stderr, "layers at the cap (%zu): load peak %zu B (budget %zu B, %zu B with one layer), loaded %zu B, largest block %zu B (budget %zu B), running %zu B (budget %zu B)\n",
-          MaxLayers, cap.loadPeak, LoadPeakBudget, one.loadPeak, cap.loaded, cap.loadLargest, LargestBlockBudget, cap.running, RunningBudget);
-  if (MaxLayers > 32) {
-    const ShowUsage at32 = usage(32);
-    fprintf(stderr, "layers at 32: load peak %zu B, loaded %zu B, largest block %zu B, running %zu B\n", at32.loadPeak, at32.loaded, at32.loadLargest, at32.running);
-  }
+  // This test holds the layer limit, the largest block and what one more layer costs.
+  // It does NOT hold the load peak or the running budget for a theme of that many
+  // layers: they are over at the cap (the 5,120 B comment above), and the lines say
+  // so in words, so that a figure over its budget does not read like a pass.
+  auto report = [](const char* what, size_t count, const ShowUsage& u) {
+    fprintf(stderr, "%s (%zu): load peak %zu B, %s; theme %zu B + engine %zu B = %zu B, %s; largest block %zu B, %s\n",
+            what, count, u.loadPeak, againstBudget(u.loadPeak, LoadPeakBudget).c_str(), u.loaded, u.running, u.total,
+            againstBudget(u.total, RunningBudget).c_str(), u.loadLargest, againstBudget(u.loadLargest, LargestBlockBudget).c_str());
+  };
+  report("layers at the cap", MaxLayers, cap);
+  fprintf(stderr, "  (the load peak was %zu B with one layer; the cap test holds the layer limit, not these two budgets)\n", one.loadPeak);
+  if (MaxLayers > 32) report("layers at 32", 32, usage(32));
   // However many layers, no single request is over the budget.
   assert(cap.loadLargest <= LargestBlockBudget);
   // Each layer past the first costs its record and a little for the block
   // headers and the list of blocks (a whole block is never opened for one layer:
-  // the layers are reserved at the count the manifest declares). The running cost
-  // adds the engine's state for the layer.
+  // the layers are reserved at the count the manifest declares). While the theme
+  // runs, a layer costs its record in the theme plus the engine's state for it: the
+  // bound is for the two together (theme + engine, `total`), not for the engine's part alone.
   const size_t layerBound = sizeof(Layer) + 16, runningBound = sizeof(Layer) + sizeof(LayerState) + 16;
-  fprintf(stderr, "one more layer: loaded %zu B (bound %zu B), load peak %zu B, running %zu B (bound %zu B)\n",
-          cap.loaded - under.loaded, layerBound, cap.loadPeak - under.loadPeak, cap.running - under.running, runningBound);
+  fprintf(stderr, "one more layer: theme %zu B (bound %zu B), load peak %zu B, theme + engine %zu B (bound %zu B; engine alone %zu B)\n",
+          cap.loaded - under.loaded, layerBound, cap.loadPeak - under.loadPeak, cap.total - under.total, runningBound, cap.running - under.running);
   assert((cap.loaded - one.loaded) <= (MaxLayers - 1) * layerBound);
   // The load peak grows a little faster than what is kept: while it loads, the
   // parser also holds a range entry for each layer (measured on the host build at 32
@@ -1267,7 +1297,7 @@ static void testLayerCap() {
   // its bound is wider.
   const size_t peakBound = sizeof(Layer) + 48;
   assert((cap.loadPeak - one.loadPeak) <= (MaxLayers - 1) * peakBound);
-  assert((cap.running - one.running) <= (MaxLayers - 1) * runningBound);
+  assert((cap.total - one.total) <= (MaxLayers - 1) * runningBound);
   // And the cap is the cap: one layer more is refused, with the limit named.
   Theme theme;
   std::string error;
@@ -1669,6 +1699,11 @@ static void expectBool(const char* what, bool got, bool want) {
 static void testModelArithmetic() {
   const long reserve = long(WifiReserveFreeHeap);
   const MarginLimits limits{uint32_t(WifiReserveFreeHeap), 1536};
+  // The words of a printed line (againstBudget): a figure over its budget says OVER, by how much.
+  assert(againstBudget(3000, 3840) == "within the budget of 3840 B, 840 B to spare");
+  assert(againstBudget(3840, 3840) == "within the budget of 3840 B, 0 B to spare");
+  assert(againstBudget(3841, 3840) == "OVER the budget of 3840 B by 1 B");
+  assert(againstBudget(4528, 3840) == "OVER the budget of 3840 B by 688 B");
   // The sum before the build: free - running + added.
   expectLong("free 23000, running 9000, added 1500", freeHeapAtCheck(23000, 9000, 1500), 15500);
   expectLong("free 23000, running 9000, added 0", freeHeapAtCheck(23000, 9000, 0), 14000);
