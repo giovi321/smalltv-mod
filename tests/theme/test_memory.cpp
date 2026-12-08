@@ -1251,6 +1251,21 @@ static void testShowRules() {
   assert(sky.loadLargest <= LargestBlockBudget);
 }
 
+// The peak heap of a load that is refused for having too many layers: the scan
+// has walked the whole `layers` array by then, and has kept a byte range for
+// the layers it will not use (the vector of ranges grows by doubling).
+static size_t refusedPeak(size_t layers) {
+  const std::string json = showManifest(ShowShape{int(layers), 0, 0, 1}, "weather.temperature", false);
+  Theme theme;
+  std::string error;
+  live = peak = largest = 0;
+  counting = true;
+  const bool ok = parseTheme(json, theme, error);
+  counting = false;
+  assert(!ok && error.find("at most") != std::string::npos);
+  return peak;
+}
+
 // The layer limit (THEME_MAX_LAYERS, default 40). The 5,120 B load budget cannot
 // hold for ordinary layers at 31 or 32 of them on main already (the sky-shaped
 // theme above is 8 KB before its first rule), so the cap is held to what it
@@ -1305,6 +1320,19 @@ static void testLayerCap() {
   std::string error;
   assert(!parseTheme(showManifest(ShowShape{int(MaxLayers) + 1, 0, 0, 1}, "weather.temperature", false), theme, error));
   assert(error == "layers: expected an array of at most " + std::to_string(MaxLayers) + " layers");
+  // What that refused load costs. The scan keeps the ranges of at most one layer
+  // more than the cap (the one that proves the limit is passed), however long the
+  // array is: 2 more layers, or 40 more, must not cost another byte. The figure is
+  // pinned for the two limits the suite builds (32 and 40), 2,256 B in both: the
+  // vector of ranges is one block of 64 entries either way, but at 32 the extra
+  // range is the 33rd and makes the vector grow from 32 to 64 entries, so a scan
+  // that stopped one range earlier would be 128 B lighter there (2,128 B). It
+  // only shows in the 32 build; at 40 both versions hold 64 entries.
+  const size_t refused = refusedPeak(MaxLayers + 1);
+  fprintf(stderr, "refused at %zu layers (one over the cap): load peak %zu B; at %zu layers: %zu B; at %zu layers: %zu B\n",
+          MaxLayers + 1, refused, MaxLayers + 2, refusedPeak(MaxLayers + 2), MaxLayers + 40, refusedPeak(MaxLayers + 40));
+  assert(refusedPeak(MaxLayers + 2) == refused && refusedPeak(MaxLayers + 40) == refused);
+  if (MaxLayers == 32 || MaxLayers == 40) assert(refused == 2256);
 }
 
 // A field's `decimals` (spec 2) is one byte in the field's record, and the
