@@ -38,7 +38,7 @@ The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap,
 
 Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image.
 
-Four more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
+Five more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
 
 - the ticker's prices (2,752 B, 8 symbols of 344 B), while the ticker is the mode or ticked in the carousel, or is what runs for a saved mode the image does not have. `stocksInit()` takes the block at boot and at a settings save, and a save that switches the ticker off gives it back. If there is no room, the screen and `/api/status` say `ticker: no memory` and the ticker tries again on its next tick. Static RAM of `smalltv` fell from 49,344 B to 46,628 B with it
 - the radar's aircraft list and TLS session (about 1 KB), while the radar is the mode or ticked in the carousel
