@@ -459,6 +459,11 @@ static void handleStatus() {
   const String& themeRefusal = g_themeMode.refusal();
   d.themeError = themeRefusal.c_str();
 #endif
+#if WITH_TICKER
+  // Set when the ticker is in use but its price block could not be taken
+  // ("ticker: no memory"); it tries again on its next tick. Left out otherwise.
+  d.tickerError = stocksProblem() ? stocksProblem() : "";
+#endif
 
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json", "");

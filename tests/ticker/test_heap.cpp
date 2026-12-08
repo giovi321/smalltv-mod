@@ -145,6 +145,8 @@ static const void* blockPtr() { return g_stocks; }
 
 static void fresh() {
   failBlock = false; tlsReady = true;
+  compiled({MODE_STOCKS, MODE_USAGE, MODE_RADAR, MODE_RAIN, MODE_HA, MODE_THEME});
+  stocksInit(device(MODE_THEME));              // the ticker not in use: the last test's block goes back
   blockTries = blockAllocs = blockFrees = 0;
   compiled({MODE_STOCKS, MODE_USAGE, MODE_RADAR, MODE_RAIN, MODE_HA, MODE_THEME});
   clearScreen();

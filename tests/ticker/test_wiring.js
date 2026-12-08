@@ -35,7 +35,7 @@ const fn=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '+h
  assert.ok(/for \(size_t i = 0; i < kModeCount; i\+\+\)/.test(hook),'appModeCompiled walks kModes');
  const active=fn(main,'static DisplayMode* activeMode(');
  assert.ok(/kModeCount \? kModes\[0\] : nullptr/.test(active),'activeMode still falls back to the first compiled mode');
- assert.ok(/extern bool appModeCompiled\(uint8_t\)/.test(client),'StockClient.cpp declares the hook');
+ assert.ok(/extern bool appModeCompiled\(uint8_t\s*\w*\)/.test(client),'StockClient.cpp declares the hook');
  assert.ok(/appModeCompiled\(/.test(fn(client,'static bool stocksWanted(')),'the want-test asks the hook');
  // The block is taken in stocksInit() and in the retry at the service tick, nowhere else.
  const takes=[...client.matchAll(/new \(std::nothrow\)/g)].length;

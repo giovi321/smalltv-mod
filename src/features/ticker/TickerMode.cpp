@@ -327,7 +327,9 @@ void TickerMode::invalidate(const Settings& s) {
 void TickerMode::render(const Settings& s) {
   uint8_t n = stocksCount();
   if (n == 0) {
-    gfxMessage("No tickers", netIP().c_str(), C_YELLOW);
+    const char* why = stocksProblem();   // in use but no price block: "ticker: no memory"
+    if (why) gfxMessage("No memory", why, C_YELLOW);
+    else     gfxMessage("No tickers", netIP().c_str(), C_YELLOW);
     return;
   }
   // Only complain about a missing webhook URL if every ticker depends on it.
@@ -345,6 +347,17 @@ void TickerMode::render(const Settings& s) {
 }
 
 void TickerMode::service(const Settings& s) {
+  // The price block could not be taken at boot or at the save: try again on
+  // every tick (one small allocation) until it fits, then show the tickers.
+  // Here and not in stocksService(), which is the fetch path.
+  if (stocksProblem()) {
+    stocksInit(s);
+    if (!stocksProblem()) {
+      renderedLastOk_ = 0xFFFFFFFF;
+      needRender_ = true;
+    }
+  }
+
   stocksService(s);
 
   uint8_t n = stocksCount();

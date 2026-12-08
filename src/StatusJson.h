@@ -170,6 +170,7 @@ template <class Out> void writeStatusHead(Out& out, const StatusData& d) {
   member(out, PSTR(",\"bl\":"), d.bl);
   if (d.ha[0]) member(out, PSTR(",\"ha\":"), d.ha);
   if (d.themeError[0]) member(out, PSTR(",\"themeError\":"), d.themeError);
+  if (d.tickerError[0]) member(out, PSTR(",\"tickerError\":"), d.tickerError);
   const StatusWg& w = d.wg;
   member(out, PSTR(",\"wg\":{\"compiledIn\":"), w.compiledIn);
   member(out, PSTR(",\"enabled\":"), w.enabled);
