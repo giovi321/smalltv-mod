@@ -130,3 +130,8 @@ BUNDLED="examples/themes/pixel-room.stheme examples/themes/live-status.stheme ex
 # had free next to the running theme. Float JSON, as the device parses numbers.
 c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_load_oom.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-load-oom-tests
 /tmp/smalltv-theme-load-oom-tests
+# The theme install (finishUpload in ThemeWeb.cpp) on the host, on a made-up web
+# server and file system (tests/theme/webshim): the theme that the validation
+# parses is freed before the rename, the index write and the reply (#205, item 5).
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DWITH_RAIN=0 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/webshim -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_install_scope.cpp src/features/theme/ThemeWeb.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-install-scope-tests
+/tmp/smalltv-install-scope-tests
