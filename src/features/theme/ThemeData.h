@@ -185,6 +185,14 @@ struct DataFetch {
   std::atomic<bool> cancelled_{false}, finished_{false};
 };
 
+// A source that declares a field called "age" of its own keeps it: no "<source>.age" age value is
+// made for that source (DataAges::publish), and none is counted for it (fetchedValueSlots).
+inline bool declaresAge(const ThemeDataSource& source) {
+  for (const auto& field : source.fields)
+    if (field.id == "age") return true;
+  return false;
+}
+
 // How old each source's data is, for the "<source>.age" value a spec 2 theme
 // can read (docs/features/themes.md): whole minutes since the source's last
 // successful fetch. Unknown until the first success, and then no value is
@@ -236,9 +244,7 @@ class DataAges {
     for (size_t i = 0; i < sources.size(); ++i) {
       if (minutes(i) == published_[i]) continue;
       published_[i] = minutes(i);
-      bool own = false;
-      for (const auto& field : sources[i].fields) own = own || field.id == "age";
-      if (own) continue;
+      if (declaresAge(sources[i])) continue;
       const std::string key = sources[i].id + ".age";
       auto it = std::find_if(values.begin(), values.end(), [&](const ThemeValue& v) { return v.key == key; });
       const int age = minutes(i);
@@ -272,6 +278,16 @@ class DataAges {
   uint32_t last_ = 0;
   bool started_ = false;
 };
+
+// How many values the fetches of a theme hold at most, in the engine's one list: the fields of every
+// source, and `ages` (a spec 2 theme) one "<source>.age" more for each source that does not declare
+// a field called "age". ThemeMode reserves that many slots when the first values of a load arrive,
+// so the list is one block of the size it needs and not the power of two push_back stops at.
+inline size_t fetchedValueSlots(const std::vector<ThemeDataSource>& sources, bool ages) {
+  size_t slots = 0;
+  for (const auto& source : sources) slots += source.fields.size() + (ages && !declaresAge(source) ? 1 : 0);
+  return slots;
+}
 
 // Takes in one finished fetch: tells `ages` how it ended and, on a success,
 // merges its values into `all` by key rather than replacing the set, so a

@@ -386,6 +386,54 @@ static void testEditedValues() {
   assert(!engine.update(9, nullptr).empty() && engine.states()[0].text == "--" && engine.states()[2].resolved.width == 10);
   std::cout << "engine edited values tests passed\n";
 }
+// How many values a theme's fetches hold at most: the fields of every source, and in a spec 2
+// theme the "<source>.age" of every source that does not declare a field called "age" itself
+// (DataAges::publish adds none for that source). ThemeMode reserves exactly that many slots in
+// the engine's list when the first values of a load arrive, so the list is one block of the size
+// it needs and not the next power of two push_back would stop at.
+static ThemeDataSource sourceWithFields(const std::string& id, int count, const char* firstField = "f1") {
+  ThemeDataSource s;
+  s.id = id;
+  for (int i = 1; i <= count; ++i) {
+    ThemeDataField f;
+    f.id = i == 1 ? firstField : "f" + std::to_string(i);
+    f.path = f.id;
+    s.fields.push_back(f);
+  }
+  return s;
+}
+static void testFetchedValueSlots() {
+  const std::vector<ThemeDataSource> two = {sourceWithFields("w", 5), sourceWithFields("s", 4)};
+  assert(fetchedValueSlots(two, false) == 9);    // a spec 1 theme has no ages
+  assert(fetchedValueSlots(two, true) == 11);    // a spec 2 theme: one for each source
+  assert(fetchedValueSlots({}, true) == 0 && fetchedValueSlots({}, false) == 0);
+  const std::vector<ThemeDataSource> own = {sourceWithFields("p", 1, "age"), sourceWithFields("q", 3)};
+  assert(fetchedValueSlots(own, false) == 4);
+  assert(fetchedValueSlots(own, true) == 1 + 3 + 1);   // p declares its own "age": nothing is added for it
+  const std::vector<ThemeDataSource> ownLater = {sourceWithFields("p", 3), sourceWithFields("q", 2)};
+  std::vector<ThemeDataSource> withAge = ownLater;
+  withAge[1].fields[1].id = "age";   // the declared field need not be the first
+  assert(fetchedValueSlots(withAge, true) == 3 + 1 + 2);
+  // The count is what merge and publish really produce, for these shapes, every source delivering every field.
+  for (const auto& sources : {two, own, withAge}) {
+    for (bool spec2 : {false, true}) {
+      std::vector<ThemeValue> all;
+      DataAges ages;
+      ages.reset(sources.size(), spec2);
+      ages.tick(0);
+      for (size_t i = 0; i < sources.size(); ++i) {
+        DataFetch fetch(sources[i], i);
+        for (const auto& field : sources[i].fields) fetch.values.push_back({sources[i].id + "." + field.id, "1"});
+        fetch.finish(true);
+        collectFetch(fetch, ages, all);
+        ages.publish(sources, all);
+      }
+      if (all.size() != fetchedValueSlots(sources, spec2)) fprintf(stderr, "merge and publish made %zu values, the count says %zu\n", all.size(), fetchedValueSlots(sources, spec2));
+      assert(all.size() == fetchedValueSlots(sources, spec2));
+    }
+  }
+  std::cout << "fetched value slot tests passed\n";
+}
 static void testDataAgePublishAllocations() {
   const size_t longId = newsDuringIdlePublish("weather_forecast_today", 1000);
   const size_t shortId = newsDuringIdlePublish("w", 1000);
@@ -1115,6 +1163,7 @@ int main(int argc, char** argv) {
   testDataAgeSpec1();
   testDataAgePublishAllocations();
   testEditedValues();
+  testFetchedValueSlots();
   testDataAges(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");
   testFetchRetry(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");
   testFilter();

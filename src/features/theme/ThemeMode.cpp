@@ -114,6 +114,16 @@ void ThemeMode::refreshData() {
   // `differs`: a text is new, changed or gone, so the engine must look at its list again.
   bool changed = false, differs = false;
   if (auto result = dataRequests_.take()) {
+    // The first values of a load: the list becomes one block of exactly the slots the theme can
+    // fill. Not at load time: a fetch may fail, and a block made then would be held from the first
+    // frame on (the memory watch looks at those frames) for nothing. Push_back alone would end in a
+    // block of the next power of two (16 slots for 11 values) after blocks of 1, 2, 4 and 8 slots
+    // were made and freed. A reload finds its block (the kept values) and makes none.
+    if (result->success && !result->values.empty()) {
+      auto& list = engine_.editValues();
+      const size_t slots = smalltv::fetchedValueSlots(sources, engine_.theme().spec >= 2);
+      if (list.capacity() < slots) list.reserve(slots);
+    }
     // A success merges its values into the engine's own list and sets the age to 0.
     changed = smalltv::collectFetch(*result, dataAges_, engine_.editValues(), &differs);
     // Schedule from completion, preserving the interval even for slow sources.

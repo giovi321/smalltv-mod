@@ -1250,7 +1250,9 @@ static bool mergeFetchInto(Engine& engine, DataAges& ages, DataFetch& fetch) {
 static long valueBlock(size_t slots) { return slots ? long((slots * sizeof(ThemeValue) + 4 + 7) / 8 * 8) : 0; }
 static void testFetchedValuesInTheEngine() {
   assert(sizeof(ThemeValue) == 48);   // the device's record: two strings of 24 bytes
-  for (int fields : {3, 9, 11, 16, 17}) {
+  // Without the reserve the list grows by push_back and ends in a block of a power of two; with it
+  // (what ThemeMode makes when the first values of a load arrive) the block is exactly the size needed.
+  for (bool reserve : {false, true}) for (int fields : {3, 9, 11, 16, 17}) {
     Theme theme;
     std::string error;
     assert(parseTheme(valuesTheme(fields), theme, error));
@@ -1266,15 +1268,21 @@ static void testFetchedValuesInTheEngine() {
     const long base = deviceLive, hostBase = long(live);
     peak = live;
     counting = true;
+    if (reserve) engine.editValues().reserve(fetchedValueSlots(engine.theme().data, true));
     for (size_t i = 0; i < sources; ++i) assert(mergeFetchInto(engine, ages, *first[i]));
+    const long hostHeld = long(live) - hostBase, transient = long(peak) - hostBase - hostHeld;   // what the merges needed above what they left
     engine.update(1, nullptr);
     counting = false;
-    const long held = deviceLive - base, hostHeld = long(live) - hostBase, transient = long(peak) - hostBase - hostHeld;
-    const size_t slots = engine.values().capacity();
-    if (engine.values().size() != size_t(fields) + sources || held != valueBlock(slots) || engine.values().capacity() < engine.values().size())
+    const long held = deviceLive - base;
+    const size_t slots = engine.values().capacity(), needed = size_t(fields) + sources;
+    if (engine.values().size() != needed || held != valueBlock(slots) || engine.values().capacity() < engine.values().size())
       fprintf(stderr, "%d fields: %zu values in %zu slots, the engine holds %ld B, one block is %ld B\n", fields, engine.values().size(), slots, held, valueBlock(slots));
-    assert(engine.values().size() == size_t(fields) + sources);   // the values and one age for each source
-    assert(held == valueBlock(slots));                            // the engine holds one block, and nothing else
+    assert(engine.values().size() == needed);   // the values and one age for each source
+    assert(held == valueBlock(slots));          // the engine holds one block, and nothing else
+    if (reserve && (slots != needed || held != valueBlock(needed) || transient != 0))
+      fprintf(stderr, "%d fields with the reserve: %zu slots for %zu values, %ld B held (exactly %ld B), %ld B more at the peak\n", fields, slots, needed, held, valueBlock(needed), transient);
+    if (reserve) assert(slots == needed && held == valueBlock(needed) && transient == 0);   // no growth: the peak is the steady state
+    printf("values %2d (%zu in the list): %s %4ld B held, %4ld B (host charge) more at the peak\n", fields, needed, reserve ? "reserved  " : "grown     ", held, transient);
     // The same texts again: no list is copied and nothing is allocated (frame included), the engine is not told.
     calls = 0;
     counting = true;
@@ -1296,6 +1304,11 @@ static void testFetchedValuesInTheEngine() {
     if (transient > valueBlock(slots / 2) + 32 || transient < 0)
       fprintf(stderr, "%d fields: peak %ld B above the %ld B held; the block before the last growth is %ld B\n", fields, transient, hostHeld, valueBlock(slots / 2));
     assert(transient >= 0 && transient <= valueBlock(slots / 2) + 32);
+    // The reserve never holds more than the grown list would (the next power of two of slots), and for 9 and 11 values it holds less.
+    size_t grownSlots = 1;
+    while (grownSlots < needed) grownSlots *= 2;
+    assert(held <= valueBlock(grownSlots));
+    if (reserve && (fields == 9 || fields == 11)) assert(held < valueBlock(grownSlots));
     // A theme switch gives the block back, it is not only emptied.
     counting = true;
     engine.dropValues();
