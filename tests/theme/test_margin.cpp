@@ -975,7 +975,12 @@ static void testModeWiring() {
   // The watch starts when a load ends, and again when fetched values changed the texts.
   CHECK(before(service, "engine_.setTheme(std::move(theme), millis());", "marginWatch_.resume("));
   const std::string refresh = body(mode, "void ThemeMode::refreshData()");
-  CHECK(before(refresh, "if (changed) engine_.setValues(dataValues_);", "marginWatch_.restart("));
+  CHECK(before(refresh, "if (differs) engine_.valuesEdited();", "marginWatch_.restart("));
+  // The watch restarts on `changed` (any applied result or age), as before; the engine's own notification is
+  // `differs` (a text is new or changed). The two are not the same, and neither stands for the other.
+  CHECK(refresh.find("if (changed && !fetchWatched_) {") != std::string::npos);
+  CHECK(refresh.find("if (differs && !fetchWatched_)") == std::string::npos);
+  CHECK(refresh.find("if (changed) engine_") == std::string::npos);
   // Only the first applied result of a load restarts the watch: a value that
   // changes at every fetch must not keep the theme under watch for good.
   CHECK(before(refresh, "!fetchWatched_", "marginWatch_.restart("));
@@ -994,7 +999,8 @@ static void testModeWiring() {
   CHECK(refuse.find("dataRequests_.take();") != std::string::npos);
   CHECK(refuse.find("package_.reset();") != std::string::npos);
   CHECK(refuse.find("file_.reset();") != std::string::npos);
-  CHECK(refuse.find("engine_.setValues({});") != std::string::npos);
+  CHECK(refuse.find("engine_.dropValues();") != std::string::npos);   // the final refusal frees the list and its block
+  CHECK(before(refuse, "engine_.dropValues();", "engine_.setTheme(smalltv::Theme{}, millis());"));
   CHECK(refuse.find("engine_.setTheme(smalltv::Theme{}, millis());") != std::string::npos);
   CHECK(refuse.find("refusal_ = ") != std::string::npos);
   // The settings fix is not run in here: it is deep (the save, LittleFS), and
@@ -1180,7 +1186,11 @@ static void testReloadWiring() {
   CHECK(refuse.find(waitIf) != std::string::npos);
   CHECK(mode.find("void ThemeMode::refuseForMemory(bool beforeBuild)") != std::string::npos);
   CHECK(head.find("void refuseForMemory(bool beforeBuild);") != std::string::npos);
-  CHECK(before(refuse, waitIf, "dataValues_.clear();"));   // the values stay for the retry
+  CHECK(before(refuse, waitIf, "engine_.dropValues();"));   // the values stay for the retry
+  // The wait is a release (dropPackage), and a release keeps the engine's list: it is the data the reload reuses.
+  const std::string drop = body(mode, "void ThemeMode::dropPackage()");
+  CHECK(!drop.empty() && drop.find("dropValues") == std::string::npos && drop.find("setValues(") == std::string::npos);
+  CHECK(before(refuse, waitIf, "dropPackage();") && before(refuse, "dropPackage();", "engine_.dropValues();"));
   CHECK(before(refuse, waitIf, "refusal_ = text;"));
   CHECK(before(refuse, waitIf, "refusedId_ = loadedId_;"));
   CHECK(before(refuse, waitIf, "refusalPending_ = true;"));

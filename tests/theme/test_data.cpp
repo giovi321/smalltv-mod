@@ -259,9 +259,11 @@ static void testDataAges(const char* wiringFile) {
     text << in.rdbuf();
     const std::string code = text.str();
     const size_t tick = code.find("dataAges_.tick(millis());");
-    const size_t collect = code.find("changed = smalltv::collectFetch(*result, dataAges_, dataValues_);");
-    const size_t publish = code.find("if (dataAges_.publish(sources, dataValues_)) changed = true;");
-    const size_t set = code.find("if (changed) engine_.setValues(dataValues_);");
+    // The merge goes straight into the engine's own list (the one copy of the values), and `differs`
+    // says whether a text is new or changed.
+    const size_t collect = code.find("changed = smalltv::collectFetch(*result, dataAges_, engine_.editValues(), &differs);");
+    const size_t publish = code.find("if (dataAges_.publish(sources, engine_.editValues())) changed = differs = true;");
+    const size_t set = code.find("if (differs) engine_.valuesEdited();");
     assert(tick != std::string::npos && collect != std::string::npos && publish != std::string::npos && set != std::string::npos);
     assert(tick < collect && collect < publish && publish < set);
     assert(code.find("dataAges_.tick(") == tick && code.find("dataAges_.tick(", tick + 1) == std::string::npos);
@@ -269,12 +271,25 @@ static void testDataAges(const char* wiringFile) {
     assert(code.find("dataAges_.reset(theme.data.size(), theme.spec >= 2);") != std::string::npos);
     assert(code.find("dataAges_.reset(0);") != std::string::npos);
     // The reset for a new theme sits with the other data state that a new theme clears.
-    const size_t clearValues = code.find("dataValues_.clear();\n        // Only a spec 2 theme can use \"<source>.age\"; a spec 1 theme gets none.\n        dataAges_.reset(");
+    const size_t clearValues = code.find("engine_.dropValues();\n        // Only a spec 2 theme can use \"<source>.age\"; a spec 1 theme gets none.\n        dataAges_.reset(");
     assert(clearValues != std::string::npos);
-    // The values are not handed over every frame, only when they changed.
-    const std::string guarded = "if (changed) engine_.setValues(dataValues_);";
-    assert(code.find("engine_.setValues(dataValues_);", set + guarded.size()) != std::string::npos);   // the load's own call
-    assert(code.find("engine_.setValues(dataValues_);") == set + 13);                      // none before the guarded one
+    // The engine is told only when a text changed, not every frame and not after any success. The
+    // load's own call (the engine kept the values of a released theme) comes after the guarded one,
+    // and the guarded one is the first call there is.
+    const std::string guarded = "if (differs) engine_.valuesEdited();";
+    const std::string loads = "if (!engine_.values().empty()) engine_.valuesEdited();";
+    const size_t load = code.find(loads, set + guarded.size());
+    assert(load != std::string::npos);
+    assert(code.find("engine_.valuesEdited();") == set + 13);
+    const size_t loadCall = load + loads.find("engine_.valuesEdited();");
+    assert(code.find("engine_.valuesEdited();", set + 14) == loadCall);                  // the load's own call is the second
+    assert(code.find("engine_.valuesEdited();", loadCall + 1) == std::string::npos);     // and there is no third
+    const size_t setTheme = code.find("engine_.setTheme(std::move(theme), millis());");
+    assert(setTheme != std::string::npos && setTheme < load && load - setTheme < 300);   // right after the new theme is set
+    assert(code.find("if (changed) engine_") == std::string::npos);
+    // One list: ThemeMode holds none of its own, and hands the engine no copy of any.
+    assert(code.find("dataValues_") == std::string::npos);
+    assert(code.find("setValues(") == std::string::npos);
   }
 
   // Out of range indexes are ignored (a stale result of an older theme).
@@ -311,6 +326,65 @@ static size_t newsDuringIdlePublish(const char* id, int calls) {
   const size_t used = g_news.load() - before;
   assert(valueOf(values, (std::string(id) + ".age").c_str()) && ages.minutes(0) == 0);
   return used;
+}
+// The engine holds the one list of fetched values. The firmware edits it in place
+// (Engine::editValues(): ThemeMode::refreshData merges a fetch and the ages into it) and
+// then says so (valuesEdited()); update() resolves the bindings and expands the texts again
+// only after that. Without it nothing is looked at, which is also why a fetch that brings
+// the same texts does no work (no allocation).
+static void testEditedValues() {
+  const char* json = R"({"spec":1,"theme":{"id":"edit","name":"Edit","author":"Me","version":"1"},"display":{"width":240,"height":240,"background":"#000000"},)"
+    R"("data":[{"id":"w","url":"http://example.test/w.json","interval":60,"fields":[{"id":"t","path":"t"}]}],"layers":[)"
+    R"({"id":"label","type":"text","x":4,"y":4,"value":"{w.t}","size":12,"color":"#ffffff"},)"
+    R"({"id":"long","type":"text","x":4,"y":30,"value":"{w.t} 0123456789 0123456789","size":12,"color":"#ffffff"},)"
+    R"({"id":"bar","type":"shape","shape":"rectangle","x":20,"y":120,"width":10,"height":18,"fill":"#00ff00","bind":{"width":{"source":"w.t","input":[0,50],"output":[0,100]}}}]})";
+  Theme theme;
+  std::string error;
+  assert(parseTheme(json, theme, error));
+  Engine engine;
+  engine.setTheme(theme, 0);
+  engine.update(0, nullptr);
+  assert(engine.values().empty() && engine.states()[0].text == "--");
+  // A value added in place and announced: the texts and the bar show it.
+  engine.editValues().push_back({"w.t", "25"});
+  engine.valuesEdited();
+  assert(!engine.update(1, nullptr).empty());
+  assert(engine.states()[0].text == "25" && engine.states()[1].text == "25 0123456789 0123456789" && engine.states()[2].resolved.width == 50);
+  // A text changed in place and announced: the same.
+  engine.editValues()[0].value = "10";
+  engine.valuesEdited();
+  assert(!engine.update(2, nullptr).empty());
+  assert(engine.states()[0].text == "10" && engine.states()[2].resolved.width == 20);
+  // Announced with the same texts, or not announced at all: nothing is drawn, and a frame that
+  // was not announced allocates nothing (the long text would be built again if it were looked at).
+  engine.valuesEdited();
+  assert(engine.update(3, nullptr).empty());
+  size_t before = g_news.load();
+  engine.valuesEdited();
+  engine.update(4, nullptr);
+  const size_t announced = g_news.load() - before;
+  before = g_news.load();
+  assert(engine.update(5, nullptr).empty());
+  const size_t quiet = g_news.load() - before;
+  if (announced == 0 || quiet != 0) fprintf(stderr, "update after valuesEdited(): %zu allocations; with nothing announced: %zu\n", announced, quiet);
+  assert(announced > 0 && quiet == 0);
+  // An edit that is not announced is not looked at: the text stays until the engine is told.
+  engine.editValues()[0].value = "40";
+  assert(engine.update(6, nullptr).empty() && engine.states()[0].text == "10");
+  engine.valuesEdited();
+  assert(!engine.update(7, nullptr).empty() && engine.states()[0].text == "40" && engine.states()[2].resolved.width == 80);
+  // setValues() still gives a whole set, and the engine's list is that set.
+  engine.setValues({{"w.t", "7"}});
+  assert(engine.values().size() == 1 && engine.values()[0].value == "7");
+  assert(!engine.update(8, nullptr).empty() && engine.states()[0].text == "7");
+  // dropValues() empties the list and gives its block back (clear() keeps it), and tells the engine:
+  // the texts go back to "--" and the bar to its own width.
+  engine.editValues().reserve(16);
+  assert(engine.values().capacity() >= 16);
+  engine.dropValues();
+  assert(engine.values().empty() && engine.values().capacity() == 0);
+  assert(!engine.update(9, nullptr).empty() && engine.states()[0].text == "--" && engine.states()[2].resolved.width == 10);
+  std::cout << "engine edited values tests passed\n";
 }
 static void testDataAgePublishAllocations() {
   const size_t longId = newsDuringIdlePublish("weather_forecast_today", 1000);
@@ -1040,6 +1114,7 @@ int main(int argc, char** argv) {
   testFetchWiring(argc > 2 ? argv[2] : "src/features/theme/ThemeDataClient.cpp");
   testDataAgeSpec1();
   testDataAgePublishAllocations();
+  testEditedValues();
   testDataAges(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");
   testFetchRetry(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");
   testFilter();

@@ -1206,6 +1206,103 @@ static ShowUsage showUsage(const std::string& json) {
   counting = false;
   return u;
 }
+// ---- the fetched values: one list, in the engine -------------------------------------
+// ThemeMode::refreshData merges a finished fetch straight into the engine's list
+// (Engine::editValues(): collectFetch, then DataAges::publish) and tells the engine
+// (valuesEdited()) only when a text is new or changed. This is that, with the real
+// functions, for themes with 3, 9, 11, 16 and 17 values (a source has 8 fields at most, so
+// the largest has 3 sources), counted as the device charges it (deviceLive). The base held
+// the values twice: its own list, grown by push_back, and a copy in the engine.
+static int sourcesOfValues(int fields) { return fields <= 16 ? 2 : (fields + 7) / 8; }
+static int fieldsOfSource(int fields, int source) { return fields / sourcesOfValues(fields) + (source < fields % sourcesOfValues(fields) ? 1 : 0); }
+static const char* const valueSourceIds[] = {"w", "s", "u", "v"};
+static std::string valuesTheme(int fields) {
+  std::string m = "{\"spec\":2,\"theme\":{\"id\":\"vp\",\"name\":\"Values\",\"author\":\"test\",\"version\":\"1\"},"
+                  "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"data\":[";
+  for (int s = 0; s < sourcesOfValues(fields); ++s) {
+    m += std::string(s ? "," : "") + "{\"id\":\"" + valueSourceIds[s] + "\",\"url\":\"http://data.example.test/v.json\",\"interval\":3600,\"fields\":[";
+    for (int f = 1; f <= fieldsOfSource(fields, s); ++f) m += std::string(f > 1 ? "," : "") + "{\"id\":\"a" + std::to_string(f) + "\",\"path\":\"a" + std::to_string(f) + "\"}";
+    m += "]}";
+  }
+  m += "],\"layers\":[{\"id\":\"t\",\"type\":\"text\",\"x\":8,\"y\":8,\"value\":\"{w.a1}\",\"size\":12,\"color\":\"#ffffff\"}]}";
+  return m;
+}
+// A finished fetch of every source (made before counting): the values "-12.3" each, or `text`.
+static std::vector<std::shared_ptr<DataFetch>> valueFetches(const Theme& theme, const char* text) {
+  std::vector<std::shared_ptr<DataFetch>> fetches;
+  for (size_t i = 0; i < theme.data.size(); ++i) {
+    auto fetch = std::make_shared<DataFetch>(theme.data[i], i);
+    for (const auto& field : theme.data[i].fields) fetch->values.push_back({theme.data[i].id + "." + field.id, text});
+    fetch->finish(true);
+    fetches.push_back(fetch);
+  }
+  return fetches;
+}
+// One finished fetch as ThemeMode::refreshData takes it in. True when the engine was told.
+static bool mergeFetchInto(Engine& engine, DataAges& ages, DataFetch& fetch) {
+  bool differs = false;
+  collectFetch(fetch, ages, engine.editValues(), &differs);
+  if (ages.publish(engine.theme().data, engine.editValues())) differs = true;
+  if (differs) engine.valuesEdited();
+  return differs;
+}
+// What the device charges for a block of `slots` values (8-byte blocks, a 4-byte header).
+static long valueBlock(size_t slots) { return slots ? long((slots * sizeof(ThemeValue) + 4 + 7) / 8 * 8) : 0; }
+static void testFetchedValuesInTheEngine() {
+  assert(sizeof(ThemeValue) == 48);   // the device's record: two strings of 24 bytes
+  for (int fields : {3, 9, 11, 16, 17}) {
+    Theme theme;
+    std::string error;
+    assert(parseTheme(valuesTheme(fields), theme, error));
+    const size_t sources = theme.data.size();
+    auto first = valueFetches(theme, "-12.3"), same = valueFetches(theme, "-12.3"), other = valueFetches(theme, "-14.9");
+    Engine engine;
+    engine.setTheme(std::move(theme), 0);
+    engine.update(0, nullptr);
+    DataAges ages;
+    ages.reset(sources, true);
+    ages.tick(1000);
+    // The first merges of a load: every source delivers its values and gets its age.
+    const long base = deviceLive, hostBase = long(live);
+    peak = live;
+    counting = true;
+    for (size_t i = 0; i < sources; ++i) assert(mergeFetchInto(engine, ages, *first[i]));
+    engine.update(1, nullptr);
+    counting = false;
+    const long held = deviceLive - base, hostHeld = long(live) - hostBase, transient = long(peak) - hostBase - hostHeld;
+    const size_t slots = engine.values().capacity();
+    if (engine.values().size() != size_t(fields) + sources || held != valueBlock(slots) || engine.values().capacity() < engine.values().size())
+      fprintf(stderr, "%d fields: %zu values in %zu slots, the engine holds %ld B, one block is %ld B\n", fields, engine.values().size(), slots, held, valueBlock(slots));
+    assert(engine.values().size() == size_t(fields) + sources);   // the values and one age for each source
+    assert(held == valueBlock(slots));                            // the engine holds one block, and nothing else
+    // The same texts again: no list is copied and nothing is allocated (frame included), the engine is not told.
+    calls = 0;
+    counting = true;
+    for (size_t i = 0; i < sources; ++i) assert(!mergeFetchInto(engine, ages, *same[i]));
+    const bool drawn = !engine.update(2, nullptr).empty();
+    counting = false;
+    if (calls != 0 || drawn) fprintf(stderr, "%d fields: the same texts: %zu allocations, drawn %d\n", fields, calls, int(drawn));
+    assert(calls == 0 && !drawn);
+    assert(deviceLive - base == held);
+    // One changed text: the same block, the engine is told, and the frame is drawn.
+    counting = true;
+    assert(mergeFetchInto(engine, ages, *other[0]));
+    const bool drawnNow = !engine.update(3, nullptr).empty();
+    counting = false;
+    assert(drawnNow);
+    assert(deviceLive - base == held);
+    // At most the block of the doubling that the last push_back made is held twice, for a moment
+    // (the list grows by push_back here; no copy of the whole list as the base made).
+    if (transient > valueBlock(slots / 2) + 32 || transient < 0)
+      fprintf(stderr, "%d fields: peak %ld B above the %ld B held; the block before the last growth is %ld B\n", fields, transient, hostHeld, valueBlock(slots / 2));
+    assert(transient >= 0 && transient <= valueBlock(slots / 2) + 32);
+    // A theme switch gives the block back, it is not only emptied.
+    counting = true;
+    engine.dropValues();
+    counting = false;
+    assert(engine.values().empty() && engine.values().capacity() == 0 && deviceLive == base);
+  }
+}
 static void testShowRules() {
   // What the rules add to a theme: their own bytes, plus a little for the block
   // headers and the list of blocks. The shapes: one rule; 4 rules of 4 ranges;
@@ -2215,6 +2312,7 @@ int main(int argc, char** argv) {
   testStateLists();
   testPlainTextRoom();
   testPicturePathsAreNotText();
+  testFetchedValuesInTheEngine();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.
   if (sizeof(ShowRule) > 40) fprintf(stderr, "sizeof(ShowRule) %zu\n", sizeof(ShowRule));

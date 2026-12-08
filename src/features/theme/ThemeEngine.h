@@ -456,6 +456,23 @@ class Engine {
  public:
   void setTheme(Theme theme, uint32_t now);
   void setValues(std::vector<ThemeValue> values);
+  // The engine holds the ONE list of fetched values; the firmware keeps no list of its own.
+  // setValues() gives it a whole set. A fetch is merged into it in place instead (ThemeMode::
+  // refreshData), so no second copy of the list exists, and a fetch that brings the same texts
+  // needs no comparison of two lists:
+  //   edit the list in place (collectFetch, DataAges::publish), then call valuesEdited() when a text
+  //   is new, changed or gone. update() reads the list again only after that. An edit that is not
+  //   followed by valuesEdited() is not looked at.
+  // Only the loop thread touches the list: update() and the merge run from the same service() call.
+  std::vector<ThemeValue>& editValues() { return values_; }
+  void valuesEdited() { valuesChanged_ = true; }
+  const std::vector<ThemeValue>& values() const { return values_; }
+  // Empties the list and gives its block back (vector::clear() keeps the block), for a theme that
+  // goes for good (a theme switch, a refusal). A released theme keeps its values for the reload.
+  void dropValues() {
+    std::vector<ThemeValue>().swap(values_);
+    valuesChanged_ = true;
+  }
   // Values a firmware provides for `device.*` sources, keyed "device.<name>".
   // A name that is not set leaves its bindings on the layer's static value,
   // like a fetched field that is missing.
