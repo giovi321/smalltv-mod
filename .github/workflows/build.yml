@@ -62,6 +62,13 @@ jobs:
       # requires PlatformIO Core 6.2.0 or newer, so both pins moved together. A pin
       # is still kept, so a new release reaches CI only through a commit here.
       #
+      # The two versions must report the same version string. PlatformIO keeps a
+      # checksum in .pio/build/project.checksum that includes the core's version,
+      # and a run that finds a different one deletes all of .pio/build. The
+      # platform's child run uses the pioarduino core, so with platformio 6.2.0 and
+      # pioarduino 6.2.0.post1 ("6.2.0.post1") the first ESP32 env deleted the
+      # ESP8266 images built before it. pioarduino 6.2.0 reports "6.2.0".
+      #
       # The venv is inside the cached path, so a run that installs the wrong core
       # into it poisons every run that restores it. That is why the cache must
       # never be written by a red run (the plain actions/cache post step declares
@@ -69,7 +76,7 @@ jobs:
       - name: Pin PlatformIO and the pioarduino core for every pip and uv in this job
         run: |
           echo 'platformio==6.2.0' >  "${{ runner.temp }}/pio-constraints.txt"
-          echo 'pioarduino==6.2.0.post1' >> "${{ runner.temp }}/pio-constraints.txt"
+          echo 'pioarduino==6.2.0' >> "${{ runner.temp }}/pio-constraints.txt"
           echo "PIP_CONSTRAINT=${{ runner.temp }}/pio-constraints.txt" >> "$GITHUB_ENV"
           echo "UV_CONSTRAINT=${{ runner.temp }}/pio-constraints.txt" >> "$GITHUB_ENV"
 
