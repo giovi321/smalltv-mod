@@ -329,6 +329,20 @@ int main() {
     g_tickerMode.service(device(MODE_THEME));   // not in use: no retry
     CHECK(blockTries == tries && !liveBlock);
     failBlock = false;
+
+    // No symbol is set: when the block comes, the "no memory" page gives way to
+    // "No tickers" although nothing else on the page changes.
+    Settings none = device(MODE_STOCKS, true, 0);
+    failBlock = true;
+    g_tickerMode.invalidate(none);
+    clearScreen();
+    g_tickerMode.service(none);
+    CHECK(saidNoMemory() && stocksProblem());
+    failBlock = false;
+    clearScreen();
+    g_tickerMode.service(none);
+    CHECK(liveBlock && !stocksProblem() && stocksCount() == 0);
+    CHECK(saidNoTickers() && !saidNoMemory());
   }
 
   // ---- D: the fetch path never takes the block -----------------------------
