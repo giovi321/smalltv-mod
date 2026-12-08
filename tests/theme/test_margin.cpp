@@ -1291,7 +1291,8 @@ static void testSmallPointsWiring() {
   // The reload comment: kept values are known at the first frame of a reload.
   CHECK(mode.find("known at the first frame of a reload") != std::string::npos);
   const std::string footprint = slurp("src/features/theme/ThemeFootprint.h");
-  CHECK(footprint.find("On a reload the values it kept are given to the engine before the first update") != std::string::npos);
+  CHECK(footprint.find("On a reload the engine still holds the values it kept (a release leaves its") != std::string::npos);
+  CHECK(footprint.find("so the first frame already holds them") != std::string::npos);
   CHECK(footprint.find("Values come after the first frame; the check") == std::string::npos);   // that held for a first load only
 }
 

@@ -342,8 +342,8 @@ void ThemeMode::service(const Settings& s) {
 #endif
     else {
       // After a release the same package loads again, so its sources match.
-      // The kept values are given to the engine just below, before its first
-      // update. So they are known at the first frame of a reload (unlike a
+      // The engine kept the values of a released theme (its list), and is told of
+      // them just below, before its first update. So they are known at the first frame of a reload (unlike a
       // first load, where the values come later), and the estimate before
       // the build (ThemeFootprint.h) does not count them. The check after the
       // load (checkMargin) covers that.
