@@ -29,18 +29,18 @@ There are eight envs: six published images, the loader, and `smalltv_noupdate`, 
 pio run -e smalltv_lean
 ```
 
-The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap, so a byte of static dropped is a byte the heap gains. Measured on 3.15.3 with the feature buffers below on the heap, and the ticker's prices (#204) too:
+The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap, so a byte of static dropped is a byte the heap gains. Measured on 3.15.3 with the feature buffers below on the heap, and the ticker's prices (#204) and the notification items too:
 
 | Build | Static RAM | Heap gained |
 |-------|-----------|-------------|
-| `smalltv` | 46,628 B | baseline |
-| `smalltv_lean` | 38,968 B | 7,660 B |
+| `smalltv` | 46,400 B | baseline |
+| `smalltv_lean` | 38,740 B | 7,660 B |
 
 Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image.
 
 Five more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
 
-- the ticker's prices (2,752 B, 8 symbols of 344 B), while the ticker is the mode or ticked in the carousel, or is what runs for a saved mode the image does not have. `stocksInit()` takes the block at boot and at a settings save, and a save that switches the ticker off gives it back. If there is no room, the screen and `/api/status` say `ticker: no memory` and the ticker tries again on its next tick. Static RAM of `smalltv` fell from 49,344 B to 46,628 B with it
+- the ticker's prices (2,752 B, 8 symbols of 344 B), while the ticker is the mode or ticked in the carousel, or is what runs for a saved mode the image does not have. `stocksInit()` takes the block at boot and at a settings save, and a save that switches the ticker off gives it back. If there is no room, the screen and `/api/status` say `ticker: no memory` and the ticker tries again on its next tick. Static RAM of `smalltv` fell from 49,344 B to 46,628 B with the prices alone, and to 46,400 B with the notification items below too
 - the radar's aircraft list and TLS session (about 1 KB), while the radar is the mode or ticked in the carousel
 - the MQTT `WiFiClient`, the broker snapshot and the topic buffers (672 B), together with the MQTT client above
 - the usage mascot's 400-byte diff buffer, from the first time the mascot is drawn until a save switches the usage page off
@@ -65,10 +65,10 @@ The seven `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0
 | `WITH_HA=0` | Home Assistant screens over MQTT | 1,124 B |
 | `WITH_RADAR=0` | The plane radar | 372 B |
 | `WITH_USAGE=0` | The Claude usage meter and its mascot | 768 B |
-| `WITH_NOTIFY=0` | Notification overlays | 1,048 B |
+| `WITH_NOTIFY=0` | Notification overlays | 824 B |
 | `WITH_RAIN=0` | The rain radar | not measured |
 
-Each figure is one flag measured on its own against the standard build of its time. The `WITH_TICKER=0` figure was measured again on 3.15.3 with the ticker's prices on the heap (46,628 B against 45,984 B); it was 3,360 B with the prices still static (49,344 B against 45,984 B). The other figures date from 3.12.0 (48,288 B standard build) and were not measured again. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: on 3.12.0 the three flags of the lean image saved 7,232 B one by one, and lean saved 7,240 B (on 3.15.3 lean saves 7,660 B). The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
+Each figure is one flag measured on its own against the standard build of its time. The `WITH_TICKER=0` and `WITH_NOTIFY=0` figures were measured again on 3.15.3 with the ticker's prices and the notification items on the heap (46,400 B standard build against 45,756 B and 45,576 B). `WITH_TICKER=0` was 3,360 B with the prices still static (49,344 B against 45,984 B), and `WITH_NOTIFY=0` was 1,044 B with the items still static (49,344 B against 48,300 B). The other figures date from 3.12.0 (48,288 B standard build) and were not measured again. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: on 3.12.0 the three flags of the lean image saved 7,232 B one by one, and lean saved 7,240 B (on 3.15.3 lean saves 7,660 B). The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
 
 Every feature is guarded at the module level, so dropping one removes its code, its settings handling and its web UI tab. The tab disappears because `/api/config` reports the compiled-in features and the UI hides what is missing, so a slim build needs no separate web UI.
 
