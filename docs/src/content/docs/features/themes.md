@@ -1365,7 +1365,12 @@ upload callbacks. Responses are JSON; failures contain `error`.
 | `POST /api/themes/delete` | JSON `{ "id": "..." }`; rejects deletion of a valid active theme; permits removal of a corrupt selected package |
 
 Invalid uploads return 400; duplicate IDs and valid active-theme deletion return 409; missing
-themes return 404. The normal settings JSON also exposes `mode: "theme"` and
+themes return 404. `POST /api/themes/select` answers a package that fails to load
+with 400 and the loader's own text (as an install does), a package whose ID is not
+its file name with 400 and "the package's ID does not match its file name", and a
+load that ran out of memory with 503 and "Not enough memory to load this theme now;
+nothing was changed. Try again, or restart the device first." In all three the
+selection and the saved settings stay as they were. The normal settings JSON also exposes `mode: "theme"` and
 `themeId`. Prefer the selection endpoint because it validates the installed file
 before saving. An unavailable selected package displays an error while the web UI
 remains available for recovery.
