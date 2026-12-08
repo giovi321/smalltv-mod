@@ -290,6 +290,17 @@ static void testDataAges(const char* wiringFile) {
     // One list: ThemeMode holds none of its own, and hands the engine no copy of any.
     assert(code.find("dataValues_") == std::string::npos);
     assert(code.find("setValues(") == std::string::npos);
+    // The exact reserve is made once: where a fetch is taken in, for a success that brings values, and
+    // with the slots the theme can fill. Not at load time (a block made then is held from the first
+    // frame on), not for a fetch that failed, and nowhere else.
+    const size_t reserve = code.find(".reserve(");
+    assert(reserve != std::string::npos && code.find(".reserve(", reserve + 1) == std::string::npos);
+    assert(code.find("list.reserve(slots);") != std::string::npos && code.find("list.reserve(slots);") == reserve - 4);
+    assert(code.find("if (list.capacity() < slots) list.reserve(slots);") == reserve - 4 - std::string("if (list.capacity() < slots) ").size());
+    const size_t gate = code.find("if (result->success && !result->values.empty()) {");
+    const size_t slotCount = code.find("smalltv::fetchedValueSlots(sources, engine_.theme().spec >= 2)");
+    assert(gate != std::string::npos && slotCount != std::string::npos && gate < slotCount && slotCount < reserve && reserve - gate < 400);
+    assert(code.find("dataRequests_.take()") < gate && gate < collect);
   }
 
   // Out of range indexes are ignored (a stale result of an older theme).

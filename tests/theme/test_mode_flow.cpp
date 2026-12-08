@@ -249,23 +249,22 @@ static std::string dataLayer(int index, const std::string& value) {
                 index ? "," : "", index, 4 + index * 14, value.c_str());
   return layer;
 }
-static std::string dataManifest(const std::string& id, int padding) {
+static std::string dataManifest(const std::string& id, int padding, int sourceCount = 2) {
   std::string m = "{\"spec\":2,\"theme\":{\"id\":\"" + id + "\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
                   "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"data\":[";
   const char* const sources[2] = {"w", "s"};
   const char* const names[2] = {"a", "b"};
   const int counts[2] = {5, 4};
-  for (int s = 0; s < 2; ++s) {
+  for (int s = 0; s < sourceCount; ++s) {
     m += std::string(s ? "," : "") + "{\"id\":\"" + sources[s] + "\",\"url\":\"" + DataUrl + "\",\"interval\":10,\"fields\":[";
     for (int f = 1; f <= counts[s]; ++f) m += std::string(f > 1 ? "," : "") + "{\"id\":\"" + names[s] + std::to_string(f) + "\",\"path\":\"" + names[s] + std::to_string(f) + "\"}";
     m += "]}";
   }
   m += "],\"layers\":[";
   int index = 0;
-  for (int s = 0; s < 2; ++s)
+  for (int s = 0; s < sourceCount; ++s)
     for (int f = 1; f <= counts[s]; ++f) m += dataLayer(index++, std::string("{") + sources[s] + "." + names[s] + std::to_string(f) + "}");
-  m += dataLayer(index++, "{w.age}");
-  m += dataLayer(index++, "{s.age}");
+  for (int s = 0; s < sourceCount; ++s) m += dataLayer(index++, std::string("{") + sources[s] + ".age}");
   for (int p = 0; p < padding; ++p) m += dataLayer(index++, std::string(100, 'x'));
   return m + "]}";
 }
@@ -1395,6 +1394,57 @@ static void testTheBlockIsGivenBackByARefusal() {
   CHECK_EQUAL(liveAfterARefusal(true), never);
 }
 
+// A theme that leaves the screen (another mode is set and the modes are invalidated, main.cpp's
+// appInvalidate) frees its list at once, with nothing loaded after it to do that.
+static long liveAfterLeavingTheScreen(bool withValues) {
+  dataDevice(DataTheme, withValues);
+  frames(500);
+  cfg.mode = MODE_STOCKS;
+  appInvalidate();
+  return g_live;
+}
+static void testTheBlockIsGivenBackWhenTheThemeLeavesTheScreen() {
+  const long never = liveAfterLeavingTheScreen(false);
+  CHECK_EQUAL(liveAfterLeavingTheScreen(true), never);
+}
+
+// A fetch that fails makes no block: the list is made when the first values arrive, not at the
+// load and not when a fetch fails (the memory watch looks at the first frames; a failed fetch
+// must leave the heap as it was).
+static void testAFailedFetchMakesNoBlock() {
+  dataDevice(DataTheme, false);
+  frames(500);
+  const long before = g_live;
+  WiFi.connected = true;
+  failFetches();
+  frames(500);
+  CHECK(fetchesStarted == 2);
+  CHECK_EQUAL(g_live, before);
+}
+
+// A package installed again under the same id with other sources (so a different set of
+// values): the values kept for the old one do not belong to it.
+static void testAChangedPackageStartsWithNoValues() {
+  const std::string path = std::string("/themes/") + DataTheme + ".stheme";
+  const std::string twoSources = LittleFS.files[path];
+  LittleFS.files[path] = wrapPackage(dataManifest(DataTheme, 0, 1));
+  dataDevice(DataTheme);
+  failFetches();
+  frames(500);
+  const uint64_t placeholders = g_gfx.hash();   // the one-source theme with no value
+  LittleFS.files[path] = twoSources;
+  dataDevice(DataTheme);
+  frames(500);
+  CHECK(g_gfx.hash() != placeholders);
+  LittleFS.files[path] = wrapPackage(dataManifest(DataTheme, 0, 1));
+  installPackage(DataTheme);   // the upload releases the running theme, which keeps its values
+  WiFi.connected = false;
+  frames(500);
+  CHECK(g_themeMode.runs(DataTheme));
+  CHECK(g_gfx.hash() == placeholders);
+  LittleFS.files[path] = twoSources;
+}
+
 // A fetch that brings the same texts does no work: the frame that collects it allocates what a
 // frame that collects a failed fetch does (nothing), so no copy of the list is made and no text
 // is expanded again. The scrolling theme has one source and a text that does not fit a string's
@@ -1499,6 +1549,9 @@ int main() {
   testTheBlockIsGivenBackByASwitch();
   testTheBlockIsGivenBackByARefusal();
   testAnIdenticalFetchAllocatesNothingMore();
+  testTheBlockIsGivenBackWhenTheThemeLeavesTheScreen();
+  testAFailedFetchMakesNoBlock();
+  testAChangedPackageStartsWithNoValues();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
     return 1;
