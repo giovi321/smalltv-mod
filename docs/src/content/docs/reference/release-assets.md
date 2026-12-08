@@ -75,7 +75,7 @@ After the switch the System tab reports the new variant, and self-update follows
 
 The ESP8266 shares a single 80 KB DRAM arena between static allocations and the heap, so every compiled-in feature costs heap that TLS then cannot use. The HTTPS fetches refuse to start a handshake when memory runs short: the plane radar and a cash.ch quote each need a 16,000-byte contiguous block, and from v3.13.0 a Yahoo quote needs free heap for its receive buffer plus 15,700 bytes for the handshake and 5,120 bytes kept for the WiFi SDK, and a 6,400-byte block. Below that the affected screen goes quiet, and since 2.12.1 the Status tab's Radar line says so.
 
-The lean image gives that memory back. After 3.12.0, with the radar, MQTT and usage buffers on the heap, static RAM is 48,288 bytes for the standard image and 41,048 for lean, so the heap starts 7,240 bytes larger. Lean compiles out Home Assistant, the usage meter and theme clocks.
+The lean image gives that memory back. On 3.15.3, with the ticker, radar, MQTT and usage buffers on the heap, static RAM is 46,628 bytes for the standard image and 38,968 for lean, so the heap starts 7,660 bytes larger. Lean compiles out Home Assistant, the usage meter and theme clocks.
 
 Since 3.5.0 the standard image also leaves out the largest part of Home Assistant when it is not used: the four-screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer come from the heap at boot, and only when a broker host is set. On a standard ESP8266 running the Pixel Room theme, free heap is about 14.4 KB with the broker host blank and about 7.3 KB with Home Assistant on. So a device that does not use Home Assistant needs the lean image only when it also does not use theme clocks and still runs short.
 

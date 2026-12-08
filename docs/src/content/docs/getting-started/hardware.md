@@ -46,7 +46,7 @@ The product photos show each unit's stock firmware, and the screen style varies 
 | WireGuard VPN | not available on this chip |
 | Build env | `smalltv`, or `smalltv_lean` |
 
-Two images are published for this board. `smalltv-mod-firmware.bin` has every feature. `smalltv-mod-firmware-lean.bin` is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 7 KB more heap (7,240 bytes less static RAM, measured after 3.12.0). This matters only on this board: the ESP8266 shares one 80 KB arena between static allocations and the heap, and the radar and cash.ch fetches both refuse to start a TLS handshake when the heap runs short. [Which release file to download](/smalltv-mod/reference/release-assets/) covers when to pick which.
+Two images are published for this board. `smalltv-mod-firmware.bin` has every feature. `smalltv-mod-firmware-lean.bin` is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 7 KB more heap (7,660 bytes less static RAM, measured on 3.15.3). This matters only on this board: the ESP8266 shares one 80 KB arena between static allocations and the heap, and the radar and cash.ch fetches both refuse to start a TLS handshake when the heap runs short. [Which release file to download](/smalltv-mod/reference/release-assets/) covers when to pick which.
 
 ### Pin map
 
