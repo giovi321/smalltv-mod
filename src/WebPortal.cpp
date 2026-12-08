@@ -885,12 +885,18 @@ static void handleNotify() {
 
   // A full queue answers 429, not 400: it is the one failure worth retrying, and
   // a script cannot back off sensibly if it looks the same as a typo in "type".
+  // No heap for the items is a third answer, 503: the request was fine and the
+  // queue has room, the device was short of memory for a moment, so the same
+  // request can be sent again.
   switch (g_notifyMode.request(r)) {
     case NOTIFY_REJECTED:
       server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad request\"}");
       return;
     case NOTIFY_QUEUE_FULL:
       server.send(429, "application/json", "{\"ok\":false,\"error\":\"queue full\"}");
+      return;
+    case NOTIFY_NO_MEMORY:
+      server.send(503, "application/json", "{\"ok\":false,\"error\":\"notify: no memory\"}");
       return;
     case NOTIFY_ACCEPTED:
       break;
