@@ -202,6 +202,52 @@ static void testDataAges(const char* wiringFile) {
     assert(collectFetch(update, a, all) && all.size() == 2 && all[0].value == "23" && a.minutes(0) == 0);
   }
 
+  // collectFetch also says whether a text differs: a new key, or a known key with another text. The
+  // engine is told about the values only then (ThemeMode::refreshData); what collectFetch returns,
+  // true after any success, is what the margin watch looks at, and it does not change. The out
+  // parameter is set either way (a caller's old value does not leak through), and is optional.
+  {
+    const std::vector<ThemeDataSource> one = {sourceNamed("w")};
+    std::vector<ThemeValue> all;
+    DataAges a;
+    a.reset(1);
+    a.tick(0);
+    // One fetch of the source with the given values; the result and `differs`, started from `initial`.
+    struct Outcome { bool returned, differs; };
+    const auto fetch = [&](const std::vector<ThemeValue>& values, bool ok, bool initial) {
+      DataFetch f(one[0], 0);
+      f.values = values;
+      f.finish(ok);
+      Outcome o{false, initial};
+      o.returned = collectFetch(f, a, all, &o.differs);
+      return o;
+    };
+    const auto expect = [&](const char* what, Outcome got, bool returned, bool differs) {
+      if (got.returned != returned || got.differs != differs)
+        fprintf(stderr, "collectFetch (%s): returned %d, differs %d; expected %d, %d\n", what, got.returned, got.differs, returned, differs);
+      assert(got.returned == returned && got.differs == differs);
+    };
+    for (bool initial : {false, true}) {
+      all.clear();
+      expect("a new key", fetch({{"w.t", "21"}}, true, initial), true, true);
+      expect("the same text", fetch({{"w.t", "21"}}, true, initial), true, false);       // a success, and no text differs
+      expect("another text", fetch({{"w.t", "22"}}, true, initial), true, true);
+      assert(all.size() == 1 && all[0].value == "22");
+      expect("a reply with no value", fetch({}, true, initial), true, false);
+      expect("a failure with values", fetch({{"w.t", "99"}, {"w.u", "1"}}, false, initial), false, false);
+      assert(all.size() == 1 && all[0].value == "22");
+      expect("one known and one new key", fetch({{"w.t", "22"}, {"w.u", "5"}}, true, initial), true, true);
+      expect("two known keys, the same texts",fetch({{"w.t", "22"}, {"w.u", "5"}}, true, initial), true, false);
+      expect("the text with a trailing space", fetch({{"w.t", "22 "}}, true, initial), true, true);
+      assert(all.size() == 2 && all[0].value == "22 " && all[1].value == "5");
+    }
+    // The optional parameter: the same merge without it.
+    DataFetch plain(one[0], 0);
+    plain.values.push_back({"w.t", "23"});
+    plain.finish(true);
+    assert(collectFetch(plain, a, all) && all[0].value == "23");
+  }
+
   // The device-only part (ThemeMode.cpp) cannot run here, so check that it is
   // wired as above: the ages move on first, a finished fetch goes through
   // collectFetch, the values are published after it, and a new theme (or an

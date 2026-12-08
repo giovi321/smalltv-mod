@@ -277,14 +277,23 @@ class DataAges {
 // merges its values into `all` by key rather than replacing the set, so a
 // source's fields persist across refreshes of the *other* sources and a slow
 // source does not blank fields a fast one already delivered. A failed fetch
-// leaves the values and the age alone. True when `all` changed.
-inline bool collectFetch(DataFetch& result, DataAges& ages, std::vector<ThemeValue>& all) {
+// leaves the values and the age alone. Returns true after any success, even
+// when no text differs from what `all` held (the memory watch looks at that).
+// `differs`, when given, is set to whether a text is new or changed: a new key,
+// or a known key with another text. The caller tells the engine only then.
+inline bool collectFetch(DataFetch& result, DataAges& ages, std::vector<ThemeValue>& all, bool* differs = nullptr) {
+  if (differs) *differs = false;
   ages.result(result.index, result.success);
   if (!result.success) return false;
   for (auto& value : result.values) {
     auto existing = std::find_if(all.begin(), all.end(), [&](const ThemeValue& old) { return old.key == value.key; });
-    if (existing == all.end()) all.push_back(std::move(value));
-    else existing->value = std::move(value.value);
+    if (existing == all.end()) {
+      all.push_back(std::move(value));
+      if (differs) *differs = true;
+    } else if (existing->value != value.value) {
+      existing->value = std::move(value.value);
+      if (differs) *differs = true;
+    }
   }
   return true;
 }
