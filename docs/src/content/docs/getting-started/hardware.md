@@ -1,6 +1,6 @@
 ---
 title: Hardware and variants
-description: The four supported boards (ESP8266, ESP32-C2, the classic-ESP32 NM-TV-154, and the SmallTV Pro), how to tell them apart, and the pin map for each.
+description: The supported boards (ESP8266, the two ESP32-C2 boards, the classic-ESP32 NM-TV-154, and the SmallTV Pro), how to tell them apart, and the pin map for each.
 ---
 
 Four boards share the same cube. Confirm which one you have before you flash it, because they use different chips and flash differently. All of them have the same 1.54" 240×240 ST7789 IPS panel.
@@ -93,6 +93,8 @@ The pins are set in `src/board_esp32c2.h`. The panel needs SPI mode 3 and its co
 
 ### The SDC2 board
 
+![The SDC2 board in its case, running the clock-terminal theme (photo: Gablspul)](/smalltv-mod/assets/product-sdc2.jpg)
+
 A second ESP8684 SmallTV is sold in the same case. Its stock firmware calls it `SDC2`: its update page only accepts files whose name starts with `SDC2`. It has an ESP8684H (rev v2.0 on the board tested) with 4 MB embedded flash and a 26 MHz crystal, no USB-serial chip, and the same panel wired to other GPIOs. It has its own image, `smalltv-mod-firmware-c2-sdc2.bin`, built by the `smalltv_c2_sdc2` env with `-D SMALLTV_C2_SDC2`. The regular C2 image boots on it but leaves the screen dark.
 
 | Signal | GPIO | Note |
@@ -104,7 +106,11 @@ A second ESP8684 SmallTV is sold in the same case. Its stock firmware calls it `
 | CS | GND | tied low on the panel, not driven |
 | Backlight | 5 | PWM, active-low |
 
-The pin map comes from the CAW Clock driver for this board and is confirmed on a device ([#173](https://github.com/giovi321/smalltv-mod/issues/173)). The serial pads on the back include `TXD0` and `RXD0`. [Flashing](/smalltv-mod/getting-started/flashing/#the-sdc2-board) has both install routes.
+The pin map comes from the CAW Clock driver for this board and is confirmed on a device ([#173](https://github.com/giovi321/smalltv-mod/issues/173)). The serial pads on the back include `TXD0` and `RXD0`.
+
+![The bare ESP8684 and its 26 MHz crystal on the SDC2 board (photo: GregorioDiStefano)](/smalltv-mod/assets/board-sdc2-esp8684.jpg)
+
+![The back of the SDC2 board with the IO and TXD0/RXD0 pads (photo: GregorioDiStefano)](/smalltv-mod/assets/board-sdc2-pads.jpg) [Flashing](/smalltv-mod/getting-started/flashing/#the-sdc2-board) has both install routes.
 
 ## NM-TV-154 (classic ESP32)
 
