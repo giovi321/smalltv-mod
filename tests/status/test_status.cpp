@@ -94,6 +94,7 @@ static std::string reference(const Case& c) {
   o["bl"] = d.bl;
   if (d.ha[0]) o["ha"] = d.ha;
   if (d.themeError[0]) o["themeError"] = d.themeError;   // after "ha", left out when empty
+  if (d.tickerError[0]) o["tickerError"] = d.tickerError; // after "themeError", left out when empty (#204)
   fillWg(o["wg"].to<JsonObject>(), d.wg);
   if (c.tickersCompiled) {
     JsonArray arr = o["tickers"].to<JsonArray>();
@@ -208,6 +209,7 @@ static std::vector<Case> cases() {
   full.d.bl = 255;
   full.d.ha = "memory";
   full.d.themeError = "not enough memory to run this theme";
+  full.d.tickerError = "ticker: no memory";
   full.d.wg.compiledIn = true;
   full.d.wg.enabled = full.d.wg.up = true;
   full.d.wg.stage = 3;
@@ -296,8 +298,8 @@ int main() {
     }
     // Where the sun fields sit is fixed: after clockFresh, before wg. themeError comes after ha.
     if (std::string(c.name) == "full" &&
-        want.find("\"clockFresh\":false,\"sun\":\"06:58-16:42\",\"bl\":255,\"ha\":\"memory\",\"themeError\":\"not enough memory to run this theme\",\"wg\":{") == std::string::npos) {
-      std::fprintf(stderr, "sun, bl, ha and themeError are not between clockFresh and wg:\n%s\n", want.c_str());
+        want.find("\"clockFresh\":false,\"sun\":\"06:58-16:42\",\"bl\":255,\"ha\":\"memory\",\"themeError\":\"not enough memory to run this theme\",\"tickerError\":\"ticker: no memory\",\"wg\":{") == std::string::npos) {
+      std::fprintf(stderr, "sun, bl, ha, themeError and tickerError are not between clockFresh and wg:\n%s\n", want.c_str());
       return 1;
     }
     if (std::string(c.name) == "no-sun-lit" && (want.find("\"sun\"") != std::string::npos ||
