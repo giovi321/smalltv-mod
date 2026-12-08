@@ -228,6 +228,26 @@ void receiveUpload() {
     uploadError = "Upload aborted";
   }
 }
+// The validation, in a function of its own and not inlined: the parsed theme
+// and the package reader are on the stack and the heap only while this runs,
+// so the rename, the index write and the reply in finishUpload() have neither.
+// What they need is copied into `entry`. As a block inside finishUpload() the
+// frame there was 64 B larger on the ESP8266 (#205).
+__attribute__((noinline)) bool validateStaged(smalltv::InstalledTheme& entry, std::string& error) {
+  smalltv::Theme theme;
+  ThemeFile file;
+  if (!file.open(staging)) {
+    error = "Cannot read uploaded package";
+    return false;
+  }
+  smalltv::Package package(file);
+  if (!package.load(theme, error)) return false;
+  entry.id = theme.id;
+  entry.name = theme.name;
+  entry.author = theme.author;
+  entry.version = theme.version;
+  return true;
+}
 // Runs once the multipart body is fully received: validates the staged file
 // with the same Package::load() the device uses at runtime (so an accepted
 // upload is guaranteed installable), then publishes it under a filename
@@ -256,26 +276,9 @@ void finishUpload() {
   uploadHeap = uint16_t(std::min<uint32_t>(ESP.getFreeHeap(), 65535u));
   uploadBlk = uint16_t(std::min<uint32_t>(platformMaxFreeBlock(), 65535u));
 #endif
-  // The parsed theme ends with this block, before the rename, the index and
-  // the reply; what those need is copied out of it first.
   smalltv::InstalledTheme entry;
   std::string error;
-  bool valid = false;
-  {
-    smalltv::Theme theme;
-    ThemeFile file;
-    if (file.open(staging)) {
-      smalltv::Package package(file);
-      valid = package.load(theme, error);
-    } else error = "Cannot read uploaded package";
-    if (valid) {
-      entry.id = theme.id;
-      entry.name = theme.name;
-      entry.author = theme.author;
-      entry.version = theme.version;
-    }
-  }
-  if (!valid) {
+  if (!validateStaged(entry, error)) {
     reply(400, error.c_str());
     resetUpload();
     return;

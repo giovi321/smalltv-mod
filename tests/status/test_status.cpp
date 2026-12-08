@@ -563,9 +563,13 @@ int main() {
     const size_t rel = fin.find("g_themeMode.release();");
     const size_t heapAt = fin.find("ESP.getFreeHeap()");
     const size_t blkAt = fin.find("platformMaxFreeBlock()");
-    const size_t load = fin.find("package.load(");
+    // The parse runs in validateStaged(), called from finishUpload() (#205, item 5).
+    const size_t load = fin.find("validateStaged(entry, error)");
     assert(rel != std::string::npos && heapAt != std::string::npos && blkAt != std::string::npos && load != std::string::npos);
     assert(rel < heapAt && heapAt < blkAt && blkAt < load);
+    assert(fin.find("package.load(") == std::string::npos);   // not inlined back into finishUpload()
+    assert(theme.find("__attribute__((noinline)) bool validateStaged(") != std::string::npos);
+    assert(body(theme, "__attribute__((noinline)) bool validateStaged(").find("package.load(theme, error)") != std::string::npos);
     assert(fin.find("ESP.getFreeHeap()", heapAt + 1) == std::string::npos);   // one reading per install
     // Each value from its own source, held in 16 bits (the clamp keeps a large value from wrapping), ESP8266 only.
     assert(fin.find("#if defined(SMALLTV_ESP8266)\n  // The reading asked for on #130") != std::string::npos);
