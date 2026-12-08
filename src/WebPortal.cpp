@@ -1092,7 +1092,14 @@ void webPortalLoop() {
   // request after a finished upload part without ABORTED and without the final
   // handler (Parsing-impl.h: a read timeout in the next form field returns false,
   // CLIENT_MUST_STOP). The latch would stay open and let the next POST /update
-  // through without a login. So it is closed before every call.
+  // through without a login. So it is closed before every call, and so are the
+  // latches of the theme install and the rain map upload (#172).
+#if WITH_THEME
+  themeWebCloseLatch();
+#endif
+#if WITH_RAIN && RAIN_MAP_SUPPORTED
+  rainMapWebCloseLatch();
+#endif
   g_updateLatch.abort();
   server.handleClient();
 

@@ -6,12 +6,15 @@
 // the result is kept for the rest of that request. Checking every chunk would
 // also cut an upload off when the Digest nonce of the browser runs out in the
 // middle of it (DigestAuth.h): the browser would have to send the whole image
-// again. ThemeWeb's theme upload does the same with its own flag.
+// again. The theme install (ThemeWeb.cpp) and the rain map upload
+// (RainMapWeb.cpp) keep a latch of their own the same way.
 //
 // A latch is opened at UPLOAD_FILE_START (with the result of the login), asked
 // at every chunk, closed by the request's final handler, which takes the result
-// once, and closed by an abort. A request with no upload of its own therefore
-// always finds it closed and has to log in by itself.
+// once, and closed by an abort. WebPortal also closes every latch before each
+// handleClient(), so a request the core dropped halfway leaves none open. A
+// request with no upload of its own therefore always finds it closed and has
+// to log in by itself.
 //
 // Pure: no Arduino types. Tested on the host (tests/auth/test_upload_latch.cpp).
 #pragma once

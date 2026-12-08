@@ -8,5 +8,7 @@
 // (finishUpload), for /api/status; 0 each until an install has happened.
 void themeUploadReading(uint16_t& heap, uint16_t& blk);
 #endif
+// Closes the install's login latch; WebPortal calls it before every handleClient().
+void themeWebCloseLatch();
 void themeWebBegin(WebServerClass& server, Settings& settings, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)(), bool (*uploadInProgress)());
 #endif
