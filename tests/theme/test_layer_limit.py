@@ -100,7 +100,8 @@ class ReadingTheVariable(unittest.TestCase):
                           '٤٠',   # Arabic-Indic "40": int() reads it, a limit should not
                           # A leading zero: the compiler reads 040 as octal 32, so a tool
                           # must not read it as 40 (the build refuses it too).
-                          '040', '010', '08', '01', '00', '0040', '00032'):
+                          '040', '010', '08', '01', '00', '0040', '00032',
+                          '32u'):   # a valid C++ number, not a plain decimal: the build refuses it
                 with self.subTest(reader=name, value=value), Env(value):
                     with self.assertRaises(ValueError):
                         reader()
