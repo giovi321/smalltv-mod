@@ -1316,6 +1316,39 @@ static void testFetchedValuesInTheEngine() {
     assert(engine.values().empty() && engine.values().capacity() == 0 && deviceLive == base);
   }
 }
+// The work a frame does when nothing changed: an identical whole set given to setValues(), and a
+// frame with no call at all, allocate nothing. The text is longer than a string's own bytes, so a
+// text that is expanded again is built on the heap and shows up in the count.
+static void testNothingChangedCostsNothing() {
+  const std::string json = "{\"spec\":2,\"theme\":{\"id\":\"vp\",\"name\":\"Values\",\"author\":\"test\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},"
+    "\"data\":[{\"id\":\"w\",\"url\":\"http://data.example.test/v.json\",\"interval\":3600,\"fields\":[{\"id\":\"a1\",\"path\":\"a1\"}]}],"
+    "\"layers\":[{\"id\":\"t\",\"type\":\"text\",\"x\":8,\"y\":8,\"value\":\"{w.a1} 0123456789 0123456789\",\"size\":12,\"color\":\"#ffffff\"}]}";
+  Theme theme;
+  std::string error;
+  assert(parseTheme(json, theme, error));
+  Engine engine;
+  engine.setTheme(std::move(theme), 0);
+  engine.update(0, nullptr);
+  engine.setValues({{"w.a1", "-12.3"}});
+  assert(!engine.update(1, nullptr).empty() && engine.states()[0].text == "-12.3 0123456789 0123456789");
+  engine.update(2, nullptr);
+  std::vector<ThemeValue> same = engine.values();   // made before counting
+  calls = 0;
+  counting = true;
+  engine.setValues(std::move(same));
+  const bool drawn = !engine.update(3, nullptr).empty();
+  counting = false;
+  const size_t identical = calls;
+  calls = 0;
+  counting = true;
+  engine.update(4, nullptr);
+  engine.update(5, nullptr);
+  counting = false;
+  const size_t idle = calls;
+  if (drawn || identical != 0 || idle != 0) fprintf(stderr, "nothing changed: drawn %d, %zu allocations for an identical set, %zu for two idle frames\n", int(drawn), identical, idle);
+  assert(!drawn && identical == 0 && idle == 0);
+}
 static void testShowRules() {
   // What the rules add to a theme: their own bytes, plus a little for the block
   // headers and the list of blocks. The shapes: one rule; 4 rules of 4 ranges;
@@ -2326,6 +2359,7 @@ int main(int argc, char** argv) {
   testPlainTextRoom();
   testPicturePathsAreNotText();
   testFetchedValuesInTheEngine();
+  testNothingChangedCostsNothing();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.
   if (sizeof(ShowRule) > 40) fprintf(stderr, "sizeof(ShowRule) %zu\n", sizeof(ShowRule));

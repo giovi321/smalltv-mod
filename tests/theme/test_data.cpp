@@ -388,13 +388,22 @@ static void testEditedValues() {
   engine.setValues({{"w.t", "7"}});
   assert(engine.values().size() == 1 && engine.values()[0].value == "7");
   assert(!engine.update(8, nullptr).empty() && engine.states()[0].text == "7");
+  // An identical whole set is a no-op (the base's rule for setValues, which stays): nothing is looked
+  // at, so the long text is not built again (no allocation) and nothing is drawn.
+  std::vector<ThemeValue> identical = engine.values();
+  before = g_news.load();
+  engine.setValues(std::move(identical));
+  const bool drawnAgain = !engine.update(10, nullptr).empty();
+  const size_t identicalAllocations = g_news.load() - before;
+  if (drawnAgain || identicalAllocations != 0) fprintf(stderr, "an identical setValues(): drawn %d, %zu allocations\n", int(drawnAgain), identicalAllocations);
+  assert(!drawnAgain && identicalAllocations == 0);
   // dropValues() empties the list and gives its block back (clear() keeps it), and tells the engine:
   // the texts go back to "--" and the bar to its own width.
   engine.editValues().reserve(16);
   assert(engine.values().capacity() >= 16);
   engine.dropValues();
   assert(engine.values().empty() && engine.values().capacity() == 0);
-  assert(!engine.update(9, nullptr).empty() && engine.states()[0].text == "--" && engine.states()[2].resolved.width == 10);
+  assert(!engine.update(11, nullptr).empty() && engine.states()[0].text == "--" && engine.states()[2].resolved.width == 10);
   std::cout << "engine edited values tests passed\n";
 }
 // How many values a theme's fetches hold at most: the fields of every source, and in a spec 2
