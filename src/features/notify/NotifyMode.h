@@ -92,8 +92,9 @@ class NotifyMode : public DisplayMode {
   // The current item and the queue behind it, in one block of
   // NOTIFY_QUEUE_DEPTH + 1 items: [0] is on screen, [1..] is the queue. The block
   // is taken from the heap by request() when it arms an idle panel and given back
-  // by retire() when the run ends, so an idle device holds none of it (it used to
-  // be 280 B of static RAM on the ESP8266). It exists exactly while armed_ is true,
+  // by retire() when the run ends, so an idle device holds none of it (the items
+  // were 234 of the 280 B this mode took in static RAM on the ESP8266). It exists
+  // exactly while armed_ is true,
   // so nothing reads items_[0] without first checking armed_, or queue() without
   // qCount_ > 0, and qCount_ is 0 whenever there is no block.
   NotifyItem* items_ = nullptr;
