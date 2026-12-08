@@ -51,7 +51,7 @@ done
 echo "ok   the message names the limit (32, and $RAISED when raised), once"
 
 # 3. A limit that cannot work does not compile.
-for bad in 0 256 1000; do
+for bad in 0 256 1000 040 010 0x28; do
   if c++ -m32 -std=c++11 -fsyntax-only -DTHEME_MAX_LAYERS=$bad -Isrc/features/theme -I"$THEME_JSON_INCLUDE" \
        src/features/theme/ThemeEngine.cpp 2> "$out/bad.txt"; then
     echo "FAIL: THEME_MAX_LAYERS=$bad compiled"
@@ -59,11 +59,19 @@ for bad in 0 256 1000; do
   fi
   grep -q "THEME_MAX_LAYERS" "$out/bad.txt" || { echo "FAIL: THEME_MAX_LAYERS=$bad failed, but not on the limit:"; cat "$out/bad.txt"; exit 1; }
 done
-for good in 1 255; do
+# A leading zero or a 0x prefix is read by the compiler as octal or hex (040 is 32,
+# 010 is 8, 0x28 is 40) while the error text and the tools read 40, 10 and a refusal:
+# the build says "a plain decimal" instead of taking a limit nobody meant.
+for bad in 040 010 0x28; do
+  c++ -m32 -std=c++11 -fsyntax-only -DTHEME_MAX_LAYERS=$bad -Isrc/features/theme -I"$THEME_JSON_INCLUDE" \
+    src/features/theme/ThemeEngine.cpp 2> "$out/bad.txt" || true
+  grep -q "plain decimal" "$out/bad.txt" || { echo "FAIL: THEME_MAX_LAYERS=$bad was not refused as not a plain decimal:"; cat "$out/bad.txt"; exit 1; }
+done
+for good in 1 8 32 40 255; do
   c++ -m32 -std=c++11 -fsyntax-only -DTHEME_MAX_LAYERS=$good -Isrc/features/theme -I"$THEME_JSON_INCLUDE" \
     src/features/theme/ThemeEngine.cpp
 done
-echo "ok   0, 256 and 1000 do not compile; 1 and 255 do"
+echo "ok   0, 256, 1000, 040, 010 and 0x28 do not compile (the last three as not a plain decimal); 1, 8, 32, 40 and 255 do"
 
 # 4. The stack cost of the raised limit: 2 bytes a layer, in render() and nowhere else.
 f32=$(frame at32)

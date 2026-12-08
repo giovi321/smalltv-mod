@@ -97,7 +97,10 @@ class ReadingTheVariable(unittest.TestCase):
         # 255 is the most a layer index can name: a show rule keeps its layer in one byte.
         for name, reader in self.READERS.items():
             for value in ('', '0', '256', '1000', '-1', '4.5', 'many', '0x28', ' 40', '4 0',
-                          '٤٠'):   # Arabic-Indic "40": int() reads it, a limit should not
+                          '٤٠',   # Arabic-Indic "40": int() reads it, a limit should not
+                          # A leading zero: the compiler reads 040 as octal 32, so a tool
+                          # must not read it as 40 (the build refuses it too).
+                          '040', '010', '08', '01', '00', '0040', '00032'):
                 with self.subTest(reader=name, value=value), Env(value):
                     with self.assertRaises(ValueError):
                         reader()
