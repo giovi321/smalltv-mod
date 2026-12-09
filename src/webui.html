@@ -1026,7 +1026,8 @@ function showStatus(s){
   // attempt is due rather than leaving the row looking simply broken.
   if(t.error&&t.retryIn!=null)st+=' <span class="muted">('+(t.valid&&t.reason?t.reason+', ':'')+'retry '+t.retryIn+'s)</span>';
   h+='<div class="kv"><b style="color:'+c+'">'+t.symbol+'</b><span>'+st+'</span></div>';});
- tb.innerHTML=h||'<span class="muted">No tickers configured</span>';}
+ // The ticker is in use but had no room for its price block (retried on its next tick).
+ tb.innerHTML=h||(s.tickerError?'<span style="color:var(--red)">'+s.tickerError+'</span>':'<span class="muted">No tickers configured</span>');}
 }
 // The measured values come after the old ones; a key the device left out is not shown.
 function crashLine(x){

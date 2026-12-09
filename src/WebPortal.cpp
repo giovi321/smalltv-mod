@@ -459,6 +459,11 @@ static void handleStatus() {
   const String& themeRefusal = g_themeMode.refusal();
   d.themeError = themeRefusal.c_str();
 #endif
+#if WITH_TICKER
+  // Set when the ticker is in use but its price block could not be taken
+  // ("ticker: no memory"); it tries again on its next tick. Left out otherwise.
+  d.tickerError = stocksProblem() ? stocksProblem() : "";
+#endif
 
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json", "");
@@ -880,12 +885,22 @@ static void handleNotify() {
 
   // A full queue answers 429, not 400: it is the one failure worth retrying, and
   // a script cannot back off sensibly if it looks the same as a typo in "type".
+  // No heap for the items is a third answer, 503: the request was fine and the
+  // queue has room, the device was short of memory for a moment, so the same
+  // request can be sent again.
   switch (g_notifyMode.request(r)) {
     case NOTIFY_REJECTED:
       server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad request\"}");
       return;
     case NOTIFY_QUEUE_FULL:
       server.send(429, "application/json", "{\"ok\":false,\"error\":\"queue full\"}");
+      return;
+    case NOTIFY_NO_MEMORY:
+      // In flash: a literal here would sit in DRAM and take back 44 of the bytes
+      // the items no longer hold (the text is 40 B, 41 with its NUL, which the
+      // linker pads to 44; measured on `smalltv`: RAM 46,404 B against 46,448 B).
+      // PSTR is a plain string on the ESP32.
+      server.send_P(503, "application/json", PSTR("{\"ok\":false,\"error\":\"notify: no memory\"}"));
       return;
     case NOTIFY_ACCEPTED:
       break;

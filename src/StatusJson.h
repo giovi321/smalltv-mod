@@ -47,6 +47,7 @@ struct StatusData {
   const char* sun = "";         // today's sunrise-sunset; left out when empty
   const char* ha = "";          // why Home Assistant is not as set: memory, safe or reboot; left out when empty
   const char* themeError = "";  // why a theme was refused (not enough memory), or that the save of a picked theme failed (the theme runs); left out when empty
+  const char* tickerError = ""; // why the ticker has no price block ("ticker: no memory"); left out when empty
   bool connected = false, synced = false, night = false, nightHeld = false, clockFresh = false;
   int rssi = 0;
   int bl = 0;                   // backlight level now, 0..255
@@ -169,6 +170,7 @@ template <class Out> void writeStatusHead(Out& out, const StatusData& d) {
   member(out, PSTR(",\"bl\":"), d.bl);
   if (d.ha[0]) member(out, PSTR(",\"ha\":"), d.ha);
   if (d.themeError[0]) member(out, PSTR(",\"themeError\":"), d.themeError);
+  if (d.tickerError[0]) member(out, PSTR(",\"tickerError\":"), d.tickerError);
   const StatusWg& w = d.wg;
   member(out, PSTR(",\"wg\":{\"compiledIn\":"), w.compiledIn);
   member(out, PSTR(",\"enabled\":"), w.enabled);
