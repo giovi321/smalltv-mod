@@ -18,15 +18,20 @@ if [ ! -d "$JSON_INCLUDE" ]; then
   for d in .pio/libdeps/*/ArduinoJson/src; do [ -d "$d" ] && JSON_INCLUDE=$d && break; done
 fi
 rc=0
+# Own temp files, as tests/ticker/run.sh has: a fixed path in /tmp breaks when
+# another user or a second run holds it.
+heapbin=$(mktemp /tmp/smalltv-notify-heap.XXXXXX)
+wiringbin=$(mktemp /tmp/smalltv-notify-wiring.XXXXXX)
+trap 'rm -f "$heapbin" "$wiringbin"' EXIT
 c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -fsanitize=address,undefined \
   -fno-sanitize-recover=all -fno-omit-frame-pointer \
   -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 \
   -include tests/notify/shim/host_notify.h \
   -Itests/notify/shim -Itests/fuzz/shim -Isrc -Isrc/features/notify -I"$JSON_INCLUDE" \
   tests/notify/test_notify_heap.cpp src/features/notify/NotifyMode.cpp src/features/notify/NotifyAnims.cpp \
-  -lm -o /tmp/smalltv-notify-heap-tests || rc=1
-/tmp/smalltv-notify-heap-tests || rc=1
-c++ -std=c++11 -Wall -Wextra -Werror -g tests/notify/test_wiring.cpp -o /tmp/smalltv-notify-wiring || rc=1
-/tmp/smalltv-notify-wiring || rc=1
+  -lm -o "$heapbin" || rc=1
+"$heapbin" || rc=1
+c++ -std=c++11 -Wall -Wextra -Werror -g tests/notify/test_wiring.cpp -o "$wiringbin" || rc=1
+"$wiringbin" || rc=1
 echo "notify suite done: exit=$rc"
 exit $rc
