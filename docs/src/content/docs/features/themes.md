@@ -1056,7 +1056,7 @@ preview it with the `--data` workflow documented above.
 | Item | Limit |
 | --- | --- |
 | Manifest | 16 KiB, nesting depth 8 |
-| Layers | 40 on release images (3.15.3 and before: 32). A build can set another limit, 1 to 255, with `-DTHEME_MAX_LAYERS=<n>`, see below |
+| Layers | 40 on release images (3.16.0 and before: 32). A build can set another limit, 1 to 255, with `-DTHEME_MAX_LAYERS=<n>`, see below |
 | IDs | 1–48 ASCII letters, digits, `_`, `-` |
 | Theme name / author / version | 96 / 96 / 32 bytes |
 | Text template | 1–128 printable ASCII bytes |
@@ -1108,9 +1108,10 @@ The 2 bytes of stack per layer are in `render()` for every theme, also one of
 three layers, because the array is sized by the limit when the firmware is
 built: `render()`'s frame is 16 bytes larger at 40 than at 32 (864 to 880 bytes
 on the ESP8266 build), and the deepest chain that draws a theme is 1,328 bytes
-instead of 1,312. The size of the images does not change on the ESP8266 (flash
-and static RAM are the same to the byte); the two ESP32-C2 images are 18 bytes
-smaller in flash, and the other seven images do not change.
+instead of 1,312. Static RAM is the same to the byte on all nine images. In
+flash, the standard ESP8266 image does not change; `smalltv_noupdate` is 16
+bytes larger, the two ESP32-C2 images are 18 bytes smaller, and the other five
+images do not change.
 
 A theme that does not fit is refused by the memory check before the engine
 builds it, as before: a package of 40 text layers of 128 characters is refused
@@ -1127,7 +1128,7 @@ them the limit of the firmware the package is for with the environment variable
 SMALLTV_THEME_MAX_LAYERS=32 python3 tools/theme_pack.py my-theme my-theme.stheme
 ```
 
-A package of 33 to 40 layers does not load on an older release (3.15.3 and
+A package of 33 to 40 layers does not load on an older release (3.16.0 and
 before allow 32 layers), and a package packed for a limit above the image's
 still does not load on it if it has more layers than that limit.
 
