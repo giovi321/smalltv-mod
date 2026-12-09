@@ -113,6 +113,20 @@ static unsigned compiledModes = 0;
 static void compiled(std::initializer_list<unsigned> modes) { compiledModes = 0; for (unsigned m : modes) compiledModes |= 1u << m; }
 bool appModeCompiled(uint8_t mode) { return (compiledModes >> mode) & 1u; }
 
+// The app's second hook (main.cpp: appCarouselHasPage): true when at least one
+// compiled-in mode is ticked in the carousel. Like main.cpp's carouselHas(), it
+// reads the settings flag of each mode that is in the list.
+bool appCarouselHasPage(const Settings& s) {
+  struct Page { uint8_t mode; bool ticked; };
+  const Page pages[] = {
+    {MODE_STOCKS, s.carouselTicker}, {MODE_USAGE, s.carouselUsage}, {MODE_RADAR, s.carouselRadar},
+    {MODE_RAIN, s.carouselRain},     {MODE_HA, s.carouselHa},       {MODE_THEME, s.carouselTheme},
+  };
+  for (const Page& p : pages)
+    if (appModeCompiled(p.mode) && p.ticked) return true;
+  return false;
+}
+
 // The network: the body of the one reply.
 struct Body : Stream {
   std::string bytes; size_t pos = 0;
@@ -439,6 +453,62 @@ int main() {
     failBlock = false;
     g_tickerMode.service(lost);
     CHECK(liveBlock && !stocksProblem());
+  }
+
+  // ---- F: the carousel with no page ticked ---------------------------------
+  block("F: the carousel with no page ticked counts as the ticker in use");
+  {
+    fresh();
+    // main.cpp: carouselNext() stays on the first page, the ticker, when no
+    // page is ticked, and activeMode() returns it. So the ticker is in use.
+    Settings none = device(MODE_CAROUSEL, false);
+    none.carouselUsage = none.carouselRadar = none.carouselHa = false;
+    none.carouselRain = none.carouselTheme = false;
+    CHECK(!appCarouselHasPage(none));
+    clearScreen();
+    g_tickerMode.begin(none);
+    g_tickerMode.service(none);
+    CHECK(liveBlock && blockPtr() == liveBlock && stocksCount() == 3 && !stocksProblem());
+    CHECK(!saidNoTickers() && !saidNoMemory() && drew("SYM-0"));
+
+    // One page ticked, not the ticker: that page runs, no block.
+    Settings usage = none;
+    usage.carouselUsage = true;
+    g_tickerMode.invalidate(usage);
+    CHECK(!liveBlock && stocksCount() == 0 && !stocksProblem());
+
+    // Back to none ticked: taken again, in step with the saves.
+    unsigned allocs = blockAllocs;
+    g_tickerMode.invalidate(none);
+    CHECK(liveBlock && blockAllocs == allocs + 1 && stocksCount() == 3);
+    CHECK(blockAllocs - blockFrees == 1);           // never more than one block held
+
+    // Pages that are not compiled in do not count as ticked: with only the
+    // ticker and the usage meter in the build, a ticked radar or rain page
+    // is no page to show, and the first mode runs.
+    compiled({MODE_STOCKS, MODE_USAGE});
+    Settings notBuilt = none;
+    notBuilt.carouselRadar = notBuilt.carouselRain = notBuilt.carouselHa = notBuilt.carouselTheme = true;
+    CHECK(!appCarouselHasPage(notBuilt));
+    g_tickerMode.invalidate(usage);                 // a real page ticked: given back
+    CHECK(!liveBlock);
+    g_tickerMode.invalidate(notBuilt);
+    CHECK(liveBlock && stocksCount() == 3);
+    compiled({MODE_STOCKS, MODE_USAGE, MODE_RADAR, MODE_RAIN, MODE_HA, MODE_THEME});
+
+    // Other modes are not touched by this: the mode is not the carousel.
+    g_tickerMode.invalidate(device(MODE_USAGE));
+    CHECK(!liveBlock && stocksCount() == 0);
+
+    // No room: the screen says so, as for any other way of being in use.
+    failBlock = true;
+    clearScreen();
+    g_tickerMode.invalidate(none);
+    g_tickerMode.service(none);
+    CHECK(!liveBlock && stocksProblem() && saidNoMemory() && !saidNoTickers());
+    failBlock = false;
+    g_tickerMode.service(none);
+    CHECK(liveBlock && !stocksProblem() && stocksCount() == 3);
   }
 
   block("");
