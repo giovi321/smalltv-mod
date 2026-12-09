@@ -77,6 +77,9 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 # The memory margin after a load: the pure check and the wiring of the device code.
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme tests/theme/test_margin.cpp -o /tmp/smalltv-margin-tests
 /tmp/smalltv-margin-tests
+# POST /api/themes/select answers for a failed load (#212): the sources are read (the handler cannot run on the host).
+c++ -std=c++11 -Wall -Wextra -Werror -g tests/theme/test_select_wiring.cpp -o /tmp/smalltv-select-wiring-tests
+/tmp/smalltv-select-wiring-tests
 # The firmware's own ThemeMode, on the host, with a made-up clock, heap, file
 # system and screen: the states a refusal and a reload go through (#132).
 c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_mode_flow.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-mode-flow-tests

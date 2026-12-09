@@ -19,6 +19,12 @@
 //                                          OOM_DIR (default /tmp, smalltv-oom-<L>x<C>.stheme)
 //   test_load_oom table                    the numbers of the item, for reading
 //   test_load_oom verdict <pkg|-> <running 0/1> <cap>   one deleteVerdict() case (child)
+//   test_load_oom select <pkg|-|trunc:pkg> <id> <cap>   one selectVerdict() case (child)
+//
+// Issue #212: POST /api/themes/select answered 400 "Invalid installed theme" for
+// a load that only ran out of memory. selectVerdict() tells the three failures
+// apart (MemoryError, LoadError, IdMismatch); the sweeps below run it, with the
+// real Package::load(), under the same cap as deleteVerdict().
 #include "ThemeCatalog.h"
 #include "ThemePackage.h"
 #include <cassert>
@@ -153,6 +159,52 @@ static int verdictCase(const char* path, bool running, size_t limit) {
   return static_cast<int>(v);
 }
 
+static_assert(static_cast<int>(SelectVerdict::Ok) == 0 && static_cast<int>(SelectVerdict::MemoryError) == 1 &&
+                  static_cast<int>(SelectVerdict::LoadError) == 2 && static_cast<int>(SelectVerdict::IdMismatch) == 3, "exit codes");
+
+// One selectVerdict() call, the heap capped as the call starts. `path` is a
+// package file, "-" (a file that is not a package), or "trunc:<file>" (the
+// first half of a package). Prints the verdict and the error text; then, with
+// all the heap, the text the loader gives for the same bytes; then what
+// deleteVerdict() says under the same cap. Each line is flushed, so one that
+// aborts later does not take the earlier lines with it.
+static int selectCase(const char* path, const char* id, size_t limit) {
+  FileSource source("/nonexistent");
+  if (!strcmp(path, "-")) {
+    source.bytes = "STH1 not a package at all";
+  } else {
+    const bool half = !strncmp(path, "trunc:", 6);
+    FileSource file(half ? path + 6 : path);
+    if (file.bytes.empty()) { fprintf(stderr, "cannot read %s\n", path); return Unreadable; }
+    source.bytes = file.bytes;
+    if (half) source.bytes.resize(source.bytes.size() / 2);
+  }
+  live = 0;
+  cap = limit;
+  failedMalloc = 0;
+  counting = true;
+  std::string error;
+  SelectVerdict v = selectVerdict(source, id, error);
+  counting = false;
+  printf("verdict=%d failedMalloc=%zu\nerror='%s'\n", static_cast<int>(v), failedMalloc, error.c_str());
+  fflush(stdout);
+  {
+    Package own(source);
+    Theme theme;
+    std::string text;
+    own.load(theme, text);
+    printf("loader='%s'\n", text.c_str());
+    fflush(stdout);
+  }
+  live = 0;
+  counting = true;
+  DeleteVerdict d = deleteVerdict(false, source, id);
+  counting = false;
+  printf("delete=%d\n", static_cast<int>(d));
+  fflush(stdout);
+  return static_cast<int>(v);
+}
+
 // A segfault in a child is reported with its stack, so it can be told from a
 // plain "other".
 #include <csignal>
@@ -175,6 +227,32 @@ static int runChild(const char* self, const char* path, bool running, size_t lim
     dup2(pipefd[1], 2);
     close(pipefd[0]);
     execl(self, self, "verdict", path, running ? "1" : "0", capText, (char*)nullptr);
+    _exit(Unreadable);
+  }
+  close(pipefd[1]);
+  char buf[512];
+  ssize_t n;
+  out.clear();
+  while ((n = read(pipefd[0], buf, sizeof buf)) > 0) out.append(buf, n);
+  close(pipefd[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+// One selectCase() in a child. The answer is in `out`; the exit code is the
+// verdict, or Aborted / Unreadable / a signal.
+static int runSelect(const char* self, const char* path, const char* id, size_t limit, std::string& out) {
+  char capText[32];
+  snprintf(capText, sizeof capText, "%zu", limit);
+  int pipefd[2];
+  if (pipe(pipefd)) return -1;
+  pid_t pid = fork();
+  if (pid == 0) {
+    dup2(pipefd[1], 1);
+    dup2(pipefd[1], 2);
+    close(pipefd[0]);
+    execl(self, self, "select", path, id, capText, (char*)nullptr);
     _exit(Unreadable);
   }
   close(pipefd[1]);
@@ -298,6 +376,100 @@ static void testCouldNotCheck(const char* self) {
   CHECK(v == 1, "an invalid package: %s %s", verdictName(v), out.c_str());
 }
 
+// The text after `key` on its line of a child's output, up to the end of the line
+// (the quotes of error='..' and loader='..' are cut off); "\x01" if there is no such line.
+static std::string field(const std::string& out, const char* key) {
+  const size_t at = out.find(std::string("\n") + key);
+  const size_t start = at != std::string::npos ? at + 1 : out.compare(0, strlen(key), key) == 0 ? 0 : std::string::npos;
+  if (start == std::string::npos) return "\x01";
+  size_t from = start + strlen(key), end = out.find('\n', from);
+  std::string text = out.substr(from, end == std::string::npos ? std::string::npos : end - from);
+  if (text.size() >= 2 && text[0] == '\'' && text.back() == '\'') text = text.substr(1, text.size() - 2);
+  return text;
+}
+// The verdict a child printed (its exit code can be an abort that came later).
+static int printedVerdict(const std::string& out) {
+  const std::string v = field(out, "verdict=");
+  return v == "\x01" ? -1 : atoi(v.c_str());
+}
+
+// Issue #212. What selectVerdict() says, with the real loader.
+static void testSelect(const char* self) {
+  const char* bundled = "examples/themes/pixel-room.stheme";
+  std::string out;
+  // All the heap there is.
+  int ok = runSelect(self, bundled, "pixel-room", 1u << 24, out);
+  CHECK(ok == static_cast<int>(SelectVerdict::Ok), "a valid package: %d %s", ok, out.c_str());
+  CHECK(field(out, "error=") == "", "a valid package has an error text: %s", out.c_str());
+  // The ID is not the file name: its own verdict, and the loader's error is empty.
+  int mismatch = runSelect(self, bundled, "other-name", 1u << 24, out);
+  CHECK(mismatch == static_cast<int>(SelectVerdict::IdMismatch), "a mismatched ID: %d %s", mismatch, out.c_str());
+  CHECK(field(out, "error=") == "", "the loader's text is not empty for a mismatch: %s", out.c_str());
+  // A package that fails validation: the loader's own text comes back, and it is
+  // not a memory text. A file that is not a package, and the first half of one.
+  for (const char* pkg : {"-", "trunc:examples/themes/pixel-room.stheme"}) {
+    int load = runSelect(self, pkg, "pixel-room", 1u << 24, out);
+    CHECK(load == static_cast<int>(SelectVerdict::LoadError), "%s: a package that fails to load: %d %s", pkg, load, out.c_str());
+    const std::string text = field(out, "error=");
+    CHECK(text != "\x01" && !text.empty(), "%s: no error text: %s", pkg, out.c_str());
+    CHECK(text == field(out, "loader="), "%s: not the loader's own text: %s", pkg, out.c_str());
+    CHECK(!isMemoryError(text), "%s: a load error reads as a memory error: %s", pkg, text.c_str());
+  }
+  // The invalid package stays a load error when the heap is short, too: nothing
+  // here needs more than a few hundred bytes. (An abort inside ArduinoJson itself
+  // is no verdict, as in the delete sweep.)
+  {
+    int v = runSelect(self, "-", "pixel-room", 8192, out);
+    if (v != Aborted) CHECK(v == static_cast<int>(SelectVerdict::LoadError), "an invalid package, 8 KB of heap: %d %s", v, out.c_str());
+  }
+  // A valid package, the heap cut a little at a time from "enough" down to "far
+  // too little": every cut that gives an answer is MemoryError, never a load
+  // error and never an ID mismatch, and the text passes isMemoryError() (the test
+  // delete uses); select and delete agree on every cap. At the cap that fits: Ok.
+  for (const char* pkg : {"32x65", "26x128", "32x12", "bundled"}) {
+    const bool isBundled = !strcmp(pkg, "bundled");
+    const std::string path = isBundled ? "examples/themes/bebas-clock.stheme" : package(pkg);
+    const char* id = isBundled ? "bebas-clock" : "oom-test";
+    const size_t needs = loadsFrom(self, path);
+    CHECK(needs > 2048 && needs < 16384, "%s: the load needs %zu B, not a sensible number", pkg, needs);
+    if (needs <= 2048 || needs >= 16384) continue;
+    size_t memory = 0, compared = 0, agreed = 0;
+    for (size_t c = 512; c < needs; c += 64) {
+      runSelect(self, path.c_str(), id, c, out);
+      const int v = printedVerdict(out);
+      if (v < 0) continue;   // aborted before the verdict (inside ArduinoJson)
+      CHECK(v == static_cast<int>(SelectVerdict::MemoryError), "%s at %zu B: verdict %d, not MemoryError: %s", pkg, c, v, out.c_str());
+      if (v == static_cast<int>(SelectVerdict::MemoryError)) {
+        ++memory;
+        CHECK(isMemoryError(field(out, "error=")), "%s at %zu B: the text is not a memory error: %s", pkg, c, out.c_str());
+      }
+      const std::string del = field(out, "delete=");
+      if (del == "\x01") continue;   // delete aborted at this cap
+      ++compared;
+      const bool couldNotCheck = atoi(del.c_str()) == static_cast<int>(DeleteVerdict::CouldNotCheck);
+      if ((v == static_cast<int>(SelectVerdict::MemoryError)) == couldNotCheck) ++agreed;
+      else CHECK(false, "%s at %zu B: select says %d, delete says %s: %s", pkg, c, v, del.c_str(), out.c_str());
+    }
+    CHECK(memory > 0, "%s: no cap gave MemoryError", pkg);
+    CHECK(compared > 0 && agreed == compared, "%s: select and delete agree on %zu of %zu caps", pkg, agreed, compared);
+    printf("select %s: the load needs %zu B; MemoryError at %zu caps, select and delete agree on %zu of %zu\n", pkg, needs, memory, agreed, compared);
+    const int fits = runSelect(self, path.c_str(), id, needs, out);
+    CHECK(fits == static_cast<int>(SelectVerdict::Ok), "%s at %zu B: %d %s", pkg, needs, fits, out.c_str());
+  }
+  // The device's own case: the 32 x 65 package with 8,000 B free (see the delete
+  // cases). The nearest cap below that answers cleanly is MemoryError.
+  {
+    const std::string path = package("32x65");
+    const size_t needs = loadsFrom(self, path);
+    size_t at = 8000;
+    int v = runSelect(self, path.c_str(), "oom-test", at, out);
+    while (printedVerdict(out) < 0 && at > 7000) v = runSelect(self, path.c_str(), "oom-test", at -= 64, out);
+    printf("select device case 32x65: the load needs %zu B, answered at %zu B: verdict %d\n", needs, at, printedVerdict(out));
+    (void)v;
+    CHECK(printedVerdict(out) == (at >= needs ? 0 : 1), "32x65 at %zu B (the load needs %zu B): %s", at, needs, out.c_str());
+  }
+}
+
 // The device code that the host cannot run: what the two handlers do about the
 // running theme before they read a package.
 static void testWiring() {
@@ -332,6 +504,7 @@ static void testWiring() {
 int main(int argc, char** argv) {
   signal(SIGSEGV, onSegv);
   if (argc == 5 && !strcmp(argv[1], "verdict")) return verdictCase(argv[2], argv[3][0] == '1', strtoul(argv[4], nullptr, 10));
+  if (argc == 5 && !strcmp(argv[1], "select")) return selectCase(argv[2], argv[3], strtoul(argv[4], nullptr, 10));
   if (argc == 2 && !strcmp(argv[1], "table")) {
     for (const char* p : {"32x65", "26x128", "32x12"}) {
       std::string path = package(p), out;
@@ -347,6 +520,7 @@ int main(int argc, char** argv) {
   }
   testDelete(argv[0]);
   testCouldNotCheck(argv[0]);
+  testSelect(argv[0]);
   testWiring();
   if (failures) { printf("test_load_oom: %d FAILED\n", failures); return 1; }
   printf("test_load_oom: all checks passed\n");

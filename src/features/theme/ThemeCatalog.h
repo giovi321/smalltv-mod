@@ -66,6 +66,20 @@ inline DeleteVerdict deleteVerdict(bool running, Source& source, const std::stri
   if (info.valid) return DeleteVerdict::Keep;
   return info.unchecked ? DeleteVerdict::CouldNotCheck : DeleteVerdict::Remove;
 }
+// What POST /api/themes/select does with an installed package. Ok: it loads and
+// its ID is the file name. MemoryError: the load ran out of memory, so nothing is
+// known about the package (503). LoadError: the loader found the package invalid;
+// `error` is its text (400). IdMismatch: it loads, but its ID is not the file
+// name; `error` is empty then (400, with a text of its own).
+enum class SelectVerdict { Ok, MemoryError, LoadError, IdMismatch };
+// Out of memory is told by isMemoryError(), the test deleteVerdict() reaches through
+// inspectInstalledTheme(), so select and delete never disagree on it.
+inline SelectVerdict selectVerdict(Source& source, const char* id, std::string& error) {
+  Package package(source);
+  Theme theme;
+  if (!package.load(theme, error)) return isMemoryError(error) ? SelectVerdict::MemoryError : SelectVerdict::LoadError;
+  return theme.id == id ? SelectVerdict::Ok : SelectVerdict::IdMismatch;
+}
 // Every install already runs the full validator, so it also records the
 // listing fields in one index file for all installed themes; GET /api/themes
 // then reads that instead of loading each package again next to the running
