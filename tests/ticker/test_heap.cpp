@@ -355,6 +355,7 @@ int main() {
     CHECK(saidNoMemory() && stocksProblem());
     failBlock = false;
     clearScreen();
+    g_millis += 1000;
     g_tickerMode.service(none);
     CHECK(liveBlock && !stocksProblem() && stocksCount() == 0);
     CHECK(saidNoTickers() && !saidNoMemory());
@@ -519,6 +520,7 @@ int main() {
   {
     fresh();
     Settings on = device(MODE_STOCKS);
+    g_millis += 100000;                         // long since the last try of an earlier block
     failBlock = true;
     g_tickerMode.begin(on);                     // the boot try, no room
     CHECK(blockTries == 1 && stocksProblem());
@@ -529,18 +531,19 @@ int main() {
     CHECK(blockTries == 1 && stocksProblem());
     CHECK(saidNoMemory() && !saidNoTickers());   // the screen still says so
 
-    // Three more seconds of ticks: one try for each second, no more.
-    for (int i = 0; i < 600; i++) { g_millis += 5; g_tickerMode.service(on); }
+    // Three more seconds of ticks (up to 3,985 ms after the boot try): one try
+    // for each second, at 1,000, 2,000 and 3,000 ms, no more.
+    for (int i = 0; i < 598; i++) { g_millis += 5; g_tickerMode.service(on); }
     CHECK(blockTries == 4 && !liveBlock && stocksProblem());
 
-    // Memory comes back in the middle of a second: the next try is at the
+    // Memory comes back 985 ms after the last try: the next try is at the
     // second, then the tickers show and there are no more tries.
     failBlock = false;
-    g_millis += 400;
+    g_millis += 10;                              // 995 ms since the last try
     g_tickerMode.service(on);
     CHECK(blockTries == 4 && !liveBlock);
     clearScreen();
-    g_millis += 700;
+    g_millis += 5;                               // 1,000 ms
     g_tickerMode.service(on);
     CHECK(blockTries == 5 && liveBlock && stocksCount() == 3 && !stocksProblem());
     for (int i = 0; i < 100; i++) { g_millis += 5; g_tickerMode.service(on); }

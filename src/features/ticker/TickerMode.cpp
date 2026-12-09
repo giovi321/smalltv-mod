@@ -310,6 +310,7 @@ static void drawPortfolio(uint8_t pageIndex, uint8_t pageCount, const Settings& 
 // ---- DisplayMode ----------------------------------------------------------
 void TickerMode::begin(const Settings& s) {
   stocksInit(s);
+  tryMs_ = millis();
   curPage_ = 0;
   lastRotate_ = millis();
   renderedLastOk_ = 0xFFFFFFFF;
@@ -319,6 +320,7 @@ void TickerMode::begin(const Settings& s) {
 
 void TickerMode::invalidate(const Settings& s) {
   stocksInit(s);
+  tryMs_ = millis();
   stocksForceRefresh();
   renderedLastOk_ = 0xFFFFFFFF;
   needRender_ = true;
@@ -347,11 +349,13 @@ void TickerMode::render(const Settings& s) {
 }
 
 void TickerMode::service(const Settings& s) {
-  // The price block could not be taken at boot or at the save: try again on
-  // every tick (one small allocation) until it fits, then show the tickers.
-  // Here and not in stocksService(), which is the fetch path. The "no memory"
-  // page goes away even when no symbol is set (nothing then changes below).
-  if (stocksProblem()) {
+  // The price block could not be taken at boot or at the save: try again, one
+  // allocation of 2,752 B at most once a second (the loop calls this about 200
+  // times a second), until it fits, then show the tickers. Here and not in
+  // stocksService(), which is the fetch path. The "no memory" page goes away
+  // even when no symbol is set (nothing then changes below).
+  if (stocksProblem() && millis() - tryMs_ >= 1000UL) {
+    tryMs_ = millis();
     stocksInit(s);
     if (!stocksProblem()) needRender_ = true;
   }
