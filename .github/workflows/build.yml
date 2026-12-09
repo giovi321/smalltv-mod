@@ -230,6 +230,12 @@ jobs:
           sh tests/ticker/run.sh
           node tests/ticker/test_wiring.js
 
+      # The notification items on the heap only while a notification is shown
+      # or queued (the ASan heap test with the real NotifyMode code, 32-bit),
+      # and the checks on the sources (test_wiring.cpp).
+      - name: Test notify heap
+        run: sh tests/notify/run.sh
+
       # Home Assistant takes its memory (screen store, MQTT client) once at
       # boot, only when a broker host is set, and stays off with a reason when
       # the heap says no. The real store and client code run on the host
