@@ -32,6 +32,7 @@ enum CalStage : uint8_t {
   CAL_HTTP_ERROR,     // a status other than 200
   CAL_NOT_CALENDAR,   // the body is not an iCalendar feed / not the JSON contract
   CAL_SLOW_SERVER,    // the download did not finish within CAL_BODY_DEADLINE_MS
+  CAL_CUT,            // the connection ended before the end of the feed
   CAL_FETCHING,       // a download is in progress
   CAL_TRUNCATED,      // a feed longer than CAL_MAX_BYTES: read up to there
   CAL_OK,
@@ -52,7 +53,7 @@ struct CalState {
 void calInit(const Settings& s);            // settings changed: forget, refetch soon
 void calService(const Settings& s);         // one step; call each loop while the screen is in use
 void calForceRefresh();
-void calAbortTls();                         // drop an HTTPS download in progress (frees its heap)
+void calAbort();                            // drop a download in progress (frees its heap); not an error, retried at the next service
 bool calFetching();
 
 const CalState& calState();

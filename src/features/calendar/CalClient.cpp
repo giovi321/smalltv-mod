@@ -130,6 +130,7 @@ static IcsEvent*  g_events = nullptr;    // CAL_KEEP, allocated on the first goo
 static uint8_t    g_count = 0;
 static uint32_t   g_nextPollMs = 0;
 static bool       g_inited = false;
+static CalStage   g_stageBefore = CAL_IDLE;   // the stage a download in progress replaced
 
 // The download in progress (heap, from connect to the end of the read).
 struct Fetch {
@@ -193,11 +194,16 @@ void calForceRefresh() { if (!g_fetch) g_nextPollMs = millis(); }
 bool calFetching() { return g_fetch != nullptr; }
 const CalState& calState() { return g_state; }
 
-void calAbortTls() {
-  if (g_fetch && g_fetch->tls) {
-    finishFetch(CAL_LOW_HEAP, false);
-    g_nextPollMs = millis() + 30000UL;
-  }
+// Leaving the screen, or a request that needs the heap. A download left
+// waiting would hold the socket (its receive window full) and the reader,
+// run into its deadline, or be closed by the server; it starts again from
+// the beginning the next time the calendar is serviced, the outcome and the
+// events of the last one unchanged.
+void calAbort() {
+  if (!g_fetch) return;
+  fetchEnd();
+  g_state.stage = g_stageBefore;
+  g_nextPollMs = millis();
 }
 
 const IcsEvent* calEvents(uint8_t& count) {
@@ -218,7 +224,7 @@ bool calDropEnded(int64_t now) {
 // switch of PSTRs would keep a table of pointers in RAM on the ESP8266).
 static const char kStageNames[] PROGMEM =
   "idle\0no address set\0waiting for the clock\0HTTPS feed needs a relay on this board\0"
-  "not enough memory\0can't connect\0HTTP error\0not a calendar\0server too slow\0"
+  "not enough memory\0can't connect\0HTTP error\0not a calendar\0server too slow\0download cut short\0"
   "downloading\0feed too large, read in part\0ok\0?";
 
 const char* calStageName(CalStage st) {
@@ -346,7 +352,14 @@ __attribute__((noinline)) static void readFeed(const Settings& s) {
   }
   if (!ps.sawCalendar) { g_state.events = ps.events; finishFetch(CAL_NOT_CALENDAR, false); return; }
   IcsEvent ev[CAL_KEEP];
-  uint8_t k = f.parser.finish(ev, CAL_KEEP);
+  uint8_t k = f.parser.finish(ev, CAL_KEEP);   // reads the last line too (END:VCALENDAR)
+  // Closed, or quiet, before END:VCALENDAR and short of the announced length:
+  // the events read are not all the feed's, so the last good ones stay.
+  if (!cut && !ps.sawEnd && (f.length < 0 || (int32_t)ps.bytes < f.length)) {
+    g_state.events = ps.events;
+    finishFetch(CAL_CUT, false);
+    return;
+  }
   g_state.events = ps.events;
   g_state.unsupported = ps.unsupported;
   storeEvents(ev, k);
@@ -366,6 +379,7 @@ void calService(const Settings& s) {
   if (!s.calendar.url.length()) { g_state.stage = CAL_NO_URL; g_state.error = false; return; }
   if (!clockSynced()) { g_state.stage = CAL_NO_CLOCK; g_nextPollMs = millis() + 5000UL; return; }
   const int64_t now = (int64_t)time(nullptr);
+  g_stageBefore = g_state.stage;
   if (!startFetch(s)) { g_state.error = true; return; }
   if (s.calendar.source == CAL_SOURCE_WEBHOOK) {
     fetchWebhook(s, now);

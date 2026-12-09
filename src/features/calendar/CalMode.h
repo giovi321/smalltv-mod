@@ -18,8 +18,8 @@ class CalMode : public DisplayMode {
   void service(const Settings& s) override;
   void invalidate(const Settings& s) override;
   void wake(const Settings& s) override;
-  // Leaving the screen, or a web request that needs the heap: an HTTPS
-  // download gives its TLS buffers back (retried later); a plain one goes on.
+  // Leaving the screen, or a web request that needs the heap: a download in
+  // progress is dropped (it starts again when the calendar is next serviced).
   void freeForRequest() override;
 };
 

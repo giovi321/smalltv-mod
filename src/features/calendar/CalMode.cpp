@@ -518,7 +518,7 @@ void CalMode::invalidate(const Settings& s) {
 void CalMode::wake(const Settings& s) { (void)s; g_primed = false; }
 
 void CalMode::freeForRequest() {
-  calAbortTls();
+  calAbort();
   delete[] g_shown;
   g_shown = nullptr;
   g_primed = false;

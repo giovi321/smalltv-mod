@@ -63,6 +63,8 @@ Home Assistant (a template sensor or a `rest_command` behind an automation), n8n
 
 The feed is read as it downloads, a piece at a time, and only the few events that come soonest are kept: a feed of several megabytes (Google sends the calendar's whole history) needs no more memory than a small one. On an ESP8266 a large feed takes a while; the screen and the web page stay live meanwhile.
 
+A download runs while the calendar is on screen. In the carousel, moving to another page drops it (the memory goes to that page) and it starts again from the beginning when the calendar comes back; the events on screen stay meanwhile. The feed then has to download within one carousel page (**Switch mode every (s)**, 30 by default): for a very large feed on an ESP8266, give the pages more time or use a webhook.
+
 - **Times** with a `Z` (UTC) are exact. Times with a `TZID`, and floating times, are read in the **device's time zone** (Display tab). The `VTIMEZONE` blocks of the feed are not read: an event set in another zone than the device's shows at the wrong hour. That is rarely the case for a personal calendar.
 - **Recurring events**: daily, weekly, monthly and yearly rules, with an interval, a count or an end date, days of the week (also *the second Monday*, *the last Friday*), days of the month and months. Exceptions (`EXDATE`) and moved or cancelled single dates (`RECURRENCE-ID`) are applied. A rule outside that set (`BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, hourly rules) shows its first date only, and is counted in the status as *rules not supported*. A weekly 09:00 meeting stays at 09:00 across a daylight saving change.
 - **Cancelled** events are left out.
@@ -90,7 +92,7 @@ The **Status** tab, and `calendar` in `/api/status`:
 "calendar":{"stage":"ok","error":false,"shown":3,"http":200,"bytes":182340,"fetchMs":6120,"events":412,"unsupported":1,"triedAgo":42,"okAgo":42}
 ```
 
-- `stage`: `ok`, `downloading`, `no address set`, `waiting for the clock`, `HTTPS feed needs a relay on this board`, `not enough memory`, `can't connect`, `HTTP error`, `not a calendar` (the answer was a login page or not the JSON contract), `server too slow` (the download took more than 2 minutes), `feed too large, read in part` (more than 4 MB).
+- `stage`: `ok`, `downloading`, `no address set`, `waiting for the clock`, `HTTPS feed needs a relay on this board`, `not enough memory`, `can't connect`, `HTTP error`, `not a calendar` (the answer was a login page or not the JSON contract), `server too slow` (the download took more than 2 minutes), `download cut short` (the connection ended before the end of the feed; the events of the last good download stay), `feed too large, read in part` (more than 4 MB).
 - `shown`: events kept for the screen; `events`: events read in the feed; `unsupported`: recurring events with a rule outside the supported set.
 
 After a failed refresh the screen keeps the events it had, with a red dot next to the clock.
