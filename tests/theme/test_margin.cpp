@@ -1297,7 +1297,7 @@ static void testWebWiring() {
   CHECK(before(select, "g_themeMode.clearRefusal(id.c_str());", "appInvalidate();"));
   // Installing or deleting a theme lets that theme try again, and no other:
   // the call carries the ID (review of #147, point 2).
-  CHECK(web.find("g_themeMode.forgetRefusal(theme.id.c_str());") != std::string::npos);
+  CHECK(web.find("g_themeMode.forgetRefusal(entry.id.c_str());") != std::string::npos);   // the id copied out of the validation's theme (#205)
   CHECK(body(web, "void deleteTheme()").find("g_themeMode.forgetRefusal(id.c_str());") != std::string::npos);
   CHECK(web.find("forgetRefusal();") == std::string::npos);
   CHECK(slurp("src/features/theme/ThemeMode.h").find("void clearRefusal(const char* id)") != std::string::npos);
