@@ -1320,19 +1320,20 @@ static void testLayerCap() {
   std::string error;
   assert(!parseTheme(showManifest(ShowShape{int(MaxLayers) + 1, 0, 0, 1}, "weather.temperature", false), theme, error));
   assert(error == "layers: expected an array of at most " + std::to_string(MaxLayers) + " layers");
-  // What that refused load costs. The scan keeps the ranges of at most one layer
-  // more than the cap (the one that proves the limit is passed), however long the
-  // array is: 2 more layers, or 40 more, must not cost another byte. The figure is
-  // pinned for the two limits the suite builds (32 and 40), 2,256 B in both: the
-  // vector of ranges is one block of 64 entries either way, but at 32 the extra
-  // range is the 33rd and makes the vector grow from 32 to 64 entries, so a scan
-  // that stopped one range earlier would be 128 B lighter there (2,128 B). It
-  // only shows in the 32 build; at 40 both versions hold 64 entries.
+  // What that refused load costs. The scan keeps the byte ranges of the layers it
+  // can keep (at most the cap), however long the array is: 2 more layers, or 40
+  // more, must not cost another byte. The figure is pinned for the two limits the
+  // suite builds (32 and 40): 2,128 B at 32 and 2,256 B at 40. The vector of ranges
+  // grows by doubling: at 32 it holds 32 entries (one block), at 40 it holds 40
+  // entries in a block of 64. A scan that kept one range more would make the vector
+  // grow from 32 to 64 entries at 32 (2,256 B there, 128 B more); at 40 both hold 64
+  // entries, so only the 32 build sees the difference.
   const size_t refused = refusedPeak(MaxLayers + 1);
   fprintf(stderr, "refused at %zu layers (one over the cap): load peak %zu B; at %zu layers: %zu B; at %zu layers: %zu B\n",
           MaxLayers + 1, refused, MaxLayers + 2, refusedPeak(MaxLayers + 2), MaxLayers + 40, refusedPeak(MaxLayers + 40));
   assert(refusedPeak(MaxLayers + 2) == refused && refusedPeak(MaxLayers + 40) == refused);
-  if (MaxLayers == 32 || MaxLayers == 40) assert(refused == 2256);
+  if (MaxLayers == 32) assert(refused == 2128);
+  if (MaxLayers == 40) assert(refused == 2256);
 }
 
 // A field's `decimals` (spec 2) is one byte in the field's record, and the
