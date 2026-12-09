@@ -214,6 +214,24 @@ struct RainSettings {
   void fromJson(JsonObjectConst o);
 };
 
+// ---- Calendar feature slice ------------------------------------------------
+// The feed address is a secret (a Google "secret address" reads the whole
+// calendar): like the passwords it reaches the config file only; the web API
+// gets urlSet and urlHost. A blank url in a save keeps the stored one;
+// urlClear removes it.
+struct CalSettings {
+  uint8_t  source;        // CAL_SOURCE_ICS or CAL_SOURCE_WEBHOOK
+  String   url;           // feed or webhook address (http(s):// or webcal://)
+  uint16_t pollSec;       // refresh period
+  uint8_t  days;          // look this many days ahead (1..60)
+  bool     showAllDay;    // all-day events (holidays, birthdays) count too
+  bool     showLocation;  // the next event's LOCATION under its time
+
+  void setDefaults();
+  void toJson(JsonObject o, bool includeSecrets) const;
+  void fromJson(JsonObjectConst o);
+};
+
 // ---- Physical button slice (device-wide) -----------------------------------
 // Only acted on where BTN_PIN exists, but the fields persist everywhere so a
 // config export/import round-trips across boards. sensitivity is the touch press
@@ -245,7 +263,7 @@ struct Settings {
 
   // --- Carousel (mode == MODE_CAROUSEL): dwell + which features rotate ---
   uint16_t carouselSec;
-  bool carouselTicker, carouselUsage, carouselRadar, carouselHa, carouselTheme, carouselRain;
+  bool carouselTicker, carouselUsage, carouselRadar, carouselHa, carouselTheme, carouselRain, carouselCalendar;
 
   // --- Shared HTTP / display ---
   uint16_t httpTimeout; // ms
@@ -259,6 +277,7 @@ struct Settings {
   UsageSettings   usage;
   RadarSettings   radar;
   RainSettings    rain;
+  CalSettings     calendar;
   HaSettings      ha;        // MQTT broker for HA screens
   ClockSettings   clock;
   DisplaySettings display;   // panel colour correction

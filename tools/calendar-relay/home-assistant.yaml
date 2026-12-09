@@ -1,0 +1,46 @@
+# SmallTV calendar relay, in Home Assistant.
+#
+# Home Assistant downloads the feed over HTTPS every 15 minutes into
+# /config/www/. Home Assistant serves the www folder at /local/ without a
+# login, so the SmallTV can read the file over plain HTTP. Set the calendar
+# address on the SmallTV to:
+#
+#   http://<home-assistant-host>:8123/local/smalltv-calendar-<random>.ics
+#
+# Anything in www is served without a login, and the file is your calendar.
+# Replace <random> with 32 random hex characters (for example from
+# `openssl rand -hex 16`), here and on the SmallTV, so nobody can guess the
+# name. If Home Assistant is reachable from the internet, so is this file:
+# behind a reverse proxy, block /local/smalltv-calendar there.
+#
+# This works only if the SmallTV can reach Home Assistant over plain HTTP.
+# If Home Assistant serves HTTPS itself (ssl_certificate in its http: block),
+# use another relay.
+#
+# Setup, all in the UI, no restart:
+#
+# 1. Create the folder /config/www if it does not exist (for example with the
+#    File editor app). If you had to create it, restart Home Assistant once:
+#    it serves /local/ only when the folder existed at start.
+# 2. Settings > Devices & services > Add integration > Downloader, with
+#    "www" as the download directory.
+# 3. Settings > Automations > Create automation > three dots > Edit in YAML,
+#    paste the automation below, put your calendar's secret iCal address in
+#    `url` (https://, not webcal://), and save.
+
+alias: SmallTV calendar relay
+description: Downloads the calendar feed for the SmallTV every 15 minutes
+mode: single
+triggers:
+  - trigger: homeassistant
+    event: start
+  - trigger: time_pattern
+    minutes: "/15"
+actions:
+  - action: downloader.download_file
+    data:
+      url: "https://calendar.example.com/path/of/your/secret/basic.ics"
+      filename: smalltv-calendar-<random>.ics
+      overwrite: true
+      headers:
+        Accept: text/calendar

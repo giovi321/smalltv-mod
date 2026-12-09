@@ -149,6 +149,7 @@
 #define MODE_THEME     6             // declarative installed clock faces
 #define MODE_HA        5             // Home Assistant screens pushed over MQTT
 #define MODE_RAIN      7             // live rain radar (RainViewer)
+#define MODE_CALENDAR  8             // next events of an iCalendar feed or webhook
 #define DEFAULT_MODE MODE_STOCKS
 #define DEFAULT_CAROUSEL_SEC 30      // per-mode dwell in carousel
 
@@ -281,6 +282,9 @@
 #endif
 #ifndef WITH_RAIN
 #define WITH_RAIN 1
+#endif
+#ifndef WITH_CALENDAR
+#define WITH_CALENDAR 1
 #endif
 
 // Claude usage mode: once data stops arriving for this long (PC asleep, daemon
@@ -491,6 +495,37 @@
 #define DEFAULT_RAIN_RANGE_KM  50
 #define DEFAULT_RAIN_POLL_SEC  900
 #define DEFAULT_RAIN_ANIM_SEC  8
+
+// Calendar (MODE_CALENDAR)
+//   The next events of an iCalendar feed (the "secret address in iCal format"
+//   of Google Calendar, a public iCloud calendar, Nextcloud...) or of a JSON
+//   webhook. The feed is read as it streams (IcsParser.h): it is never held,
+//   whatever its size, and the screen and web server stay live meanwhile
+//   (at most CAL_READ_PER_STEP bytes per loop tick).
+//   An HTTPS feed needs a TLS receive buffer of a full record (16 KB: Google
+//   and iCloud do not negotiate a smaller one), out of reach of the ESP8266
+//   heap: there it goes through a plain-HTTP relay (tools/calendar-relay).
+#define CAL_SOURCE_ICS        0
+#define CAL_SOURCE_WEBHOOK    1
+#define CAL_SHOWN             3            // events on screen: the next one + two
+#define CAL_READ_PER_STEP     1536         // feed bytes read per loop tick
+#define CAL_BODY_DEADLINE_MS  120000UL     // one whole feed download
+#define CAL_MAX_BYTES         (4UL * 1024UL * 1024UL)   // a feed is cut here (status: truncated)
+#define CAL_WEBHOOK_MAX_BYTES 4096         // JSON webhook answer
+#ifndef CAL_WEBHOOK_FILTER
+// Parse the webhook through an ArduinoJson filter: less heap, ~1.4 KB more
+// flash. On by default where heap is short (ESP8266), off elsewhere.
+#if defined(SMALLTV_FAMILY_ESP8266)
+#define CAL_WEBHOOK_FILTER 1
+#else
+#define CAL_WEBHOOK_FILTER 0
+#endif
+#endif
+#define CAL_URL_MAX           512
+#define CAL_USER_AGENT        "Mozilla/5.0 (SmallTV)"
+#define CAL_RETRY_SEC         300          // after a failed fetch
+#define DEFAULT_CAL_POLL_SEC  900
+#define DEFAULT_CAL_DAYS      14           // look this many days ahead
 
 // ---------------------------------------------------------------------------
 // Defaults (used on first boot / factory reset)

@@ -102,6 +102,19 @@ struct StatusRain {
   uint16_t windKmh = 0;               // its speed) when no arrow is shown
 };
 
+struct StatusCalendar {
+  const char* stage = "";
+  bool error = false;
+  uint8_t shown = 0;            // events kept for the screen
+  int http = 0;                 // left out when 0
+  uint32_t bytes = 0;           // body bytes of the last fetch, left out when 0
+  uint32_t fetchMs = 0;         // left out when 0
+  uint16_t events = 0;          // VEVENTs read, left out when 0
+  uint16_t unsupported = 0;     // RRULEs outside the supported set, left out when 0
+  bool hasTried = false, hasOk = false;
+  uint32_t triedAgo = 0, okAgo = 0;
+};
+
 namespace statusout {
 // `,"key":` (the key is a PSTR literal with its comma and quotes), then the value.
 template <class Out> void member(Out& out, const char* key, const char* v) {
@@ -347,6 +360,22 @@ template <class Out> void writeStatusRain(Out& out, const StatusRain& r) {
     }
     jsonout::raw(out, PSTR("}"));
   }
+  jsonout::raw(out, PSTR("}"));
+}
+
+// `,"calendar":{...}`. The feed address is a secret: never written here.
+template <class Out> void writeStatusCalendar(Out& out, const StatusCalendar& c) {
+  using statusout::member;
+  member(out, PSTR(",\"calendar\":{\"stage\":"), c.stage);
+  member(out, PSTR(",\"error\":"), c.error);
+  member(out, PSTR(",\"shown\":"), c.shown);
+  if (c.http) member(out, PSTR(",\"http\":"), c.http);
+  if (c.bytes) member(out, PSTR(",\"bytes\":"), c.bytes);
+  if (c.fetchMs) member(out, PSTR(",\"fetchMs\":"), c.fetchMs);
+  if (c.events) member(out, PSTR(",\"events\":"), c.events);
+  if (c.unsupported) member(out, PSTR(",\"unsupported\":"), c.unsupported);
+  if (c.hasTried) member(out, PSTR(",\"triedAgo\":"), c.triedAgo);
+  if (c.hasOk) member(out, PSTR(",\"okAgo\":"), c.okAgo);
   jsonout::raw(out, PSTR("}"));
 }
 

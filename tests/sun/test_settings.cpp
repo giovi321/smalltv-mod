@@ -92,7 +92,7 @@ static void testRoundTrip() {
   apply(g, "{\"clock\":{\"lat\":-33.8688,\"lon\":151.2093},\"radar\":{\"useDevice\":false,\"lat\":52.3676,\"lon\":4.9041}}");
   JsonDocument gd;
   settingsToJson(g, gd.to<JsonObject>(), true);
-  char text[2048];
+  char text[4096];
   serializeJson(gd, text, sizeof(text));
   JsonDocument gd2;
   CHECK(!deserializeJson(gd2, text), "file text parses");
