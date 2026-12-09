@@ -228,7 +228,10 @@ class AllFourAgree(unittest.TestCase):
         return out
 
     def test_at_the_limit_and_one_over(self):
-        for limit in (None, 32, 40):
+        # None is the default (40); 32 is a lowered limit and 41 a raised one, one above
+        # the default. The flag's top, 255, cannot be built here: 256 layers do not fit
+        # the 16 KiB manifest. The readers are tested at 255 in ReadingTheVariable.
+        for limit in (None, 32, 41):
             number = limit or 40
             with self.subTest(limit=limit):
                 self.assertEqual(self.verdicts(limit, number),
