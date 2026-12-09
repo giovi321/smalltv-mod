@@ -37,6 +37,13 @@ const fn=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '+h
  assert.ok(/kModeCount \? kModes\[0\] : nullptr/.test(active),'activeMode still falls back to the first compiled mode');
  assert.ok(/extern bool appModeCompiled\(uint8_t\s*\w*\)/.test(client),'StockClient.cpp declares the hook');
  assert.ok(/appModeCompiled\(/.test(fn(client,'static bool stocksWanted(')),'the want-test asks the hook');
+ // The carousel with no page ticked: main.cpp's hook says whether any compiled-in
+ // mode is ticked, with the same carouselHas() that carouselNext() uses.
+ const pages=fn(main,'bool appCarouselHasPage(const Settings&');
+ assert.ok(/for \(size_t i = 0; i < kModeCount; i\+\+\)/.test(pages),'appCarouselHasPage walks kModes');
+ assert.ok(/if \(carouselHas\(s, kModes\[i\]\)\) return true;/.test(pages)&&/return false;/.test(pages),'appCarouselHasPage asks carouselHas()');
+ assert.ok(/extern bool appCarouselHasPage\(const Settings&\s*\w*\)/.test(client),'StockClient.cpp declares the second hook');
+ assert.ok(/s\.carouselTicker\s*\|\|\s*!appCarouselHasPage\(s\)/.test(fn(client,'static bool stocksWanted(')),'the want-test counts a carousel with no page ticked');
  // The block is taken in stocksInit() and in the retry at the service tick, nowhere else.
  const takes=[...client.matchAll(/new \(std::nothrow\)/g)].length;
  assert.equal(takes,1,'one place takes the block');

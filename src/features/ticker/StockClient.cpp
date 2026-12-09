@@ -8,6 +8,8 @@
 
 // main.cpp: true when a mode with this MODE_* constant is compiled in.
 extern bool appModeCompiled(uint8_t mode);
+// main.cpp: true when at least one mode that is compiled in is ticked in the carousel.
+extern bool appCarouselHasPage(const Settings& s);
 
 // The price array (MAX_SYMBOLS x StockData, 2,752 B on the ESP8266) is on the
 // heap only while the ticker is in use, as the radar's buffers are (#141, #204):
@@ -26,10 +28,12 @@ static uint8_t  g_fetchIdx = 0;
 
 // The ticker is in use when it is the mode, or ticked in the carousel. A saved
 // mode that is not compiled in counts too: main.cpp's activeMode() runs the
-// first compiled mode, the ticker, for it.
+// first compiled mode, the ticker, for it. So does a carousel with no page
+// ticked: carouselNext() then stays on the first page, the ticker, and
+// activeMode() returns it.
 static bool stocksWanted(const Settings& s) {
   if (s.mode == MODE_STOCKS) return true;
-  if (s.mode == MODE_CAROUSEL) return s.carouselTicker;
+  if (s.mode == MODE_CAROUSEL) return s.carouselTicker || !appCarouselHasPage(s);
   return !appModeCompiled(s.mode);
 }
 
