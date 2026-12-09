@@ -40,7 +40,7 @@ Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client wi
 
 Five more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
 
-- the ticker's prices (2,752 B, 8 symbols of 344 B), while the ticker is the mode or ticked in the carousel, or is what runs for a saved mode the image does not have. `stocksInit()` takes the block at boot and at a settings save, and a save that switches the ticker off gives it back. If there is no room, the screen and `/api/status` say `ticker: no memory` and the ticker tries again on its next tick. Static RAM of `smalltv` fell from 49,344 B to 46,628 B with the prices alone, and to 46,400 B with the notification items below too
+- the ticker's prices (2,752 B, 8 symbols of 344 B), while the ticker is the mode or ticked in the carousel, or is what runs (a saved mode the image does not have, or a carousel with no page ticked). `stocksInit()` takes the block at boot and at a settings save, and a save that switches the ticker off gives it back. If there is no room, the screen and `/api/status` say `ticker: no memory` and the ticker tries again once a second. Static RAM of `smalltv` fell from 49,344 B to 46,628 B with the prices alone, and to 46,400 B with the notification items below too
 - the radar's aircraft list and TLS session (about 1 KB), while the radar is the mode or ticked in the carousel
 - the MQTT `WiFiClient`, the broker snapshot and the topic buffers (672 B), together with the MQTT client above
 - the usage mascot's 400-byte diff buffer, from the first time the mascot is drawn until a save switches the usage page off
