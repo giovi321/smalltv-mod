@@ -459,6 +459,30 @@ static std::vector<Scenario> scenarios() {
     }
     all.push_back({"mixed-32-layers", 2, join(layers), files, {at(0, "5"), at(400, "5"), at(1100, "40"), at(2300, "75"), at(3500, "100", nullptr, 11, 21, 31), at(9000)}});
   }
+  {
+    // 40 layers of mixed kinds (the limit of a release build, from the pull request that made it the default), drawn together:
+    // the same eight kinds as above, five rows of eight. The hashes were recorded on the code before that change, built with
+    // -DTHEME_MAX_LAYERS=40, so they are that code's own frames. (A hand's angle is at most 360: i * 11 is taken modulo 360.)
+    Files files;
+    for (int f = 0; f < 2; ++f) files.push_back({"anim/pair/00" + num(f) + ".png.sti", picture(6, 6, 120 + f)});
+    files.push_back({"img/m0.sti", picture(10, 10, 130, true)});
+    files.push_back({"img/m1.sti", picture(12, 8, 131, false, true)});
+    std::vector<std::string> layers;
+    for (int i = 0; i < 40; ++i) {
+      const int x = (i % 8) * 29 + 2, y = (i / 8) * 46 + 2;
+      switch (i % 8) {
+        case 0: layers.push_back(text("l" + num(i), x, y, q("L" + num(i) + " {d.a}"), 8 + (i % 4) * 4)); break;
+        case 1: layers.push_back(rect("l" + num(i), x, y, 24, 24, fillRed + "," + strokeBlue, ",\"cornerRadius\":" + num(i % 12) + ",\"strokeWidth\":" + num(1 + i % 5))); break;
+        case 2: layers.push_back(shape("l" + num(i), "circle", x + 12, y + 12, "\"radius\":" + num(4 + i % 9) + "," + fillRed)); break;
+        case 3: layers.push_back(shape("l" + num(i), "line", x, y, "\"x2\":" + num(x + 20) + ",\"y2\":" + num(y + 40) + "," + strokeBlue + ",\"strokeWidth\":" + num(1 + i % 4))); break;
+        case 4: layers.push_back(picture("l" + num(i), x, y, i % 16 < 8 ? "img/m0" : "img/m1")); break;
+        case 5: layers.push_back(anim("l" + num(i), x, y, 6, 6, "anim/pair", 2, 1 + i % 5, i % 3 != 0)); break;
+        case 6: layers.push_back(shape("l" + num(i), "hand", x + 12, y + 20, "\"length\":" + num(10 + i % 12) + ",\"angle\":" + num((i * 11) % 360) + "," + strokeBlue)); break;
+        default: layers.push_back(text("l" + num(i), x, y, q("{hh}:{MM}"), 8, ",\"bind\":{\"color\":" + redToGreen + "}")); break;
+      }
+    }
+    all.push_back({"mixed-40-layers", 2, join(layers), files, {at(0, "5"), at(400, "5"), at(1100, "40"), at(2300, "75"), at(3500, "100", nullptr, 11, 21, 31), at(9000)}});
+  }
   return all;
 }
 
@@ -534,6 +558,8 @@ static const std::vector<Expected> recorded = {
   {"show-rules", {0xfd503eb5, 0xa3973285, 0x25e42e75, 0x9f8bfd35, 0x9f8bfd35, 0x25e42e75}},
   {"flags-each", {0x40fcb2f9, 0x4305eaf9, 0xf884de6d, 0x7fb7c93d, 0x550d1685, 0x4e20a361}},
   {"mixed-32-layers", {0xc36f7871, 0x027a2ce1, 0xbb3efee1, 0x97e84159, 0xb16db379, 0x43e04269}},
+  // Recorded on the code before the default went from 32 to 40 layers, built with -DTHEME_MAX_LAYERS=40.
+  {"mixed-40-layers", {0xae7eb121, 0x96af6431, 0x71249f69, 0xcaf32f29, 0xf1c15789, 0xef673739}},
 };
 
 int main(int argc, char** argv) {

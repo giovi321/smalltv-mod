@@ -1056,7 +1056,7 @@ preview it with the `--data` workflow documented above.
 | Item | Limit |
 | --- | --- |
 | Manifest | 16 KiB, nesting depth 8 |
-| Layers | 32 on release images (a build can set another limit, 1 to 255, with `-DTHEME_MAX_LAYERS=<n>`, see below) |
+| Layers | 40 on release images (3.16.0 and before: 32). A build can set another limit, 1 to 255, with `-DTHEME_MAX_LAYERS=<n>`, see below |
 | IDs | 1–48 ASCII letters, digits, `_`, `-` |
 | Theme name / author / version | 96 / 96 / 32 bytes |
 | Text template | 1–128 printable ASCII bytes |
@@ -1076,39 +1076,61 @@ preview it with the `--data` workflow documented above.
 | Container | 256 entries, at most 3 MiB |
 | Installed packages | 16, within available storage |
 
-### A higher layer limit (build flag)
+<span id="a-higher-layer-limit-build-flag"></span>
 
-Release images allow 32 layers. A package with more layers does not load on
-them: the install is refused with `layers: expected an array of at most 32
+### The layer limit (build flag)
+
+Release images allow 40 layers. A package with more layers does not load on
+them: the install is refused with `layers: expected an array of at most 40
 layers`. A firmware you build yourself can set another limit with
-`-DTHEME_MAX_LAYERS=<n>`, usually a higher one (1 to 255, default 32; without
-the flag the image is unchanged). Write `<n>` as a plain decimal
-number: a leading zero or `0x` is refused by the build (see [Build options for forks](/smalltv-mod/reference/building/#build-options-for-forks)).
+`-DTHEME_MAX_LAYERS=<n>`, a higher or a lower one (1 to 255, default 40; without
+the flag the image is the same as the one with `=40`). Write `<n>` as a plain
+decimal number: a leading zero or `0x` is refused by the build (see [Build options for forks](/smalltv-mod/reference/building/#build-options-for-forks)).
+The error text names the limit of the build.
 
 Each layer costs RAM (its record in the theme and its state in the engine) and 2
-bytes of stack in `render()`. Measured on the 32-bit host build with plain
-rectangle layers, each layer past the first takes about 125 bytes of heap for the
-loaded theme, and the running engine takes about 110 bytes more for its state of
-that layer: about 235 bytes in all while the theme runs. In total, a theme of 40
-such layers holds about 9,700 bytes while it runs (5,250 for the loaded theme
-plus 4,460 for the engine), against about 7,840 bytes at 32 layers (4,250 plus
-3,580). The load peak is about 8,500 bytes at 40 layers and 7,020 at 32. The
-3,840-byte running budget (the theme, the package's entry index and the engine
-together) and the 5,120-byte load budget that the bundled themes are held to do
-not apply to a theme with this many layers, so check the free heap on your device
-before relying on a high limit. The error text names the limit of the build.
+bytes of stack in `render()`. Measured on the 32-bit host build (the memory test,
+`tests/theme/test_memory.cpp`), with plain rectangle layers: each layer past the
+first adds 80 bytes to the loaded theme, 112 bytes to the load peak and 48 bytes
+to what the engine holds while the theme runs. A theme of 40 such layers loads
+with a peak of 6,832 bytes and holds 3,584 bytes once loaded, against 5,696 and
+2,928 bytes at 32 layers. For text layers of 12 characters (the package
+`python3 tools/make_oom_theme.py out.stheme 40 12` writes), the theme, the
+package's entry index and the engine together hold 6,480 bytes while it runs at
+40 layers and 5,184 bytes at 32 (`out.stheme 32 12`), and the load peak is 6,672
+bytes against 5,536. The 5,120-byte load budget and the 3,840-byte running
+budget that the bundled themes are held to do not apply to a theme with this
+many layers, so check the free heap on your device before relying on a theme
+that uses all of them. No single block the theme makes is above 1,024 bytes: the
+picture slots of 40 picture layers are one block of 808 bytes.
+
+The 2 bytes of stack per layer are in `render()` for every theme, also one of
+three layers, because the array is sized by the limit when the firmware is
+built: `render()`'s frame is 16 bytes larger at 40 than at 32 (864 to 880 bytes
+on the ESP8266 build), and the deepest chain that draws a theme is 1,328 bytes
+instead of 1,312. Static RAM is the same to the byte on all nine images. In
+flash, the standard ESP8266 image does not change; `smalltv_noupdate` is 16
+bytes larger, the two ESP32-C2 images are 18 bytes smaller, and the other five
+images do not change.
+
+A theme that does not fit is refused by the memory check before the engine
+builds it, as before: a package of 40 text layers of 128 characters is refused
+(it leaves 520 to 2,020 bytes against the reserve of 5,120 bytes, at the low and
+the high end of the model), a package of 40 text layers of 65 characters is let
+through (it leaves 8,200 to 9,700 bytes).
 
 The packer, the native tools and the skill check against the same number. Tell
 them the limit of the firmware the package is for with the environment variable
-`SMALLTV_THEME_MAX_LAYERS` (default 32, a plain decimal number from 1 to 255, so
+`SMALLTV_THEME_MAX_LAYERS` (default 40, a plain decimal number from 1 to 255, so
 `040` is refused; anything else is an error):
 
 ```
-SMALLTV_THEME_MAX_LAYERS=40 python3 tools/theme_pack.py my-theme my-theme.stheme
+SMALLTV_THEME_MAX_LAYERS=32 python3 tools/theme_pack.py my-theme my-theme.stheme
 ```
 
-A package packed for a limit above 32 still does not load on a release image if
-it has more than 32 layers.
+A package of 33 to 40 layers does not load on an older release (3.16.0 and
+before allow 32 layers), and a package packed for a limit above the image's
+still does not load on it if it has more layers than that limit.
 
 The tools know the layer limit only through that variable. The show-rule limit
 (36, or a build's `-DTHEME_MAX_SHOW_RULES=<n>`) has no variable: the tools check

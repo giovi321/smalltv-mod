@@ -1,14 +1,14 @@
 """The layer limit is one number for everything that knows it.
 
-A firmware build sets it with -DTHEME_MAX_LAYERS=<n> (default 32). The three
+A firmware build sets it with -DTHEME_MAX_LAYERS=<n> (default 40). The three
 tools that check a theme before it reaches a device (tools/theme_pack.py with
 tools/theme_native.py, and the skill's stheme.py) read the same number from the
-environment variable SMALLTV_THEME_MAX_LAYERS, default 32. These tests hold
+environment variable SMALLTV_THEME_MAX_LAYERS, default 40. These tests hold
 them to each other and to the firmware validator (the native tool is built from
 the firmware's own ThemeEngine.cpp with the same limit):
 
 - the variable is read the same way by both readers (a number from 1 to 255,
-  anything else is an error, never "32");
+  anything else is an error, never "40");
 - the layers a theme may have, and the number the refusal names, are the same
   in the firmware validator, the packer and stheme.py, at 32 and at 40.
 
@@ -82,14 +82,14 @@ class ReadingTheVariable(unittest.TestCase):
     """tools/theme_native.py and the skill's stheme.py read the variable alike."""
     READERS = {'theme_native.max_layers': lambda: native.max_layers(), 'stheme.max_layers': lambda: stheme.max_layers()}
 
-    def test_default_is_32(self):
+    def test_default_is_40(self):
         for name, reader in self.READERS.items():
             with self.subTest(reader=name), Env(None):
-                self.assertEqual(reader(), 32)
+                self.assertEqual(reader(), 40)
 
     def test_a_number_from_1_to_255(self):
         for name, reader in self.READERS.items():
-            for value in ('1', '32', '33', '40', '255'):
+            for value in ('1', '32', '33', '40', '41', '255'):
                 with self.subTest(reader=name, value=value), Env(value):
                     self.assertEqual(reader(), int(value))
 
@@ -108,23 +108,28 @@ class ReadingTheVariable(unittest.TestCase):
 
 
 class OneValue(unittest.TestCase):
-    """stheme.py alone: what it accepts and what it says, at the default and at 40."""
+    """stheme.py alone: what it accepts and what it says, at the default (40), raised above it and lowered."""
     def refusal(self, count):
         return stheme.validate(theme(count))
 
     def test_default(self):
         with Env(None):
             self.assertEqual(self.refusal(32), [])
-            self.assertEqual(self.refusal(33), ['layers: expected an array with at most 32 layers'])
-
-    def test_raised(self):
-        with Env(40):
-            self.assertEqual(self.refusal(32), [])
             self.assertEqual(self.refusal(33), [])
             self.assertEqual(self.refusal(40), [])
             self.assertEqual(self.refusal(41), ['layers: expected an array with at most 40 layers'])
 
+    def test_raised(self):
+        # Not the old "raised to 40" test: 40 is the default now. This one raises it one above the default.
+        with Env(41):
+            self.assertEqual(self.refusal(40), [])
+            self.assertEqual(self.refusal(41), [])
+            self.assertEqual(self.refusal(42), ['layers: expected an array with at most 41 layers'])
+
     def test_lowered(self):
+        with Env(32):
+            self.assertEqual(self.refusal(32), [])
+            self.assertEqual(self.refusal(33), ['layers: expected an array with at most 32 layers'])
         with Env(10):
             self.assertEqual(self.refusal(10), [])
             self.assertEqual(self.refusal(11), ['layers: expected an array with at most 10 layers'])
@@ -193,8 +198,8 @@ class PackerOwnCheck(unittest.TestCase):
             return str(caught.exception)
 
     def test_names_the_limit(self):
-        self.assertEqual(self.refusal(None, 33), 'Expected at most 32 layers')
-        self.assertEqual(self.refusal(40, 41), 'Expected at most 40 layers')
+        self.assertEqual(self.refusal(None, 41), 'Expected at most 40 layers')
+        self.assertEqual(self.refusal(32, 33), 'Expected at most 32 layers')
         self.assertEqual(self.refusal(10, 11), 'Expected at most 10 layers')
 
 
@@ -223,8 +228,11 @@ class AllFourAgree(unittest.TestCase):
         return out
 
     def test_at_the_limit_and_one_over(self):
-        for limit in (None, 32, 40):
-            number = limit or 32
+        # None is the default (40); 32 is a lowered limit and 41 a raised one, one above
+        # the default. The flag's top, 255, cannot be built here: 256 layers do not fit
+        # the 16 KiB manifest. The readers are tested at 255 in ReadingTheVariable.
+        for limit in (None, 32, 41):
+            number = limit or 40
             with self.subTest(limit=limit):
                 self.assertEqual(self.verdicts(limit, number),
                                  {name: (True, None) for name in ('firmware', 'packer', 'stheme')})
