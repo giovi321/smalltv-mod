@@ -99,9 +99,11 @@ Two things on those boards can keep a correct login out:
 - A reverse proxy that rewrites the path (for example `/smalltv/api/status` outside and `/api/status` on the device) is refused. The login is made for the path the client asked for, and the device checks it against the path it sees. Let the proxy keep the same path on both sides, or use the device's own address.
 - A user name with a backslash (`\`) cannot log in. Firefox escapes the backslash in the login, and the device refuses a login that holds one. Use a user name without it.
 
-**ESP32 boards, and ESP8266 firmware up to v3.14.1:** only one browser, phone or script stays logged in at a time. The web server library keeps a single login challenge for the whole server, and every new login prompt replaces it. When a second client opens the page or calls the API, the first one is asked for the password again. Two clients that log in at the same moment can keep pushing each other out.
+**ESP32 boards, firmware from v3.16.0:** any number of clients can stay logged in at the same time. The board core no longer replaces one client's login challenge with the next one's (espressif/arduino-esp32#12947, in core 3.3.13).
 
-Use one client at a time on those builds while a password is set. A script that calls the API on a schedule (for example with `curl --digest`) counts as a client too. The cause is in the board cores: the ESP8266 core (esp8266/Arduino#9349), and the ESP32 core until its fix (espressif/arduino-esp32#12947) reaches the version these builds use. A core update will remove it.
+**ESP32 firmware up to v3.15.3, and ESP8266 firmware up to v3.14.1:** only one browser, phone or script stays logged in at a time. The web server library keeps a single login challenge for the whole server, and every new login prompt replaces it. When a second client opens the page or calls the API, the first one is asked for the password again. Two clients that log in at the same moment can keep pushing each other out.
+
+Use one client at a time on those builds while a password is set. A script that calls the API on a schedule (for example with `curl --digest`) counts as a client too. The cause is in the board cores: the ESP8266 core (esp8266/Arduino#9349), and the ESP32 core before 3.3.13 (espressif/arduino-esp32#12947). Updating the firmware removes it.
 
 ## The WireGuard tunnel will not come up
 

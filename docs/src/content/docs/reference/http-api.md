@@ -7,7 +7,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 
 ## Access rules
 
-- With a web UI password set, every route needs HTTP digest auth (`curl --digest -u <user>:<password>`). The exceptions are the captive-portal probes and `POST /api/usage`, which the usage daemon calls without credentials and which only writes the numbers on the screen. Only one client at a time stays logged in, see [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-settings-page-asks-for-the-password-again)
+- With a web UI password set, every route needs HTTP digest auth (`curl --digest -u <user>:<password>`). The exceptions are the captive-portal probes and `POST /api/usage`, which the usage daemon calls without credentials and which only writes the numbers on the screen. On firmware before v3.14.2 (ESP8266) or v3.16.0 (ESP32) only one client at a time stays logged in, see [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-settings-page-asks-for-the-password-again)
 - The device answers `403 Forbidden` to a request whose `Host` header is not its IP address or hostname, and to a browser request from another site's page. Scripts and curl send no `Origin` header and are not affected. See [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-web-ui-answers-forbidden)
 - The Home Assistant, notification and theme routes exist only in builds with that feature, and answer `404` elsewhere. In a build without the usage meter, `/api/usage` and `/api/activity` answer `400`
 
