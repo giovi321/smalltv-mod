@@ -614,8 +614,10 @@ class ManifestScanner {
     }
   }
   // Records every element's byte range, objects or not, so parseTheme()
-  // reports a non-object layer exactly as before. Ranges stop at 33: one
-  // more than allowed is enough to report "too many layers".
+  // reports a non-object layer exactly as before. Ranges are kept for the
+  // layers that are kept, at most MaxLayers: the count refuses a longer array
+  // (parseHeader checks `layerCount` first), so a range past the limit is
+  // never read.
   bool layers() {
     if (!take('[')) return false;
     layout_.layersFound = true;
@@ -633,7 +635,7 @@ class ManifestScanner {
       if (at('{')) {
         if (!layer(index)) return false;
       } else if (!value()) return false;
-      if (layout_.layerRanges.size() <= MaxLayers) layout_.layerRanges.push_back({begin, input_.position()});
+      if (layout_.layerRanges.size() < MaxLayers) layout_.layerRanges.push_back({begin, input_.position()});
       ++layout_.layerCount;
       ++index;
       space();
