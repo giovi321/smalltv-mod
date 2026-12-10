@@ -18,6 +18,7 @@
 #include "Clock.h"
 #include "Gfx.h"
 #include "Platform.h"
+#include "ThemeCatalog.h"
 #include "ThemeDataClient.h"
 #include "ThemeFootprint.h"
 #include "WifiReserve.h"
@@ -176,6 +177,17 @@ static void installPackage(const char* id) {
   g_themeMode.forgetRefusal(id);
 }
 static void deletePackage(const char* id) { g_themeMode.forgetRefusal(id); }
+// POST /api/themes/select as ThemeWeb.cpp makes it: the check first (selectVerdict(), which runs
+// Package::validate()), the pick only if it passes. Returns the verdict; 200 is Ok.
+static smalltv::SelectVerdict selectWithCheck(const char* id) {
+  g_themeMode.release();
+  std::string error;
+  ThemeFile file;
+  file.open(String("/themes/") + id + ".stheme");
+  const smalltv::SelectVerdict verdict = smalltv::selectVerdict(file, id, error);
+  if (verdict == smalltv::SelectVerdict::Ok) selectTheme(id);
+  return verdict;
+}
 
 // ---- the tests -------------------------------------------------------------
 
@@ -380,6 +392,60 @@ static void testASelectClearsAnEarlierRefusal() {
   CHECK(g_themeMode.refusal() == "");
   frames(500);
   CHECK(g_themeMode.error().length() == 0);
+}
+// What changed for the user with Package::validate() in the select (the second pull request of #220's
+// first step): the check needs less heap than the load, so the select can answer 200 for a package
+// that the loop then cannot run for lack of memory, where it used to answer 503 because its own load
+// ran short. That ends in the refusal that exists (ThemeMargin.h), the same one a theme gets at boot:
+//   - the check passes, the pick is made, and the running theme is dropped for the load;
+//   - the load parses, and the estimate of what the engine adds is over what the heap leaves above the
+//     Wi-Fi reserve: the theme is dropped before it is built, with the reason "not enough memory to run
+//     this theme";
+//   - the settings go back to the previous selection and are saved (the pick was never saved), the
+//     previous theme loads again, and GET /api/themes (error()) and GET /api/status (refusal()) carry
+//     the reason until the next select, install or removal of that theme.
+static void testASelectTheSmallerCheckAcceptsEndsInTheRefusal() {
+  reset(MODE_THEME, Light);
+  frames(9000);                                   // the light theme runs, and has passed
+  CHECK(g_gfx.rows > 0 && g_themeMode.error().length() == 0);
+  noRoomFor(Heavy);                               // the heap the select and the load find: enough to read a package, not to run Heavy
+  CHECK(selectWithCheck(Heavy) == smalltv::SelectVerdict::Ok);   // the answer is 200
+  CHECK(cfg.themeId == Heavy && cfg.mode == MODE_THEME && saves == 0);   // picked, not saved
+  CHECK(g_themeMode.refusal() == "");
+  const unsigned rows = g_gfx.rows;
+  frames(500);                                    // the loop: unload, parse, estimate, refuse
+  CHECK(g_themeMode.refusal() == Refused);        // the reason, for /api/status
+  CHECK(g_themeMode.error() == Refused);          // and for /api/themes
+  CHECK(cfg.themeId == Light && cfg.mode == MODE_THEME);   // the way back: the previous selection
+  CHECK(saves == 1);                              // saved once (the pick was not)
+  CHECK(g_gfx.rows > rows);                       // the previous theme runs again
+  frames(2000);
+  CHECK(g_themeMode.refusal() == Refused && saves == 1);
+  // A new pick of the same theme may try again: the refusal goes, and with room the theme runs.
+  plenty();
+  CHECK(selectWithCheck(Heavy) == smalltv::SelectVerdict::Ok);
+  CHECK(g_themeMode.refusal() == "");
+  frames(9000);
+  CHECK(cfg.themeId == Heavy && g_themeMode.error().length() == 0);
+  CHECK(saves == 2);                              // the pick that passed is saved
+}
+// The other way it can end: the check passes with a heap that is under what a load starts with
+// (ThemeMode::ParseFreeHeap). The loop does not parse then; it says it waits, and loads at once when
+// the heap is back. Nothing is refused, nothing changes in the settings, nothing crashes.
+static void testASelectTheSmallerCheckAcceptsWaitsForTheHeap() {
+  reset(MODE_THEME, Light);
+  frames(9000);
+  ESP.freeHeap = ThemeMode::ParseFreeHeap - 1;   // short of a parse
+  ESP.maxBlock = 20000;
+  CHECK(selectWithCheck(Heavy) == smalltv::SelectVerdict::Ok);
+  frames(1000);
+  CHECK(lastText() == Waiting);
+  CHECK(g_themeMode.refusal() == "" && cfg.themeId == Heavy && saves == 0);
+  const unsigned rows = g_gfx.rows;
+  plenty();
+  frames(9000);                                   // heap back: loads, passes, is saved
+  CHECK(g_gfx.rows > rows && g_themeMode.error().length() == 0);
+  CHECK(cfg.themeId == Heavy && saves == 1);
 }
 // A failed save of the picked theme is said, not silent.
 static void testAFailedSaveOfThePickIsSaid() {
@@ -973,6 +1039,8 @@ int main() {
   testAnotherPathDropsThePendingPick();
   testASelectStillSavesAfterThePass();
   testASelectClearsAnEarlierRefusal();
+  testASelectTheSmallerCheckAcceptsEndsInTheRefusal();
+  testASelectTheSmallerCheckAcceptsWaitsForTheHeap();
   testAFailedSaveOfThePickIsSaid();
   testASettingsChangeEndsTheWait();
   testTheWaitMessageIsDrawnOnceWhileTheTextStays();

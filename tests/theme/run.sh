@@ -151,6 +151,21 @@ for s in $SERIES; do PINS="$PINS $s=oom-test"; done
 # text, for the made-up packages, these files, and a sweep of cut and changed packages.
 c++ -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_validate_parity.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validate-parity-tests
 /tmp/smalltv-theme-validate-parity-tests $SERIES $BUNDLED examples/themes/bebas-clock.stheme
+# Which code asks validate() and which asks load() (a check on the sources).
+c++ -std=c++11 -Wall -Wextra -Werror -g tests/theme/test_validate_wiring.cpp -o /tmp/smalltv-theme-validate-wiring-tests
+/tmp/smalltv-theme-validate-wiring-tests
+# The heap of that check against the load's, in the ESP8266's charge for a block: one layer at a time, so a budget
+# a little over what it needs (the load of the same package needs two to four times as much).
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_validate_heap.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validate-heap-tests
+/tmp/smalltv-theme-validate-heap-tests /tmp/smalltv-oom-32x65.stheme=3584 /tmp/smalltv-oom-26x128.stheme=3584 /tmp/smalltv-oom-32x12.stheme=3328 /tmp/smalltv-oom-40x128.stheme=4096 \
+  examples/themes/pixel-room.stheme=2560 examples/themes/live-status.stheme=3328 examples/themes/terminal-ops.stheme=2816 examples/themes/bebas-clock.stheme=2688 \
+  "case:40 rectangles=3840" "case:36 show rules in 9 layers=4352" "case:40 texts of 128 characters=4096" "case:2 layers of 3 languages=2816" \
+  "case:4 fonts=2560" "case:text with a font=2304"
+# The check with every allocation of it failing in turn (select, the list, and load for comparison): the answer is a
+# memory error that isMemoryError() knows, never "invalid package", and it is no worse than the load's.
+c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -rdynamic -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_validate_oom.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validate-oom-tests
+/tmp/smalltv-theme-validate-oom-tests /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x65.stheme examples/themes/live-status.stheme examples/themes/bebas-clock.stheme \
+  "case:text with a font" "case:36 show rules in 9 layers" "case:2 layers of 3 languages" "case:animation of 3 frames"
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
 /tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
