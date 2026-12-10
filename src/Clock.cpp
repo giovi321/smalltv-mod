@@ -52,7 +52,12 @@ void clockReapply(const Settings& s) {
   // with a wrong clock (and that build is an ESP32, where the heap cost is moot).
   const bool themeOnScreen = WITH_THEME &&
       (s.mode == MODE_THEME || (s.mode == MODE_CAROUSEL && s.carouselTheme));
-  if (!s.clock.nightEnabled && !s.clock.sunEnabled && !wgNeedsClock(s) && !themeOnScreen) return;
+  // The calendar can say nothing without the date: it waits for the clock
+  // before its first download.
+  const bool calendarInUse = WITH_CALENDAR &&
+      (s.mode == MODE_CALENDAR || (s.mode == MODE_CAROUSEL && s.carouselCalendar));
+  if (!s.clock.nightEnabled && !s.clock.sunEnabled && !wgNeedsClock(s) && !themeOnScreen && !calendarInUse)
+    return;
   if (!s_ntpStarted || s.clock.tzPosix != s_armedTz) clockBegin(s);
 }
 

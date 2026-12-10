@@ -45,3 +45,13 @@ if python3 -c 'import dateutil' 2>/dev/null; then
 else
   echo "diff_rrule: skipped (python3-dateutil not installed)"
 fi
+
+# The ESP8266 starts SNTP only for what needs the clock (Clock.cpp,
+# clockReapply): the calendar must be one of them, or it waits for the clock
+# forever when night mode and the sun are off (found on a device).
+if grep -q "calendarInUse" src/Clock.cpp &&
+   grep -E "!themeOnScreen && !calendarInUse" src/Clock.cpp >/dev/null; then
+  echo "clock wiring: the calendar starts SNTP"
+else
+  echo "FAIL clock wiring: clockReapply does not start SNTP for the calendar"; exit 1
+fi
