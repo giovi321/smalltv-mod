@@ -145,20 +145,27 @@ __attribute__((noinline)) bool Package::findManifest(uint32_t& offset, uint32_t&
 // the manifest parse: on the ESP8266 that parse needs most of the 4 KiB loop
 // stack, and the other phases' locals are dead by then.
 bool Package::load(Theme& theme, std::string& error) {
-  if (!readIndex(error)) return false;
   uint32_t manifestAt = 0, manifestLength = 0;
-  if (!findManifest(manifestAt, manifestLength)) {
-    error = "Missing theme.json";
-    return false;
-  }
+  if (!openManifest(manifestAt, manifestLength, error)) return false;
   // Parsed straight from the package: a copy of the manifest in RAM could
   // by itself exceed what the ESP8266 has free next to a running theme.
   EntryManifest json(source_, manifestAt, manifestLength);
   Theme candidate;
-  if (!parseTheme(json, candidate, error) || !checkSpec(candidate, error) || !checkAssets(candidate, error) ||
+  if (!parseTheme(json, candidate, error) || !checkSpec(candidate.spec, error) || !checkAssets(candidate, error) ||
       !loadFonts(candidate, error)) return false;
   theme = std::move(candidate);
   error.clear();
+  return true;
+}
+// The first two steps of a load: the index, then where theme.json is. In a
+// function of its own so that another check of a package can make them in the
+// same way.
+__attribute__((noinline)) bool Package::openManifest(uint32_t& offset, uint32_t& length, std::string& error) {
+  if (!readIndex(error)) return false;
+  if (!findManifest(offset, length)) {
+    error = "Missing theme.json";
+    return false;
+  }
   return true;
 }
 // One number per load of any package (it wraps after 65,536 loads): a slot filled
@@ -282,8 +289,8 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
 // which firmware it needs. (Firmware up to 3.1.1 refuses any STI2 image, and
 // up to 3.3.0 any font, with "Invalid or truncated .stheme package", before
 // it reads the manifest.) Every entry counts, also one that no layer uses.
-bool Package::checkSpec(const Theme& theme, std::string& error) const {
-  if (theme.spec >= 2 || firstCompressed_ == NoSlot) return true;
+bool Package::checkSpec(uint8_t spec, std::string& error) const {
+  if (spec >= 2 || firstCompressed_ == NoSlot) return true;
   const Run* run = runOf(firstCompressed_);
   const bool font = run && run->kind == Run::Font;
   std::string path(run ? run->pathLength : 0, '\0');
@@ -298,25 +305,31 @@ bool Package::checkSpec(const Theme& theme, std::string& error) const {
 // a package that fails asset validation leaves any previously loaded theme
 // untouched.
 __attribute__((noinline)) bool Package::checkAssets(Theme& candidate, std::string& error) const {
-  for (size_t i = 0; i < candidate.layers.size(); ++i) {
-    auto& l = candidate.layers[i];
-    const std::string field = "layers[" + std::to_string(i) + "].source: ";
-    if (l.type != LayerType::Image && l.type != LayerType::Animation) continue;
-    for (unsigned frame = 0; frame < l.frames; ++frame) {
-      Entry e;
-      const size_t slot = slotOf(assetPath(l, frame));
-      if (slot == NoSlot || !describe(slot, e) || !e.stride) {
-        error = field + "missing asset: " + assetPath(l, frame);
-        return false;
-      }
-      if (l.type == LayerType::Image) {
-        // A picture is at most 240 on a side (the check in readIndex()), so both fit the layer's bytes.
-        l.width = static_cast<uint8_t>(e.width);
-        l.height = static_cast<uint8_t>(e.height);
-      } else if (l.width != e.width || l.height != e.height) {
-        error = field + "frame dimensions do not match width/height: " + assetPath(l, frame);
-        return false;
-      }
+  for (size_t i = 0; i < candidate.layers.size(); ++i)
+    if (!checkLayerAssets(i, candidate.layers[i], error)) return false;
+  return true;
+}
+// The pictures of one layer (layer number `index`), against the package: every
+// frame must be there, an animation's frames must have the layer's width and
+// height, and a picture layer takes its size from its picture. Out of line,
+// so that a caller that has one layer at a time can make the same check:
+// load() runs it for every layer after the parse (checkAssets()).
+__attribute__((noinline)) bool Package::checkLayerAssets(size_t index, Layer& l, std::string& error) const {
+  if (l.type != LayerType::Image && l.type != LayerType::Animation) return true;
+  for (unsigned frame = 0; frame < l.frames; ++frame) {
+    Entry e;
+    const size_t slot = slotOf(assetPath(l, frame));
+    if (slot == NoSlot || !describe(slot, e) || !e.stride) {
+      error = "layers[" + std::to_string(index) + "].source: missing asset: " + assetPath(l, frame);
+      return false;
+    }
+    if (l.type == LayerType::Image) {
+      // A picture is at most 240 on a side (the check in readIndex()), so both fit the layer's bytes.
+      l.width = static_cast<uint8_t>(e.width);
+      l.height = static_cast<uint8_t>(e.height);
+    } else if (l.width != e.width || l.height != e.height) {
+      error = "layers[" + std::to_string(index) + "].source: frame dimensions do not match width/height: " + assetPath(l, frame);
+      return false;
     }
   }
   return true;
@@ -596,29 +609,41 @@ __attribute__((noinline)) bool Package::loadFonts(Theme& candidate, std::string&
     auto& l = candidate.layers[i];
     if (l.type != LayerType::Text || !l.font) continue;
     if (glyphs_.empty()) glyphs_.resize(GlyphSlots);
-    ThemeFont& font = candidate.fonts[l.font - 1];
-    const std::string path = "fonts/" + font.name + ".stf";
-    const size_t slot = slotOf(path);
-    const Run* run = slot == NoSlot ? nullptr : runOf(slot);
-    const uint32_t offset = run ? offsets_[slot] : 0;
-    uint8_t h[12];
-    if (!run || run->kind != Run::Font || !source_.read(offset, h, 12)) {
-      error = "layers[" + std::to_string(i);
-      appendFlash(error, missingFont);
-      error += path;
-      return false;
-    }
-    l.size = h[4];
-    if (!font.advances.empty()) continue;
-    font.first = h[6];
-    font.fallback = h[8];
-    font.advances.assign(h[7], 0);
-    Reader reader(source_, offset + 12, offset + 12 + 8u * h[7]);
-    for (uint8_t& advance : font.advances) {
-      uint8_t g[8];
-      for (uint8_t& byte : g) if (!reader.byte(byte)) return false;
-      advance = g[2];
-    }
+    if (!checkLayerFont(i, l, candidate, error)) return false;
+  }
+  return true;
+}
+// The font of one text layer (layer number `index`), against the package: the
+// font file must be in it, the layer takes the font's line height as its size,
+// and the glyph advances are read, once for each font, at its first layer. (The
+// glyph data itself was checked whole when the index was read, readIndex(), for
+// every font file in the package.) Out of line, like checkLayerAssets():
+// load() runs it for every layer in loadFonts(). A layer with no package font
+// passes.
+__attribute__((noinline)) bool Package::checkLayerFont(size_t index, Layer& l, Theme& theme, std::string& error) const {
+  if (l.type != LayerType::Text || !l.font) return true;
+  ThemeFont& font = theme.fonts[l.font - 1];
+  const std::string path = "fonts/" + font.name + ".stf";
+  const size_t slot = slotOf(path);
+  const Run* run = slot == NoSlot ? nullptr : runOf(slot);
+  const uint32_t offset = run ? offsets_[slot] : 0;
+  uint8_t h[12];
+  if (!run || run->kind != Run::Font || !source_.read(offset, h, 12)) {
+    error = "layers[" + std::to_string(index);
+    appendFlash(error, missingFont);
+    error += path;
+    return false;
+  }
+  l.size = h[4];
+  if (!font.advances.empty()) return true;
+  font.first = h[6];
+  font.fallback = h[8];
+  font.advances.assign(h[7], 0);
+  Reader reader(source_, offset + 12, offset + 12 + 8u * h[7]);
+  for (uint8_t& advance : font.advances) {
+    uint8_t g[8];
+    for (uint8_t& byte : g) if (!reader.byte(byte)) return false;
+    advance = g[2];
   }
   return true;
 }

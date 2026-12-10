@@ -141,6 +141,12 @@ for s in 26x12 32x12 32x20 32x28 32x36 32x40 32x50 32x55 32x60 32x64 32x65 26x12
   SERIES="$SERIES /tmp/smalltv-oom-$s.stheme"
 done
 BUNDLED="examples/themes/pixel-room.stheme examples/themes/live-status.stheme examples/themes/terminal-ops.stheme"
+# What Package::load() answers (the verdict and the error text) for 126 made-up packages, pinned from the loader as it was
+# before its per-layer checks became functions of their own; and that the bundled themes and this series load.
+c++ -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_package_verdicts.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-verdicts-tests
+PINS="examples/themes/pixel-room.stheme=pixel-room examples/themes/live-status.stheme=live-status examples/themes/terminal-ops.stheme=terminal-ops examples/themes/bebas-clock.stheme=bebas-clock"
+for s in $SERIES; do PINS="$PINS $s=oom-test"; done
+/tmp/smalltv-theme-verdicts-tests $PINS
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
 /tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED

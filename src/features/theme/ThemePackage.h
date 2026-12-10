@@ -104,7 +104,12 @@ class Package : public Assets {
   bool describe(size_t slot, Entry& entry) const;
   bool findManifest(uint32_t& offset, uint32_t& length) const;
   bool readIndex(std::string& error);
-  bool checkSpec(const Theme& theme, std::string& error) const;
+  bool openManifest(uint32_t& offset, uint32_t& length, std::string& error);
+  bool checkSpec(uint8_t spec, std::string& error) const;
   bool checkAssets(Theme& theme, std::string& error) const;
+  // The checks of one layer that load() makes after its parse (checkAssets(),
+  // loadFonts()): the same functions give a package's verdict for any caller.
+  bool checkLayerAssets(size_t index, Layer& layer, std::string& error) const;
+  bool checkLayerFont(size_t index, Layer& layer, Theme& theme, std::string& error) const;
 };
 }
