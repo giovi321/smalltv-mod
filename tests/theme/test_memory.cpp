@@ -1251,15 +1251,32 @@ static void testShowRules() {
   assert(sky.loadLargest <= LargestBlockBudget);
 }
 
-// The layer limit (THEME_MAX_LAYERS, default 32). The 5,120 B load budget cannot
+// The peak heap of a load that is refused for having too many layers: the scan
+// has walked the whole `layers` array by then, and has kept a byte range for
+// the layers it will not use (the vector of ranges grows by doubling).
+static size_t refusedPeak(size_t layers) {
+  const std::string json = showManifest(ShowShape{int(layers), 0, 0, 1}, "weather.temperature", false);
+  Theme theme;
+  std::string error;
+  live = peak = largest = 0;
+  counting = true;
+  const bool ok = parseTheme(json, theme, error);
+  counting = false;
+  assert(!ok && error.find("at most") != std::string::npos);
+  return peak;
+}
+
+// The layer limit (THEME_MAX_LAYERS, default 40). The 5,120 B load budget cannot
 // hold for ordinary layers at 31 or 32 of them on main already (the sky-shaped
-// theme above is 8 KB before its first rule), so a raised cap is held to what it
+// theme above is 8 KB before its first rule), so the cap is held to what it
 // can keep: no single request over the largest-block budget however many layers
 // there are, and what one more layer costs. The load peak is printed.
 //   expected: EXPECTED_MAX_LAYERS says what the build under test must have
-//   (the header defines THEME_MAX_LAYERS itself when the build does not).
+//   (the header defines THEME_MAX_LAYERS itself when the build does not). The
+//   limit is 40 unless the build sets it: run.sh also builds this test with
+//   -DTHEME_MAX_LAYERS=32 -DEXPECTED_MAX_LAYERS=32.
 #ifndef EXPECTED_MAX_LAYERS
-#define EXPECTED_MAX_LAYERS 32
+#define EXPECTED_MAX_LAYERS 40
 #endif
 static void testLayerCap() {
   assert(MaxLayers == size_t(EXPECTED_MAX_LAYERS));
@@ -1303,6 +1320,20 @@ static void testLayerCap() {
   std::string error;
   assert(!parseTheme(showManifest(ShowShape{int(MaxLayers) + 1, 0, 0, 1}, "weather.temperature", false), theme, error));
   assert(error == "layers: expected an array of at most " + std::to_string(MaxLayers) + " layers");
+  // What that refused load costs. The scan keeps the byte ranges of the layers it
+  // can keep (at most the cap), however long the array is: 2 more layers, or 40
+  // more, must not cost another byte. The figure is pinned for the two limits the
+  // suite builds (32 and 40): 2,128 B at 32 and 2,256 B at 40. The vector of ranges
+  // grows by doubling: at 32 it holds 32 entries (one block), at 40 it holds 40
+  // entries in a block of 64. A scan that kept one range more would make the vector
+  // grow from 32 to 64 entries at 32 (2,256 B there, 128 B more); at 40 both hold 64
+  // entries, so only the 32 build sees the difference.
+  const size_t refused = refusedPeak(MaxLayers + 1);
+  fprintf(stderr, "refused at %zu layers (one over the cap): load peak %zu B; at %zu layers: %zu B; at %zu layers: %zu B\n",
+          MaxLayers + 1, refused, MaxLayers + 2, refusedPeak(MaxLayers + 2), MaxLayers + 40, refusedPeak(MaxLayers + 40));
+  assert(refusedPeak(MaxLayers + 2) == refused && refusedPeak(MaxLayers + 40) == refused);
+  if (MaxLayers == 32) assert(refused == 2128);
+  if (MaxLayers == 40) assert(refused == 2256);
 }
 
 // A field's `decimals` (spec 2) is one byte in the field's record, and the
@@ -1939,14 +1970,23 @@ static void testSlotsCounted() {
   expectEstimate("1 picture layer, 3 texts", footprint(pictureManifest(1, 3), true, 0));
   expectEstimate("5 picture layers, 10 texts", footprint(pictureManifest(5, 10), true, 0));
   expectEstimate("all picture layers", footprint(pictureManifest(int(MaxLayers), 0), true, 0));
-  // 32 picture layers hold 648 B more than 32 rectangles (one block of 32 slots). (Not text layers
-  // any more: those have a list of their own, one string each.)
-  assert(MaxLayers != 32 || footprint(kindsManifest(std::string(32, 'p')), true, 0).measured - footprint(kindsManifest(std::string(32, 's')), true, 0).measured == 648);
+  // MaxLayers picture layers hold more than MaxLayers rectangles by one block of MaxLayers slots:
+  // 648 B at 32, 808 B at 40 (20 B a slot, 4 B of header, whole blocks of 8). The two
+  // pinned values are written out; any other limit is held to the rule that gives them.
+  // (Not text layers any more: those have a list of their own, one string each.)
+  {
+    const size_t slotBlock = footprint(kindsManifest(std::string(MaxLayers, 'p')), true, 0).measured - footprint(kindsManifest(std::string(MaxLayers, 's')), true, 0).measured;
+    assert(slotBlock == (MaxLayers * sizeof(AssetSlot) + 4 + 7) / 8 * 8);
+    if (MaxLayers == 32) assert(slotBlock == 648);
+    if (MaxLayers == 40) assert(slotBlock == 808);
+  }
   // The heap charge of N slots written out: 20 bytes each, 4 bytes of header,
-  // whole blocks of 8: 1 -> 24, 5 -> 104, 8 -> 168, 32 -> 648.
+  // whole blocks of 8: 1 -> 24, 5 -> 104, 8 -> 168, 32 -> 648, 40 -> 808.
+  // A case with more layers than the build allows is not run (the 32 build).
   const struct { int layers, pictures; size_t charge; } cases[] = {
-      {7, 1, 24}, {15, 5, 104}, {20, 8, 168}, {32, 2, 48}, {32, 32, 648}, {32, 31, 624}, {6, 6, 128}};
+      {7, 1, 24}, {15, 5, 104}, {20, 8, 168}, {32, 2, 48}, {32, 32, 648}, {32, 31, 624}, {6, 6, 128}, {40, 40, 808}};
   for (const auto& c : cases) {
+    if (size_t(c.layers) > MaxLayers) continue;
     const SlotMeasure with = slotMeasure(slotPackage(c.layers, c.pictures, false));
     const SlotMeasure without = slotMeasure(slotPackage(c.layers, c.pictures, true));
     ++estimateCases;

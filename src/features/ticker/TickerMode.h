@@ -24,6 +24,7 @@ class TickerMode : public DisplayMode {
 
   uint8_t  curPage_ = 0;
   uint32_t lastRotate_ = 0;
+  uint32_t tryMs_ = 0;              // when stocksInit() last tried to take the price block
   uint32_t renderedLastOk_ = 0xFFFFFFFF;
   bool     renderedError_ = false;
   bool     needRender_ = true;

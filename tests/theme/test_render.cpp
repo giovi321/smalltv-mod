@@ -103,10 +103,11 @@ static void testRoundedRectRendering() {
 }
 // A theme with as many layers as the build allows renders, every layer on its
 // own asset handle (render() keeps one handle per layer on the stack, sized by
-// MaxLayers); one more layer than that is refused. Built with the default limit
-// and with -DTHEME_MAX_LAYERS=40 (tests/theme/run.sh).
+// MaxLayers); one more layer than that is refused. The limit is 40 unless the
+// build sets THEME_MAX_LAYERS: built with the default limit and with
+// -DTHEME_MAX_LAYERS=32 -DEXPECTED_MAX_LAYERS=32 (tests/theme/run.sh).
 #ifndef EXPECTED_MAX_LAYERS
-#define EXPECTED_MAX_LAYERS 32
+#define EXPECTED_MAX_LAYERS 40
 #endif
 static void testLayerCapRendering() {
   assert(MaxLayers==size_t(EXPECTED_MAX_LAYERS));

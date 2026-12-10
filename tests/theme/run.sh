@@ -59,15 +59,17 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 # EXPECT_FLOAT_JSON makes the build fail if that flag is missing.
 c++ -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -DEXPECT_FLOAT_JSON=1 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_validation.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validation-float-tests
 /tmp/smalltv-theme-validation-float-tests
-# The layer limit raised to 40 (THEME_MAX_LAYERS): exactly 40 layers load and 41
-# are refused with the limit named; a 40-layer theme renders; the object-file and
-# stack checks in check_layer_limit.sh. EXPECTED_MAX_LAYERS says what the test
-# build must have, so a flag that does not reach the header fails the test.
-c++ -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=40 -DEXPECTED_MAX_LAYERS=40 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_validation.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validation-40-tests
-/tmp/smalltv-theme-validation-40-tests
-c++ -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=40 -DEXPECTED_MAX_LAYERS=40 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_render.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-render-40-tests
-/tmp/smalltv-theme-render-40-tests
-sh tests/theme/check_layer_limit.sh 40
+# The layer limit is 40 by default (THEME_MAX_LAYERS): the builds above, with no
+# flag, hold exactly 40 layers and refuse 41 with the limit named, and a 40-layer
+# theme renders. A build may set a lower limit: here the old release value, 32
+# (-DTHEME_MAX_LAYERS=32), with the same tests. EXPECTED_MAX_LAYERS says what the
+# test build must have, so a flag that does not reach the header fails the test.
+# The object-file and stack checks are in check_layer_limit.sh.
+c++ -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=32 -DEXPECTED_MAX_LAYERS=32 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_validation.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validation-32-tests
+/tmp/smalltv-theme-validation-32-tests
+c++ -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=32 -DEXPECTED_MAX_LAYERS=32 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_render.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-render-32-tests
+/tmp/smalltv-theme-render-32-tests
+sh tests/theme/check_layer_limit.sh 32
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -I".pio/libdeps/smalltv_esp32_8mb/GFX Library for Arduino/src" tests/theme/check_example.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-example-check
 /tmp/smalltv-theme-example-check examples/themes/pixel-room.stheme
 /tmp/smalltv-theme-example-check examples/themes/terminal-ops.stheme
@@ -92,28 +94,24 @@ c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 
 c++ -m32 -std=c++11 -fsyntax-only -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_memory.cpp 2>&1 | grep -q 'malign-double' || { echo "the memory test builds without -malign-double"; exit 1; }
 c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_memory.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-memory-tests
 /tmp/smalltv-theme-memory-tests
-# The same at the raised layer limit: the largest block stays in its budget, what
-# one more layer costs stays in its bound, and the load peak is printed.
-c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=40 -DEXPECTED_MAX_LAYERS=40 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_memory.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-memory-40-tests
-/tmp/smalltv-theme-memory-40-tests
+# The same with the limit lowered to 32 (the old release value): the largest
+# block stays in its budget, what one more layer costs stays in its bound, and
+# the load peak is printed.
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=32 -DEXPECTED_MAX_LAYERS=32 -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_memory.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-memory-32-tests
+/tmp/smalltv-theme-memory-32-tests
 # The Wi-Fi reserve: the largest test package must leave less than the
 # reserve, so it is refused. It was the 32 x 128 package (32 layers of 128
 # characters), with the 31 x 128 one; since a layer's text, scroll schedule
 # and box moved out of its state or got smaller (#183) those two leave a little
 # more than the reserve at the high end of the model, so the package is now the
-# one of 40 layers of 128 characters, in the build that allows 40 layers (the
-# generator takes 32 at most: it is told 40 here). Since the heap buffers moved
+# one of 40 layers of 128 characters, which the default build (40 layers) loads
+# (the generator takes 40 at most). Since the heap buffers moved
 # off the static RAM (#139, #141) the 32 x 65 package of the #132 report
 # leaves about 8 KB and is let through (DeviceFreeLow in test_memory.cpp).
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-32x128.stheme 32 128
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-31x128.stheme 31 128
-python3 -c "
-import sys
-sys.path.insert(0, 'tools')
-import make_oom_theme as m
-m.MAX_LAYERS = 40
-open('/tmp/smalltv-oom-40x128.stheme', 'wb').write(m.build(40, 128))"
-/tmp/smalltv-theme-memory-40-tests --below-reserve /tmp/smalltv-oom-40x128.stheme
+python3 tools/make_oom_theme.py /tmp/smalltv-oom-40x128.stheme 40 128
+/tmp/smalltv-theme-memory-tests --below-reserve /tmp/smalltv-oom-40x128.stheme
 # The check before the engine builds a theme (#132): the estimate of what the
 # engine adds, against what it adds, for the measurement series (26 x 12 up to
 # 32 x 65, and 26 x 128 up to 32 x 128) and the bundled themes; the packages
@@ -126,7 +124,7 @@ for s in 26x12 32x12 32x20 32x28 32x36 32x40 32x50 32x55 32x60 32x64 32x65 26x12
 done
 BUNDLED="examples/themes/pixel-room.stheme examples/themes/live-status.stheme examples/themes/terminal-ops.stheme"
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
-/tmp/smalltv-theme-memory-40-tests --refused /tmp/smalltv-oom-40x128.stheme
+/tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
 # The theme list and delete with a short heap (UP26): the 32 x 65, 26 x 128 and
 # 32 x 12 packages from the series above, with the heap capped at what a device

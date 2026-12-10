@@ -29,20 +29,22 @@ There are eight envs: six published images, the loader, and `smalltv_noupdate`, 
 pio run -e smalltv_lean
 ```
 
-The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap, so a byte of static dropped is a byte the heap gains. Measured after 3.12.0, with the feature buffers below on the heap:
+The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap, so a byte of static dropped is a byte the heap gains. Measured on 3.15.3 with the feature buffers below on the heap, and the ticker's prices (#204) and the notification items too:
 
 | Build | Static RAM | Heap gained |
 |-------|-----------|-------------|
-| `smalltv` | 48,288 B | baseline |
-| `smalltv_lean` | 41,048 B | 7,240 B |
+| `smalltv` | 46,404 B | baseline |
+| `smalltv_lean` | 38,744 B | 7,660 B |
 
 Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image.
 
-Three more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
+Five more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
 
+- the ticker's prices (2,752 B, 8 symbols of 344 B), while the ticker is the mode or ticked in the carousel, or is what runs (a saved mode the image does not have, or a carousel with no page ticked). `stocksInit()` takes the block at boot and at a settings save, and a save that switches the ticker off gives it back. If there is no room, the screen and `/api/status` say `ticker: no memory` and the ticker tries again once a second. Static RAM of `smalltv` fell from 49,344 B to 46,628 B with the prices alone, and to 46,404 B with the notification items below too
 - the radar's aircraft list and TLS session (about 1 KB), while the radar is the mode or ticked in the carousel
 - the MQTT `WiFiClient`, the broker snapshot and the topic buffers (672 B), together with the MQTT client above
 - the usage mascot's 400-byte diff buffer, from the first time the mascot is drawn until a save switches the usage page off
+- the notification items (the overlay on screen and the queue behind it, 234 B on the ESP8266), from the request that starts an overlay until the last one has expired. A request that finds no room answers HTTP 503
 
 Both ESP8266 images keep Arduino_GFX's YCbCr lookup tables (6,804 bytes) in flash instead of DRAM. The library declares them as plain `static const` arrays, which the ESP8266 copies into DRAM, and its virtual `writeYCbCrPixels` keeps them although the firmware never calls it. `tools/patch_gfx_ycbcr.py`, a `pre:` script of the ESP8266 envs, patches the installed library before each build: the tables get `PROGMEM` and the function reads them with `pgm_read_word`. The script checks the hash of each file first and stops the build if the library is not the pinned 1.6.9, so a version bump needs the patch reviewed. CI checks that no table is left in DRAM (`python3 tools/ci_checks.py ycbcr`).
 
@@ -59,15 +61,15 @@ The seven `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0
 | Flag | Drops | Static RAM saved on the ESP8266 |
 |------|-------|--------------------------------|
 | `WITH_THEME=0` | Theme clocks | 5,340 B |
-| `WITH_TICKER=0` | The stock and crypto ticker | 3,284 B |
+| `WITH_TICKER=0` | The stock and crypto ticker | 644 B |
 | `WITH_HA=0` | Home Assistant screens over MQTT | 1,124 B |
 | `WITH_RADAR=0` | The plane radar | 372 B |
 | `WITH_USAGE=0` | The Claude usage meter and its mascot | 768 B |
-| `WITH_NOTIFY=0` | Notification overlays | 1,048 B |
+| `WITH_NOTIFY=0` | Notification overlays | 824 B |
 | `WITH_RAIN=0` | The rain radar | not measured |
 | `WITH_CALENDAR=0` | The calendar screen | not measured |
 
-Each figure is one flag measured on its own against the 48,288-byte standard build above. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: the three flags of the lean image save 7,232 B one by one, and lean saves 7,240 B. The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
+Each figure is one flag measured on its own against the standard build of its time. The `WITH_TICKER=0` and `WITH_NOTIFY=0` figures were measured again on 3.15.3 with the ticker's prices and the notification items on the heap (46,404 B standard build against 45,756 B and 45,576 B). `WITH_TICKER=0` was 3,360 B with the prices still static (49,344 B against 45,984 B), and `WITH_NOTIFY=0` was 1,044 B with the items still static (49,344 B against 48,300 B). The other figures date from 3.12.0 (48,288 B standard build) and were not measured again. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: on 3.12.0 the three flags of the lean image saved 7,232 B one by one, and lean saved 7,240 B (on 3.15.3 lean saves 7,660 B). The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
 
 Every feature is guarded at the module level, so dropping one removes its code, its settings handling and its web UI tab. The tab disappears because `/api/config` reports the compiled-in features and the UI hides what is missing, so a slim build needs no separate web UI.
 
@@ -83,7 +85,7 @@ Set them in an env's `build_flags` in `platformio.ini`, or pass them through `PL
 |------|--------|
 | `-D FW_VERSION_SUFFIX=\"-fork\"` | The label the device shows becomes `3.7.0-fork` instead of `3.7.0`. |
 | `-D FW_NO_GITHUB_UPDATE` | The GitHub self-update is left out of the image. |
-| `-D THEME_MAX_LAYERS=<n>` | The most layers a theme may have. The default is 32, and without the flag the image is the same as before. `<n>` is a plain decimal number from 1 to 255, so it can raise the limit or lower it (see below). |
+| `-D THEME_MAX_LAYERS=<n>` | The most layers a theme may have. The default is 40, and without the flag the image is the same as the one with `=40`. `<n>` is a plain decimal number from 1 to 255, so it can raise the limit or lower it (see below). |
 
 The version suffix is for display only. `FW_VERSION` in `src/config.h` stays the plain release number. The suffix goes into `FW_VERSION_FULL` (`src/BuildInfo.h`), which is shown in the `version` field of `/api/status`, on the serial line, on the boot screen and in the `ver` entry of the mDNS record (builds with the usage meter). The update check compares `FW_VERSION`, so the suffix never changes a version comparison, and the crash record keeps the plain number in its 16-byte field.
 
@@ -97,7 +99,7 @@ The manual firmware upload in the System tab is not affected.
 
 `smalltv_noupdate` is a ready-made env for the second flag: it extends `smalltv` and adds `-D FW_NO_GITHUB_UPDATE`. CI builds it on every run so the option keeps compiling, and `tests/buildflags/check_images.py` checks that its image holds none of the download code. It is not a release image and has no release asset. For your own fork, copy the pattern: an env that extends `smalltv` and interpolates `${env:smalltv.build_flags}` before adding the flags.
 
-`THEME_MAX_LAYERS` sets the theme layer limit. Release images allow 32 layers, and a package with more layers does not load on them. Write `<n>` as a plain decimal number, with no leading zero and no `0x`. The build refuses anything else (`=040` would be octal 32 to the compiler, and `=0x28` hex 40), and the packer's tools refuse it too. See [A higher layer limit](/smalltv-mod/features/themes/#a-higher-layer-limit-build-flag) for the cost per layer and for `SMALLTV_THEME_MAX_LAYERS`, which tells the packer the limit of your build.
+`THEME_MAX_LAYERS` sets the theme layer limit. Release images allow 40 layers (3.16.0 and before: 32), and a package with more layers does not load on them. The default is 40, and without the flag the image is the same as the one with `=40`. Write `<n>` as a plain decimal number, with no leading zero and no `0x`. The build refuses anything else (`=040` would be octal 32 to the compiler, and `=0x28` hex 40), and the packer's tools refuse it too. See [The layer limit](/smalltv-mod/features/themes/#the-layer-limit-build-flag) for the cost per layer and for `SMALLTV_THEME_MAX_LAYERS`, which tells the packer the limit of your build.
 
 ## The smalltv_loader env
 

@@ -32,6 +32,7 @@ The answers are:
 - `{"ok":true,"queued":N}` for an accepted request, where `N` is how many other overlays are waiting behind this one
 - HTTP 400 for a request naming a type, animation or colour that does not exist
 - HTTP 429 for a request that arrived at a full queue with nothing less important in it to displace. A script can tell this "retry in a moment" case from a bad request, and back off and retry
+- HTTP 503 with `{"ok":false,"error":"notify: no memory"}` when the device had no free heap for the overlay at that moment. Nothing was shown or queued, and the same request can be sent again; it is not a bad request and the queue was not full. The notification items are taken from the heap when an idle panel is armed and given back when the last overlay is gone, so this can only happen to a request that starts a new run, never to a repeat or a queued one
 - HTTP 400 with a plain-text reason, not JSON, for a request with no body or a body that is not valid JSON. A script should check the status code before parsing the response
 
 ## Types set the defaults

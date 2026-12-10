@@ -614,8 +614,10 @@ class ManifestScanner {
     }
   }
   // Records every element's byte range, objects or not, so parseTheme()
-  // reports a non-object layer exactly as before. Ranges stop at 33: one
-  // more than allowed is enough to report "too many layers".
+  // reports a non-object layer exactly as before. Ranges are kept for the
+  // layers that are kept, at most MaxLayers: the count refuses a longer array
+  // (parseHeader checks `layerCount` first), so a range past the limit is
+  // never read.
   bool layers() {
     if (!take('[')) return false;
     layout_.layersFound = true;
@@ -633,7 +635,7 @@ class ManifestScanner {
       if (at('{')) {
         if (!layer(index)) return false;
       } else if (!value()) return false;
-      if (layout_.layerRanges.size() <= MaxLayers) layout_.layerRanges.push_back({begin, input_.position()});
+      if (layout_.layerRanges.size() < MaxLayers) layout_.layerRanges.push_back({begin, input_.position()});
       ++layout_.layerCount;
       ++index;
       space();
@@ -1220,7 +1222,7 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
       t.data.push_back(std::move(data));
     }
   }
-  // ---- layers: 0 to MaxLayers (32 by default), drawn back to front in array order ----
+  // ---- layers: 0 to MaxLayers (40 by default), drawn back to front in array order ----
   if (!scan.layersFound || scan.layerCount > MaxLayers) return r.fail("layers", "expected an array of at most " SMALLTV_STRINGIFY(THEME_MAX_LAYERS) " layers");
   return true;
 }

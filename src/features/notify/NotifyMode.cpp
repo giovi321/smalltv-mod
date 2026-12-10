@@ -1,5 +1,6 @@
 #include "NotifyMode.h"
 #include <Arduino_GFX_Library.h>
+#include <new>
 #include <stdlib.h>
 #include <string.h>
 #include "Gfx.h"
@@ -83,11 +84,13 @@ static bool parseColor(const char* s, uint16_t* out) {
 
 void NotifyMode::drawLabelBand(bool full) {
   Arduino_GFX* gfx = gfxDev();
-  if (!gfx || !cur_.label[0]) return;
-  const uint16_t accent = gfxTint(cur_.color);
+  if (!gfx || !armed_) return;   // the items exist only while armed_
+  const NotifyItem& cur = items_[0];
+  if (!cur.label[0]) return;
+  const uint16_t accent = gfxTint(cur.color);
 
   if (!scrollW_) {   // fits on the line: static, and only ever on a full repaint
-    if (full) gfxDrawCentered(cur_.label, NOTIFY_LABEL_Y, NOTIFY_LABEL_SIZE, accent);
+    if (full) gfxDrawCentered(cur.label, NOTIFY_LABEL_Y, NOTIFY_LABEL_SIZE, accent);
     return;
   }
 
@@ -97,8 +100,8 @@ void NotifyMode::drawLabelBand(bool full) {
   // previous position rather than needing the band cleared first.
   const int span = scrollW_ + NOTIFY_SCROLL_GAP_PX;
   const int x = NOTIFY_TEXT_PAD - scrollX_;
-  drawAt(gfx, cur_.label, x, NOTIFY_LABEL_Y, NOTIFY_LABEL_SIZE, accent, C_BLACK);
-  drawAt(gfx, cur_.label, x + span, NOTIFY_LABEL_Y, NOTIFY_LABEL_SIZE, accent, C_BLACK);
+  drawAt(gfx, cur.label, x, NOTIFY_LABEL_Y, NOTIFY_LABEL_SIZE, accent, C_BLACK);
+  drawAt(gfx, cur.label, x + span, NOTIFY_LABEL_Y, NOTIFY_LABEL_SIZE, accent, C_BLACK);
 
   // The glyphs cover their own cells and nothing else, so the runs between and
   // around the two copies are cleared separately as the text slides out of them.
@@ -110,12 +113,13 @@ void NotifyMode::drawLabelBand(bool full) {
 
 void NotifyMode::draw(bool full) {
   Arduino_GFX* gfx = gfxDev();
-  if (!gfx) return;
+  if (!gfx || !armed_) return;   // the items exist only while armed_
+  const NotifyItem& cur = items_[0];
 
-  const NotifyAnimEntry& a = notify_anim_table[cur_.anim];
+  const NotifyAnimEntry& a = notify_anim_table[cur.anim];
   const int aw = notifyAnimW(a), ah = notifyAnimH(a);
-  const bool labelled = cur_.label[0] != '\0';
-  const bool titled   = cur_.title[0] != '\0';
+  const bool labelled = cur.label[0] != '\0';
+  const bool titled   = cur.title[0] != '\0';
 
   // Reserve only the lines there is text for, so dropping the title gives the
   // animation the room back instead of leaving a gap.
@@ -126,12 +130,12 @@ void NotifyMode::draw(bool full) {
   const int cell = min(TFT_WIDTH / aw, (TFT_HEIGHT - band) / ah);
   const int x0 = (TFT_WIDTH - aw * cell) / 2;
   const int y0 = (TFT_HEIGHT - band - ah * cell) / 2;
-  const uint16_t accent = gfxTint(cur_.color);
+  const uint16_t accent = gfxTint(cur.color);
 
   if (full) {
     gfx->fillScreen(C_BLACK);
     if (titled) {
-      gfxDrawCentered(cur_.title,
+      gfxDrawCentered(cur.title,
                       labelled ? NOTIFY_LABEL_Y - NOTIFY_LINE_H - NOTIFY_LINE_GAP
                                : NOTIFY_LABEL_Y,
                       NOTIFY_LABEL_SIZE, accent);
@@ -173,16 +177,18 @@ void NotifyMode::copyText(char* dst, size_t cap, const char* src) {
 }
 
 void NotifyMode::startItem(const NotifyItem& it) {
-  cur_ = it;
+  // Only ever called with the block in place: request() takes it before the first
+  // item of a run, advance() is called from service() while armed_.
+  items_[0] = it;
 
   // Decide once per item whether the label scrolls: it depends only on the text,
   // and gfxTextW on every frame would be wasted work.
-  const int w = gfxTextW(cur_.label, NOTIFY_LABEL_SIZE);
+  const int w = gfxTextW(items_[0].label, NOTIFY_LABEL_SIZE);
   scrollW_ = (w > NOTIFY_LABEL_AVAIL) ? w : 0;
   scrollX_ = 0;
 
   startedMs_    = millis();
-  untilMs_      = startedMs_ + (uint32_t)cur_.ttlSec * 1000UL;
+  untilMs_      = startedMs_ + (uint32_t)items_[0].ttlSec * 1000UL;
   frame_        = 0;
   frameStartMs_ = startedMs_;
   scrollStepMs_ = startedMs_ + NOTIFY_SCROLL_PAUSE_MS;
@@ -197,6 +203,7 @@ void NotifyMode::startItem(const NotifyItem& it) {
 // Sorted highest-priority-first, FIFO among equals, so inserting is a search for
 // the first entry this one outranks.
 bool NotifyMode::enqueue(const NotifyItem& it) {
+  NotifyItem* queue_ = queue();   // only called while armed_, so the block exists
   if (qCount_ >= NOTIFY_QUEUE_DEPTH) {
     // Full. Evict the last entry this one outranks or ties — the queue is
     // sorted, so that is the least important thing waiting. If everything queued
@@ -222,6 +229,7 @@ bool NotifyMode::enqueue(const NotifyItem& it) {
 
 void NotifyMode::advance() {
   if (qCount_ == 0) { retire(); return; }
+  NotifyItem* queue_ = queue();   // qCount_ > 0, so the block exists
   const NotifyItem next = queue_[0];
   for (uint8_t i = 1; i < qCount_; i++) queue_[i - 1] = queue_[i];
   qCount_--;
@@ -247,6 +255,11 @@ void NotifyMode::retire() {
   if (!armed_) return;
   lastHeldMs_ = heldMs();   // freeze before clearing armed_
   armed_ = false;
+  // The run is over, and so is its queue: owns() is false only with qCount_ == 0,
+  // and advance() retires only with an empty queue. Give the items back.
+  qCount_ = 0;
+  delete[] items_;
+  items_ = nullptr;
 }
 
 // Two requests describe the same event when they name the same preset and carry
@@ -305,18 +318,32 @@ NotifyResult NotifyMode::request(const NotifyRequest& r) {
   // endpoint is mostly used for: a session heartbeat re-firing the same waiting
   // notice every few seconds. Queueing those would hold the panel for the sum of
   // their hold times and then replay events the session has long moved past.
-  if (armed_ && sameEvent(it, cur_)) { startItem(it); return NOTIFY_ACCEPTED; }
+  if (armed_ && sameEvent(it, items_[0])) { startItem(it); return NOTIFY_ACCEPTED; }
 
   // Same for a repeat of something already waiting: refresh it where it sits
   // rather than letting a heartbeat fill the queue behind a long alert.
   for (uint8_t i = 0; i < qCount_; i++) {
-    if (sameEvent(it, queue_[i])) { queue_[i] = it; return NOTIFY_ACCEPTED; }
+    if (sameEvent(it, queue()[i])) { queue()[i] = it; return NOTIFY_ACCEPTED; }
   }
 
-  // Nothing on the panel, or something less important than this: show it now.
-  // The pre-empted overlay is dropped rather than requeued — it has already had
-  // its time on screen, and what arrived outranks it.
-  if (!armed_ || it.prio > cur_.prio) { startItem(it); return NOTIFY_ACCEPTED; }
+  // Nothing on the panel: this starts a run, and the run needs its items. They
+  // are taken here, after the request was checked, and given back by retire()
+  // when the run ends; a run already on the panel has them and a repeat, a
+  // queued item or a pre-empting one reuses the same block. Nothing is armed or
+  // written until the block is in hand, so a refusal leaves the mode as it was
+  // and the same request can be sent again. The nothrow form: this core has no
+  // exceptions, and a plain `new` that fails panics.
+  if (!armed_) {
+    items_ = new (std::nothrow) NotifyItem[NOTIFY_QUEUE_DEPTH + 1];
+    if (!items_) return NOTIFY_NO_MEMORY;
+    startItem(it);
+    return NOTIFY_ACCEPTED;
+  }
+
+  // Something less important than this is on the panel: show this now. The
+  // pre-empted overlay is dropped rather than requeued — it has already had its
+  // time on screen, and what arrived outranks it.
+  if (it.prio > items_[0].prio) { startItem(it); return NOTIFY_ACCEPTED; }
   return enqueue(it) ? NOTIFY_ACCEPTED : NOTIFY_QUEUE_FULL;
 }
 
@@ -332,7 +359,7 @@ void NotifyMode::service(const Settings& s) {
     if (!armed_) return;   // queue drained: main.cpp restores the feature below
   }
 
-  const NotifyAnimEntry& a = notify_anim_table[cur_.anim];
+  const NotifyAnimEntry& a = notify_anim_table[items_[0].anim];   // armed_ here: the block exists
   if (!primed_) {
     primed_ = true;
     draw(true);
