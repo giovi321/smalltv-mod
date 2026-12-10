@@ -1114,10 +1114,13 @@ bytes larger, the two ESP32-C2 images are 18 bytes smaller, and the other five
 images do not change.
 
 A theme that does not fit is refused by the memory check before the engine
-builds it, as before: a package of 40 text layers of 128 characters is refused
-(it leaves 520 to 2,020 bytes against the reserve of 5,120 bytes, at the low and
-the high end of the model), a package of 40 text layers of 65 characters is let
-through (it leaves 8,200 to 9,700 bytes).
+builds it, as before: a package of 40 text layers of 128 characters, each text
+ending with a token such as `{SS}`, is refused (it leaves 520 to 2,020 bytes
+against the reserve of 5,120 bytes, at the low and the high end of the model).
+The same package with no token in any text holds each text in its exact length
+and leaves 5,000 to 6,500 bytes: it is refused at the low end of the model and
+let through at the high end. A package of 40 text layers of 65 characters with
+no token is let through (it leaves 10,120 to 11,620 bytes).
 
 The packer, the native tools and the skill check against the same number. Tell
 them the limit of the firmware the package is for with the environment variable
@@ -1166,8 +1169,9 @@ small pieces. Two checks keep a theme above it:
 
 1. *Before the engine builds the theme.* The package is parsed, so the firmware
    knows how many bytes the engine is about to add: a state for every layer, and
-   one string for every text longer than 15 characters (`ThemeFootprint.h`; the
-   strings grow in steps of 15, 30, 60, 120 characters, and the estimate takes
+   one string for every text longer than 15 characters (`ThemeFootprint.h`; a
+   text with no `{` holds its length and one byte, and the string of a text with
+   a token grows in steps of 15, 30, 60, 120 characters, and the estimate takes
    the step, and the longest a `{WEEKDAY}` or `{MONTH}` can be). If the free
    heap minus that is under the reserve (5,120 B), or the largest block is
    under the parser's limit (1,536 B), the theme is refused at once, before
@@ -1236,9 +1240,12 @@ and the previous mode comes back after a select.
 `tools/make_oom_theme.py` writes test packages of any size, with an optional
 data source. Its default, 32 layers of 65 characters, is the size that crashed
 a plain 3.8.0 device (issue #132). Since #139 and #141 gave the heap about
-8.9 KB back, that package leaves about 8 KB and is let through; 32 layers of
-128 characters is the package that the first check refuses (the numbers are in
-the pull request of this check).
+8.9 KB back, that package leaves about 8 KB and is let through. 32 layers of
+128 characters was the package that the first check refused (the numbers are in
+the pull request of this check); a text with no token is built in its exact
+length now, so that package is let through, and so is 40 layers of 128
+characters at the high end of the model. What the first check still refuses is
+40 layers of 128 characters with a token at the end of each text.
 
 **Choosing a theme is saved after it has loaded.** `POST /api/themes/select`
 changes the live selection at once (the screen, `/api/themes` and

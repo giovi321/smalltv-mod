@@ -16,7 +16,10 @@
 // The estimate is an upper bound, and it is built to stay one:
 //  - Allocations are charged as umm_malloc charges them: 4 bytes of header,
 //    whole 8-byte blocks.
-//  - A text longer than 15 characters lives on the heap in a std::string built
+//  - A text with no "{" is copied as it is (expandTextWith() returns the value), so
+//    one longer than 15 characters lives on the heap in a block of its length and
+//    one byte: a 31-character text holds 32 bytes, a 61-character one 62.
+//  - A text with a token longer than 15 characters lives on the heap in a std::string built
 //    one character at a time, so its capacity grows in steps: 15, 30, 60, 120,
 //    240. A 60-character text holds 61 bytes, a 61-character one 121: the
 //    estimate takes the step, not the length. (A single append of more than 15
@@ -82,6 +85,16 @@ inline size_t expandedLengthBound(const std::string& value) {
   return length;
 }
 
+// What the heap takes for the string a text layer shows, when `value` is its text: nothing while the text fits the
+// string itself (15 characters). A text with no "{" is copied as it is, so its string holds its length and one byte
+// (one allocation); a text with a token is built one character at a time and holds the step (textCapacity()) its
+// longest expansion reaches. Of a layer's translations the one that takes the most counts, whatever language is on.
+inline size_t textHeapBytes(const std::string& value) {
+  if (value.find('{') == std::string::npos) return value.size() > 15 ? heapCharge(value.size() + 1) : 0;
+  const size_t longest = expandedLengthBound(value);
+  return longest > 15 ? heapCharge(textCapacity(longest) + 1) : 0;
+}
+
 // What a BlockList of `count` elements takes when it was reserved for exactly
 // that many (Engine::setTheme() does): a vector of blocks, and each block exactly
 // as big as it is reserved (the last one holds what is left). An empty list takes nothing.
@@ -121,12 +134,12 @@ inline size_t engineBytes(const Theme& theme) {
   for (size_t i = 0; i < layers; ++i) {
     const Layer& layer = theme.layers[i];
     if (layer.type != LayerType::Text) continue;
-    size_t longest = expandedLengthBound(layer.content);
+    size_t most = textHeapBytes(layer.content);
     for (size_t t = 0; t < layer.translationCount; ++t) {
-      const size_t other = expandedLengthBound(theme.translations[layer.firstTranslation + t].text);
-      if (other > longest) longest = other;
+      const size_t other = textHeapBytes(theme.translations[layer.firstTranslation + t].text);
+      if (other > most) most = other;
     }
-    if (longest > 15) bytes += heapCharge(textCapacity(longest) + 1);
+    bytes += most;
   }
   return bytes + heapCharge(sizeof(Rect));   // update() returns the whole canvas as one rectangle
 }
