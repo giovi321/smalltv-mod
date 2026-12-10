@@ -108,12 +108,27 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=3
 # and box moved out of its state or got smaller (#183) those two leave a little
 # more than the reserve at the high end of the model, so the package is now the
 # one of 40 layers of 128 characters, which the default build (40 layers) loads
-# (the generator takes 40 at most). Since the heap buffers moved
+# (the generator takes 40 at most; the texts of that package end with a token
+# since #205, see below). Since the heap buffers moved
 # off the static RAM (#139, #141) the 32 x 65 package of the #132 report
 # leaves about 8 KB and is let through (DeviceFreeLow in test_memory.cpp).
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-32x128.stheme 32 128
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-31x128.stheme 31 128
-python3 tools/make_oom_theme.py /tmp/smalltv-oom-40x128.stheme 40 128
+# A text with no token holds exactly its text since #205 (item 6), so 40 plain
+# layers of 128 characters leave about 6.5 KB at the high end of the model, over
+# the reserve: that package is let through (the plain one, written next to it).
+# What is still the worst package is the same layers with a token at the end of
+# each text ("{SS}", valid in spec 1): a text with a token grows in steps as it
+# did, 128 characters hold 240 bytes. The package below is that one.
+python3 tools/make_oom_theme.py /tmp/smalltv-oom-40x128-plain.stheme 40 128
+python3 -c "
+import json, sys
+sys.path.insert(0, 'tools')
+import make_oom_theme as m
+manifest = m.manifest(40, 128)
+for layer in manifest['layers']:
+    layer['value'] = layer['value'][:124] + '{SS}'
+open('/tmp/smalltv-oom-40x128.stheme', 'wb').write(m.pack([('theme.json', json.dumps(manifest, separators=(',', ':')).encode())]))"
 /tmp/smalltv-theme-memory-tests --below-reserve /tmp/smalltv-oom-40x128.stheme
 # The check before the engine builds a theme (#132): the estimate of what the
 # engine adds, against what it adds, for the measurement series (26 x 12 up to
