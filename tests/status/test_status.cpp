@@ -79,6 +79,7 @@ static std::string reference(const Case& c) {
   o["ip"] = std::string(d.ip);
   o["rssi"] = d.rssi;
   if (d.wifiFail[0]) o["wifiFail"] = d.wifiFail;
+  if (d.wifiDrop[0]) o["wifiDrop"] = d.wifiDrop;
   o["heap"] = d.heap;
   o["maxblk"] = d.maxblk;
   o["contstk"] = d.contstk;
@@ -192,6 +193,7 @@ static std::vector<Case> cases() {
   Case full("full", true, true);
   full.d.updateMsg = "update failed: HTTP \"404\"";
   full.d.wifiFail = "wrong password\n(try again)";
+  full.d.wifiDrop = "2 since boot; last 117 s, 12 tries, signal lost (200)";
   full.d.ssid = "caf\xc3\xa9 \"WiFi\" \\ 5G";
   full.d.rssi = -91;
   full.d.heap = 4294967295u;
