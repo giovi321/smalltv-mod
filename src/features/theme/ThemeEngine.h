@@ -328,8 +328,20 @@ class ManifestSource {
   virtual size_t size() const = 0;
   virtual bool read(size_t offset, char* out, size_t count) = 0;
 };
+// Shown each layer of a manifest by parseTheme(), in order, right after the
+// layer is parsed and its JSON is freed (Package::validate()). `theme` is the
+// theme so far: its data sources and fonts, as a load has them, and the layer
+// itself as theme.layers[0]. With a LayerCheck the layers are not kept: each is
+// dropped after the call, the next one takes its place, and `out` holds the
+// theme with the last one only, so the heap holds one layer, not all of them.
+class LayerCheck {
+ public:
+  virtual void layer(size_t index, Layer& layer, Theme& theme) = 0;
+ protected:
+  ~LayerCheck() = default;
+};
 bool parseTheme(const std::string& json, Theme& out, std::string& error);
-bool parseTheme(ManifestSource& json, Theme& out, std::string& error);
+bool parseTheme(ManifestSource& json, Theme& out, std::string& error, LayerCheck* check = nullptr);
 // Where the bytes of a fetched reply come from while it is parsed (the
 // ArduinoJson reader interface, so the parse takes them as they arrive and the
 // reply is never held whole in memory). read() gives one byte or -1 at the

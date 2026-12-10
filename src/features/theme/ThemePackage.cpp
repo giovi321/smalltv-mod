@@ -157,9 +157,49 @@ bool Package::load(Theme& theme, std::string& error) {
   error.clear();
   return true;
 }
-// The first two steps of a load: the index, then where theme.json is. In a
-// function of its own so that another check of a package can make them in the
-// same way.
+// What validate() does with each layer as its manifest is read: the checks
+// that load() makes after its parse, checkLayerAssets() and checkLayerFont(),
+// the same functions. load() reports the first fault of its parse, then the
+// spec, then the first picture fault, then the first font fault, whatever the
+// order of the layers; so the answer of a layer is only kept, and validate()
+// gives them in that order when the whole manifest has parsed. A picture fault
+// ends the checks (load() stops there too); a font fault ends the font checks.
+class Package::Checks : public LayerCheck {
+ public:
+  explicit Checks(Package& package) : package_(package) {}
+  void layer(size_t index, Layer& l, Theme& theme) override {
+    if (assetsFailed) return;
+    // Both checks write `error` only when they fail: it holds the first font fault until a picture fault
+    // (which comes first in load()) replaces it. A font whose advances could not be read fails with no text.
+    if (!package_.checkLayerAssets(index, l, error)) assetsFailed = true;
+    else if (!fontFailed && !package_.checkLayerFont(index, l, theme, error)) fontFailed = true;
+  }
+  std::string error;
+  bool assetsFailed = false, fontFailed = false;
+ private:
+  Package& package_;
+};
+__attribute__((noinline)) bool Package::validate(ThemeSummary& summary, std::string& error) {
+  uint32_t manifestAt = 0, manifestLength = 0;
+  if (!openManifest(manifestAt, manifestLength, error)) return false;
+  EntryManifest json(source_, manifestAt, manifestLength);
+  Checks checks(*this);
+  Theme candidate;   // without layers: parseTheme() drops each one after `checks` has seen it
+  if (!parseTheme(json, candidate, error, &checks) || !checkSpec(candidate.spec, error)) return false;
+  if (checks.assetsFailed || checks.fontFailed) {
+    error.swap(checks.error);
+    return false;
+  }
+  // swap(), not a move: a call, where a move of a string is a sequence of its own.
+  summary.spec = candidate.spec;
+  summary.id.swap(candidate.id);
+  summary.name.swap(candidate.name);
+  summary.author.swap(candidate.author);
+  summary.version.swap(candidate.version);
+  return true;
+}
+// The first two steps of a load and of any other check of a package: the
+// index, then where theme.json is. In one function so that they cannot differ.
 __attribute__((noinline)) bool Package::openManifest(uint32_t& offset, uint32_t& length, std::string& error) {
   if (!readIndex(error)) return false;
   if (!findManifest(offset, length)) {
@@ -311,9 +351,10 @@ __attribute__((noinline)) bool Package::checkAssets(Theme& candidate, std::strin
 }
 // The pictures of one layer (layer number `index`), against the package: every
 // frame must be there, an animation's frames must have the layer's width and
-// height, and a picture layer takes its size from its picture. Out of line,
-// so that a caller that has one layer at a time can make the same check:
-// load() runs it for every layer after the parse (checkAssets()).
+// height, and a picture layer takes its size from its picture. Out of line and
+// shared: load() runs it for every layer after the parse (checkAssets()),
+// validate() for each layer as the manifest is read, so the two give the same
+// answer and the same text.
 __attribute__((noinline)) bool Package::checkLayerAssets(size_t index, Layer& l, std::string& error) const {
   if (l.type != LayerType::Image && l.type != LayerType::Animation) return true;
   for (unsigned frame = 0; frame < l.frames; ++frame) {
@@ -617,9 +658,8 @@ __attribute__((noinline)) bool Package::loadFonts(Theme& candidate, std::string&
 // font file must be in it, the layer takes the font's line height as its size,
 // and the glyph advances are read, once for each font, at its first layer. (The
 // glyph data itself was checked whole when the index was read, readIndex(), for
-// every font file in the package.) Out of line, like checkLayerAssets():
-// load() runs it for every layer in loadFonts(). A layer with no package font
-// passes.
+// every font file in the package.) Out of line and shared with validate(), like
+// checkLayerAssets(). A layer with no package font passes.
 __attribute__((noinline)) bool Package::checkLayerFont(size_t index, Layer& l, Theme& theme, std::string& error) const {
   if (l.type != LayerType::Text || !l.font) return true;
   ThemeFont& font = theme.fonts[l.font - 1];
