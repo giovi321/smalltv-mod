@@ -18,6 +18,9 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 # What a layer keeps while it runs: its own text and its own scroll schedule, found through a slot.
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_state.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-state-tests
 /tmp/smalltv-theme-layer-state-tests
+# How a text layer's string is built (#205, item 6): a label with no token is built once and holds exactly its text, a text with a token is built as before. 32-bit with double alignment (the allocations are counted by size).
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_text_once.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-text-once-tests
+/tmp/smalltv-theme-text-once-tests
 # What a theme draws: hashes of the frames of 70 scenarios, recorded before the Layer record was made smaller (issue #183, pull request 3).
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_frames.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-frames-tests
 /tmp/smalltv-theme-layer-frames-tests
