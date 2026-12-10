@@ -22,6 +22,9 @@
 #if WITH_RADAR
 #include "RadarClient.h"
 #endif
+#if WITH_CALENDAR
+#include "CalClient.h"
+#endif
 #if WITH_RAIN
 #include "RainClient.h"
 #include "RainMode.h"
@@ -303,6 +306,7 @@ static void handleGetConfig() {
   feat["usage"]  = (bool)WITH_USAGE;
   feat["radar"]  = (bool)WITH_RADAR;
   feat["rain"]   = (bool)WITH_RAIN;
+  feat["calendar"] = (bool)WITH_CALENDAR;
   feat["ha"]     = (bool)WITH_HA;
   feat["theme"]  = (bool)WITH_THEME;
   // WireGuard is a per-chip decision rather than a per-feature one: it is
@@ -538,6 +542,26 @@ static void handleStatus() {
   }
   smalltv::writeStatusRain(out, rn);
 #endif
+#if WITH_CALENDAR
+  {
+    smalltv::StatusCalendar cs;
+    const CalState& c = calState();
+    char calStage[48];
+    strncpy_P(calStage, calStageName(c.stage), sizeof calStage - 1);
+    calStage[sizeof calStage - 1] = 0;
+    cs.stage = calStage;
+    cs.error = c.error;
+    calEvents(cs.shown);
+    cs.http = c.http;
+    cs.bytes = c.bytes;
+    cs.fetchMs = c.fetchMs;
+    cs.events = c.events;
+    cs.unsupported = c.unsupported;
+    if (c.lastTryMs) { cs.hasTried = true; cs.triedAgo = (millis() - c.lastTryMs) / 1000; }
+    if (c.lastOkMs)  { cs.hasOk = true;    cs.okAgo    = (millis() - c.lastOkMs) / 1000; }
+    smalltv::writeStatusCalendar(out, cs);
+  }
+#endif
   smalltv::writeStatusEnd(out);
   // A piece the client did not take ended the reply and gave the connection
   // up; otherwise the web server writes the last chunk (a chunked reply only:
@@ -762,6 +786,9 @@ static void handleRefresh() {
 #endif
 #if WITH_RAIN
   rainForceRefresh();
+#endif
+#if WITH_CALENDAR
+  calForceRefresh();
 #endif
   server.send(200, "application/json", "{\"ok\":true}");
 }

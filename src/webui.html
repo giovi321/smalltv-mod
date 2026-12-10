@@ -63,6 +63,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
  <button data-t="usage">Clawdmeter</button>
  <button data-t="radar">Radar</button>
  <button data-t="rain">Rain</button>
+ <button data-t="calendar">Calendar</button>
  <button data-t="ha">Home Assistant</button>
  <button data-t="update">System</button>
 </nav>
@@ -123,6 +124,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
     <option value="usage">Clawdmeter</option>
     <option value="radar">Radar</option>
     <option value="rain">Rain</option>
+    <option value="calendar">Calendar</option>
     <option value="ha">Home Assistant</option>
     <option value="theme">Theme clock</option>
     <option value="carousel">Carousel (rotate modes)</option>
@@ -133,6 +135,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
     <div class="chk"><input id="carouselUsage" type="checkbox"><label>Clawdmeter</label></div>
     <div class="chk"><input id="carouselRadar" type="checkbox"><label>Radar</label></div>
     <div class="chk"><input id="carouselRain" type="checkbox"><label>Rain</label></div>
+    <div class="chk"><input id="carouselCalendar" type="checkbox"><label>Calendar</label></div>
     <div class="chk"><input id="carouselHa" type="checkbox"><label>Home Assistant</label></div>
     <div class="chk"><input id="carouselTheme" type="checkbox"><label>Theme clock</label></div>
    </div>
@@ -412,6 +415,29 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
   </div>
  </section>
 
+ <!-- CALENDAR (feature) -->
+ <section id="calendar" class="tab">
+  <div class="card"><h2>Calendar feed</h2>
+   <label>Source</label>
+   <select id="calSource" onchange="calSourceChanged()"><option value="0">iCalendar feed (.ics link)</option><option value="1">Webhook (JSON)</option></select>
+   <label>Address</label>
+   <input id="calUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://...">
+   <div class="chk"><input id="calUrlClear" type="checkbox"><label>Clear the stored address</label></div>
+   <small class="hint" id="calUrlHint"></small>
+   <small class="hint" id="calIcsHint">A calendar's private iCal link (Google: <i>Secret address in iCal format</i>; iCloud: public calendar link; Nextcloud; Outlook). <code>webcal://</code> works. The link is kept like a password: never shown back here. <b>ESP8266 boards need a plain-HTTP relay for an <code>https://</code> link</b> (<code>tools/calendar-relay</code>).</small>
+   <small class="hint" id="calHookHint" style="display:none">A GET answering <code>{"events":[{"start":...,"end":...,"title":"...","location":"...","allDay":false}]}</code>, at most 4 KB; times in Unix seconds or ISO 8601. See the Calendar page of the docs.</small>
+  </div>
+  <div class="card"><h2>What to show</h2>
+   <div class="row">
+    <div><label>Look ahead (days)</label><input id="calDays" type="number" min="1" max="60"></div>
+    <div><label>Refresh (s)</label><input id="calPollSec" type="number" min="300" max="3600" step="60"></div>
+   </div>
+   <div class="chk"><input id="calShowAllDay" type="checkbox"><label>All-day events</label></div>
+   <div class="chk"><input id="calShowLocation" type="checkbox"><label>Location of the next event</label></div>
+   <small class="hint">The next event large, the two after it below. Times in the device's time zone (Display tab). <span id="calStatus"></span></small>
+  </div>
+ </section>
+
  <!-- HOME ASSISTANT (feature) -->
  <section id="ha" class="tab">
   <div class="card"><h2>MQTT</h2>
@@ -502,6 +528,42 @@ function placePick(){var p=PLACES[parseInt(gv('locRes'))]; if(!p)return;
 function sunToggled(){if(gc('sunEnabled'))sc('autoBrightness',false)}
 function autoToggled(){if(gc('autoBrightness'))sc('sunEnabled',false)}
 function radarLocChanged(){var d=gc('radarUseDevice'); $('radarLat').disabled=d; $('radarLon').disabled=d}
+// calendar begin (tested by tests/calendar/test_webui.js)
+// The feed address is a secret: the device sends back only whether one is
+// set and its host, the field stays blank, and a blank field keeps it.
+function calLoad(cl){
+ sv('calSource',cl.source||0); sv('calUrl',''); sc('calUrlClear',false);
+ var cu=$('calUrl'); if(cu)cu.placeholder=cl.urlSet?'(unchanged)':'https://...';
+ var ch=$('calUrlHint'); if(ch)ch.textContent=cl.urlSet?'Set: '+(cl.urlHost||'')+' — leave blank to keep it.':'No address set.';
+ sv('calDays',cl.days||14); sv('calPollSec',cl.pollSec||900);
+ sc('calShowAllDay',cl.showAllDay!==false); sc('calShowLocation',cl.showLocation!==false);
+ calSourceChanged();
+}
+function calCollect(){
+ var cl={source:parseInt(gv('calSource'))||0, days:parseInt(gv('calDays'))||14,
+  pollSec:parseInt(gv('calPollSec'))||900, showAllDay:gc('calShowAllDay'), showLocation:gc('calShowLocation')};
+ var cu=gv('calUrl').trim();
+ // The device keeps 512 characters at most: a longer address is not sent, and says so.
+ if(cu.length>512){var ch=$('calUrlHint'); if(ch)ch.textContent='Too long (512 characters at most): not saved.'}
+ else if(cu)cl.url=cu;
+ if(gc('calUrlClear'))cl.urlClear=true;
+ return cl;
+}
+function calSourceChanged(){var w=gv('calSource')==='1',a=$('calIcsHint'),b=$('calHookHint');
+ if(a)a.style.display=w?'none':''; if(b)b.style.display=w?'':'none'}
+function calLine(c){
+ if(!c)return '';
+ var t=c.stage||'idle';
+ if(c.stage==='ok'||c.stage==='feed too large, read in part')t+=', '+(c.shown||0)+' shown';
+ if(c.events)t+=', '+c.events+' events read';
+ if(c.unsupported)t+=', '+c.unsupported+' rules not supported';
+ if(c.http&&c.http!==200)t+=', HTTP '+c.http;
+ if(c.bytes)t+=', '+Math.round(c.bytes/1024)+' KB';
+ if(c.fetchMs)t+=' in '+(c.fetchMs/1000).toFixed(1)+' s';
+ if(c.okAgo!=null)t+=', updated '+fmtUp(c.okAgo)+' ago';
+ return esc(t);
+}
+// calendar end
 function rainLocChanged(){var d=gc('rainUseDevice'); $('rainLat').disabled=d; $('rainLon').disabled=d}
 // The line under the schedule, from the settings (c) and the status reply (s).
 // null: the schedule is off, leave the hint alone. s.bl is the backlight level
@@ -585,8 +647,8 @@ var TZMAP={
 function fillTz(){var s=$('tz');if(!s)return;var keys=Object.keys(TZMAP).filter(function(k){return k!==''});
  keys.sort();s.innerHTML='<option value="">UTC</option>'+keys.map(function(k){return '<option value="'+k+'">'+k+'</option>'}).join('');}
 
-var MODEOPT={ticker:'stocks',usage:'usage',radar:'radar',rain:'rain',ha:'ha',theme:'theme'};
-var CAROPT={ticker:'carouselTicker',usage:'carouselUsage',radar:'carouselRadar',rain:'carouselRain',ha:'carouselHa',theme:'carouselTheme'};
+var MODEOPT={ticker:'stocks',usage:'usage',radar:'radar',rain:'rain',calendar:'calendar',ha:'ha',theme:'theme'};
+var CAROPT={ticker:'carouselTicker',usage:'carouselUsage',radar:'carouselRadar',rain:'carouselRain',calendar:'carouselCalendar',ha:'carouselHa',theme:'carouselTheme'};
 function hideFeat(name){
  var b=document.querySelector('nav button[data-t="'+name+'"]'); if(b)b.remove();
  var sec=$(name); if(sec)sec.remove();
@@ -609,7 +671,7 @@ function setGain(id,lab,v){var n=(v!=null?v:100);sv(id,n);var e=$(lab);if(e)e.te
 function resetColors(){setGain('rGain','rgVal',100);setGain('gGain','ggVal',100);setGain('bGain','bgVal',100);
  toast('Gains reset — press Save settings to apply')}
 function loadConfig(){return j('/api/config').then(function(c){C=c;
- var f=c.features||{}; ['ticker','usage','radar','rain','ha'].forEach(function(k){if(f[k]===false)hideFeat(k)});
+ var f=c.features||{}; ['ticker','usage','radar','rain','calendar','ha'].forEach(function(k){if(f[k]===false)hideFeat(k)});
  // WireGuard is only built for the chips with room for it; drop the card otherwise
  if(f.theme!==true){hideFeat('theme');var tc=$('themeCard');if(tc)tc.remove()}else{loadThemes()}
  if(f.wireguard===false){var wc=$('wgCard'); if(wc)wc.remove()}
@@ -653,7 +715,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('sunRise',ck.sunRise!=null?ck.sunRise:60); sv('sunSet',ck.sunSet!=null?ck.sunSet:60); sv('sunOverlap',ck.sunOverlap||0);
  $('mode').value=c.mode||'stocks'; modeChanged();
  sv('carouselSec',c.carouselSec||30);
- sc('carouselTicker',c.carouselTicker!==false); sc('carouselUsage',c.carouselUsage!==false); sc('carouselRadar',c.carouselRadar!==false); sc('carouselRain',c.carouselRain===true);
+ sc('carouselTicker',c.carouselTicker!==false); sc('carouselUsage',c.carouselUsage!==false); sc('carouselRadar',c.carouselRadar!==false); sc('carouselRain',c.carouselRain===true); sc('carouselCalendar',c.carouselCalendar===true);
  sc('carouselHa',c.carouselHa!==false); sc('carouselTheme',c.carouselTheme===true);
  // HA / MQTT slice
  var h=c.ha||{};
@@ -705,6 +767,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('rainUiScale',rn.uiScale!=null?rn.uiScale:1);
  sv('rainWind',rn.wind||0);
  sv('rainWindUnit',rn.windUnit||0);
+ calLoad(c.calendar||{});
  var au=c.auth||{};
  sv('authUser',au.user||'admin'); authShow(!!au.passSet);
  var ap=$('apPass'); if(ap){ap.value='';ap.placeholder=c.apPassSet?'(unchanged)':'(open)';}
@@ -891,6 +954,7 @@ function collect(){
    wind:parseInt(gv('rainWind'))||0, windUnit:parseInt(gv('rainWindUnit'))||0};
   o.rain=rn;
  }
+ if($('calendar'))o.calendar=calCollect();
  return o;
 }
 function saveAll(){var bad=authProblem();if(bad){toast(bad);return}
@@ -1016,8 +1080,10 @@ function showStatus(s){
   (themeNote(s.themeError)?kv('Theme',themeNote(s.themeError)):'')+
   (s.lastCrash?kv('Last crash',crashLine(s.lastCrash)+' <a href="#" onclick="clearCrash();return false">clear</a>'):'')+
   ((s.wg&&s.wg.compiledIn)?kv('VPN',s.wg.held?'held':(s.wg.up?'up':(s.wg.enabled?'connecting':'off'))):'')+
-  (s.radar?kv('Radar',radarLine(s.radar)):'');
+  (s.radar?kv('Radar',radarLine(s.radar)):'')+
+  (s.calendar?kv('Calendar',calLine(s.calendar)):'');
  var wgs=$('wgStatus'); if(wgs)wgs.textContent=wgLine(s.wg);
+ var cst=$('calStatus'); if(cst)cst.innerHTML=s.calendar?'<br>Status: '+calLine(s.calendar):'';
  var tb=$('tickBox');
  if(tb){var h='';(s.tickers||[]).forEach(function(t){
   var c=t.error?'var(--red)':(t.valid?'var(--acc)':'var(--mut)');

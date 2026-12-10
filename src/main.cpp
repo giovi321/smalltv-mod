@@ -44,6 +44,9 @@
 #if WITH_RAIN
 #include "RainMode.h"
 #endif
+#if WITH_CALENDAR
+#include "CalMode.h"
+#endif
 #if WITH_HA
 #include "HaBoot.h"
 #include "HaMode.h"
@@ -65,6 +68,9 @@ static DisplayMode* kModes[] = {
 #endif
 #if WITH_RAIN
   &g_rainMode,
+#endif
+#if WITH_CALENDAR
+  &g_calMode,
 #endif
 #if WITH_HA
   &g_haMode,
@@ -89,6 +95,9 @@ static bool carouselHas(const Settings& s, const DisplayMode* m) {
     case MODE_RADAR:  return s.carouselRadar;
 #if WITH_RAIN
     case MODE_RAIN:   return s.carouselRain;
+#endif
+#if WITH_CALENDAR
+    case MODE_CALENDAR: return s.carouselCalendar;
 #endif
 #if WITH_HA
     case MODE_HA:     return s.carouselHa;

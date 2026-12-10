@@ -2,3 +2,6 @@
 #pragma once
 #include <stdint.h>
 #define pgm_read_byte(p) (*(const uint8_t*)(p))
+#ifndef PROGMEM
+#define PROGMEM
+#endif

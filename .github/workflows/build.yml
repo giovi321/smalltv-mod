@@ -179,6 +179,15 @@ jobs:
       - name: Test rain frame set
         run: sh tests/rain/run.sh
 
+      # The calendar screen: the streamed iCalendar reader (chunking, folding,
+      # zones, recurrence against python-dateutil, overrides, garbage), the
+      # settings slice with its secret address, and the webhook contract.
+      - name: Test calendar
+        run: |
+          pip install python-dateutil==2.9.0.post0
+          sh tests/calendar/run.sh
+          node tests/calendar/test_webui.js
+
       # The mDNS library copy in lib/: a response is handled one record at a
       # time (peak: one record alive), and _parseResponse uses that loop.
       - name: Test mDNS answer handling
