@@ -2115,6 +2115,55 @@ static void testStateLists() {
   assert(listFailures == 0);
 }
 
+// ---- A label with no token holds exactly its text (#205, item 6) ----
+//
+// The engine copies a text with no "{" as it is: its string takes the length and one byte, in one allocation, not
+// the steps of a string that grew a character at a time (15, 30, 60, 120, 240). A text with a token keeps the steps.
+// Each case holds a number worked out by hand: what one more label of `length` characters adds over a label of 4
+// (which lives in the string itself), as the engine holds it and as engineBytes() says it.
+static void testPlainTextRoom() {
+  const Footprint word = footprint(textManifest(1, [](int) { return std::string(4, 'w'); }), true, 0);
+  for (size_t length : {size_t(15), size_t(16), size_t(17), size_t(29), size_t(30), size_t(31), size_t(32), size_t(59), size_t(60), size_t(61), size_t(100), size_t(128)}) {
+    const Footprint f = footprint(textManifest(1, [&](int) { return std::string(length, 'p'); }), true, 0);
+    const long room = length > 15 ? long(heapCharge(length + 1)) : 0;
+    expectBytes(("1 label of " + std::to_string(length) + ": the engine adds").c_str(), long(f.measured) - long(word.measured), room);
+    expectBytes(("1 label of " + std::to_string(length) + ": the estimate adds").c_str(), long(f.predicted) - long(word.predicted), room);
+  }
+  // 8 labels of 31 characters: 8 strings of 32 bytes (charged 40), where the steps made them 61 (charged 72).
+  const Footprint eight = footprint(textManifest(8, [](int) { return std::string(31, 'e'); }), true, 0);
+  const Footprint eightWords = footprint(textManifest(8, [](int) { return std::string(4, 'w'); }), true, 0);
+  expectBytes("8 labels of 31: the engine adds", long(eight.measured) - long(eightWords.measured), 8 * 40);
+  expectBytes("8 labels of 31: the estimate adds", long(eight.predicted) - long(eightWords.predicted), 8 * 40);
+  // 8 labels of 128 characters: 8 strings of 129 bytes (charged 136), where the steps made them 241 (charged 248).
+  const Footprint longest = footprint(textManifest(8, [](int) { return std::string(128, 'l'); }), true, 0);
+  expectBytes("8 labels of 128: the engine adds", long(longest.measured) - long(eightWords.measured), 8 * 136);
+  expectBytes("8 labels of 128: the estimate adds", long(longest.predicted) - long(eightWords.predicted), 8 * 136);
+  // Every length from 1 to 128, one label and eight: never under, and at most 8 bytes over.
+  for (size_t length = 1; length <= 128; ++length) {
+    expectTight(("1 plain label of " + std::to_string(length)).c_str(), footprint(textManifest(1, [&](int) { return std::string(length, 'a'); }), true, 0));
+    expectTight(("8 plain labels of " + std::to_string(length)).c_str(), footprint(textManifest(8, [&](int) { return std::string(length, 'a'); }), true, 0));
+  }
+  // A text with a token is estimated as before: 8 texts of 26 characters and names are bounded at 36 (a string of 60,
+  // charged 72), and held at 30 or 60 as the clock leaves them.
+  const Footprint token = footprint(textManifest(8, [](int) { return std::string("{HH}:{MM}:{SS} {WEEKDAY} {MONTH} {DD}"); }, 2), true, 0);
+  expectBytes("8 texts with tokens: the estimate adds", long(token.predicted) - long(eightWords.predicted), 8 * 72);
+  expectEstimate("8 texts with tokens", token, 8);
+  // Plain and token texts side by side, and translations of both kinds in one layer: never under whichever is shown.
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"mix\",\"name\":\"Mix\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  const std::string plain61(61, 'u'), plain20(20, 'v'), plain31(31, 'w');
+  json += "{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"size\":16,\"color\":\"#ffffff\",\"value\":{\"en\":\"" + plain31 + "\",\"pt\":\"" + plain20 +
+          "{MONTH}\",\"es\":\"" + plain61 + "\",\"fr\":\"x\",\"de\":\"" + plain20 + "{WEEKDAY}\",\"it\":\"" + plain31 + "\"}},";
+  json += "{\"id\":\"b\",\"type\":\"text\",\"x\":0,\"y\":20,\"size\":16,\"color\":\"#ffffff\",\"value\":{\"en\":\"" + plain20 + "{WEEKDAY} {MONTH}\",\"pt\":\"" +
+          std::string(40, 'z') + "\"}},";
+  json += "{\"id\":\"c\",\"type\":\"text\",\"x\":0,\"y\":40,\"size\":16,\"color\":\"#ffffff\",\"value\":\"" + plain31 + "\"},";
+  json += "{\"id\":\"d\",\"type\":\"text\",\"x\":0,\"y\":60,\"size\":16,\"color\":\"#ffffff\",\"value\":\"" + plain20 + "{YYYY}\"}]}";
+  for (uint8_t language = 0; language < 6; ++language)
+    expectEstimate(("plain and token texts, language " + std::to_string(language)).c_str(), footprint(json, true, language), 4);
+  if (listFailures) fprintf(stderr, "plain text room: %d cases failed\n", listFailures);
+  assert(listFailures == 0);
+}
+
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);   // a failed assert must not eat the table above it
   // --estimate <package>...: the estimate against what the engine adds to each
@@ -2135,9 +2184,12 @@ int main(int argc, char** argv) {
   // --refused <package>...: the check before the build refuses each package, at
   // the high end of what the device leaves free (so a refusal is certain).
   // --accepted <package>...: it lets each package through at the low end.
+  // --accepted-high <package>...: it lets each package through at the high end
+  // (a package that is refused at the low end and let through at the high one).
   // The largest block is taken as ample: it is the pure check's own test.
   const bool refused = argc > 2 && strcmp(argv[1], "--refused") == 0;
-  if (refused || (argc > 2 && strcmp(argv[1], "--accepted") == 0)) {
+  const bool acceptedHigh = argc > 2 && strcmp(argv[1], "--accepted-high") == 0;
+  if (refused || acceptedHigh || (argc > 2 && strcmp(argv[1], "--accepted") == 0)) {
     // The block limit is the parser's (ThemeMode::ParseLargestBlock, 1,536 B;
     // test_margin.cpp holds the value). The block passed below is always ample.
     const MarginLimits limits{uint32_t(WifiReserveFreeHeap), 1536};
@@ -2148,7 +2200,7 @@ int main(int argc, char** argv) {
       // the check is that plus what the engine then adds (counted as the
       // device charges it), so what the theme leaves is what the model says,
       // less any excess in the estimate.
-      const long freeAtCheck = freeHeapAtCheck(refused ? DeviceFreeHigh : DeviceFreeLow, u.running, u.added);
+      const long freeAtCheck = freeHeapAtCheck(refused || acceptedHigh ? DeviceFreeHigh : DeviceFreeLow, u.running, u.added);
       const bool tooBig = tooBigToBuild(uint32_t(freeAtCheck), 8192, uint32_t(u.predicted), limits);
       printf("%-36s free at the check %6ld B  predicted %5zu B  leaves %6ld B  reserve %u B  %s\n", argv[i], freeAtCheck,
              u.predicted, freeAtCheck - long(u.predicted), unsigned(WifiReserveFreeHeap), tooBig ? "refused" : "accepted");
@@ -2161,6 +2213,7 @@ int main(int argc, char** argv) {
   testEstimate();
   testSlotsCounted();
   testStateLists();
+  testPlainTextRoom();
   testPicturePathsAreNotText();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.

@@ -50,6 +50,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `githubUpdate` | Only `false`, and only in a build without the GitHub self-update |
 | `mode`, `connected`, `ssid`, `ip`, `rssi` | `sta` or `ap`, and the WiFi link |
 | `wifiFail` | When set: why the last join failed |
+| `wifiDrop` | When set (v3.17.0 or later): how often the joined network dropped since boot, and for the last drop how many seconds the link was down, how many reconnects it took and the driver's reason code |
 | `heap`, `maxblk`, `contstk` | Free heap, the largest free block, and the free loop stack on the ESP8266, in bytes |
 | `uptime`, `reset` | Seconds since boot, and the reason for the last reset |
 | `synced`, `time`, `tz`, `clockFresh` | Whether NTP ever set the clock, the local time when known, the timezone, and whether the last sync is recent |

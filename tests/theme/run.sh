@@ -18,6 +18,9 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 # What a layer keeps while it runs: its own text and its own scroll schedule, found through a slot.
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_state.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-state-tests
 /tmp/smalltv-theme-layer-state-tests
+# How a text layer's string is built (#205, item 6): a label with no token is built once and holds exactly its text, a text with a token is built as before. 32-bit with double alignment (the allocations are counted by size).
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_text_once.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-text-once-tests
+/tmp/smalltv-theme-text-once-tests
 # What a theme draws: hashes of the frames of 70 scenarios, recorded before the Layer record was made smaller (issue #183, pull request 3).
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_layer_frames.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-layer-frames-tests
 /tmp/smalltv-theme-layer-frames-tests
@@ -105,12 +108,27 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -DTHEME_MAX_LAYERS=3
 # and box moved out of its state or got smaller (#183) those two leave a little
 # more than the reserve at the high end of the model, so the package is now the
 # one of 40 layers of 128 characters, which the default build (40 layers) loads
-# (the generator takes 40 at most). Since the heap buffers moved
+# (the generator takes 40 at most; the texts of that package end with a token
+# since #205, see below). Since the heap buffers moved
 # off the static RAM (#139, #141) the 32 x 65 package of the #132 report
 # leaves about 8 KB and is let through (DeviceFreeLow in test_memory.cpp).
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-32x128.stheme 32 128
 python3 tools/make_oom_theme.py /tmp/smalltv-oom-31x128.stheme 31 128
-python3 tools/make_oom_theme.py /tmp/smalltv-oom-40x128.stheme 40 128
+# A text with no token holds exactly its text since #205 (item 6), so 40 plain
+# layers of 128 characters leave about 6.5 KB at the high end of the model, over
+# the reserve: that package is let through (the plain one, written next to it).
+# What is still the worst package is the same layers with a token at the end of
+# each text ("{SS}", valid in spec 1): a text with a token grows in steps as it
+# did, 128 characters hold 240 bytes. The package below is that one.
+python3 tools/make_oom_theme.py /tmp/smalltv-oom-40x128-plain.stheme 40 128
+python3 -c "
+import json, sys
+sys.path.insert(0, 'tools')
+import make_oom_theme as m
+manifest = m.manifest(40, 128)
+for layer in manifest['layers']:
+    layer['value'] = layer['value'][:124] + '{SS}'
+open('/tmp/smalltv-oom-40x128.stheme', 'wb').write(m.pack([('theme.json', json.dumps(manifest, separators=(',', ':')).encode())]))"
 /tmp/smalltv-theme-memory-tests --below-reserve /tmp/smalltv-oom-40x128.stheme
 # The check before the engine builds a theme (#132): the estimate of what the
 # engine adds, against what it adds, for the measurement series (26 x 12 up to
@@ -126,6 +144,8 @@ BUNDLED="examples/themes/pixel-room.stheme examples/themes/live-status.stheme ex
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
 /tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
+# The plain 40 x 128 package (no token in any text) is let through at the high end of the model since #205 (item 6): its texts hold their exact length, so the estimate is lower and the package leaves more than the reserve. At the low end it leaves a little less (5,000 B against 5,120 B) and is still refused, so this step is --accepted-high.
+/tmp/smalltv-theme-memory-tests --accepted-high /tmp/smalltv-oom-40x128-plain.stheme
 # The theme list and delete with a short heap (UP26): the 32 x 65, 26 x 128 and
 # 32 x 12 packages from the series above, with the heap capped at what a device
 # had free next to the running theme. Float JSON, as the device parses numbers.

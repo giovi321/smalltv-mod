@@ -26,3 +26,7 @@ void        netAllowRetry(bool on);
 // Last failed join, e.g. "Home: wrong password? (15)"; empty once joined.
 const char* netFailReason();
 uint16_t    netFailSeq();     // changes whenever netFailReason() does
+
+// The last drop of the joined network, e.g.
+// "2 since boot; last 117 s, 12 tries, signal lost (200)"; empty until one.
+const char* netDropText();

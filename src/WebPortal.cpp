@@ -435,6 +435,7 @@ static void handleStatus() {
   d.ip = ip.c_str();
   d.rssi = netRSSI();
   d.wifiFail = netFailReason();
+  d.wifiDrop = netDropText();
   d.heap = ESP.getFreeHeap();
   d.maxblk = platformMaxFreeBlock();     // largest contiguous block (TLS handshake needs one)
   d.contstk = platformFreeContStack();   // primary stack headroom (ESP8266)

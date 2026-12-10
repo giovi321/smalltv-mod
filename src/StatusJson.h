@@ -41,6 +41,7 @@ struct StatusData {
 #endif
   const char *mode = "", *ssid = "", *ip = "";
   const char* wifiFail = "";    // left out when empty
+  const char* wifiDrop = "";    // left out when empty
   const char* reset = "";
   const char* time = "";        // left out when empty
   const char* tz = "";
@@ -168,6 +169,7 @@ template <class Out> void writeStatusHead(Out& out, const StatusData& d) {
   member(out, PSTR(",\"ip\":"), d.ip);
   member(out, PSTR(",\"rssi\":"), d.rssi);
   if (d.wifiFail[0]) member(out, PSTR(",\"wifiFail\":"), d.wifiFail);
+  if (d.wifiDrop[0]) member(out, PSTR(",\"wifiDrop\":"), d.wifiDrop);
   member(out, PSTR(",\"heap\":"), d.heap);
   member(out, PSTR(",\"maxblk\":"), d.maxblk);
   member(out, PSTR(",\"contstk\":"), d.contstk);

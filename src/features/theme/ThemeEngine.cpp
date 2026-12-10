@@ -1806,6 +1806,9 @@ std::string expandText(const std::string& value, const tm* t, const std::vector<
 }
 static std::string expandTextWith(const std::string& value, const tm* t, const std::vector<ThemeValue>& values, const std::vector<ThemeDataSource>* data, const std::vector<ThemeValue>& device, uint8_t language) {
   if (language >= kLanguageCount) language = 0;
+  // No "{": nothing to look up, so the text is the value. A copy holds exactly its length (one allocation
+  // of length + 1 bytes over 15 characters), where a string built one character at a time grows 15, 30, 60, ...
+  if (value.find('{') == std::string::npos) return value;
   std::string out;
   for (size_t i = 0; i < value.size();) {
     if (value[i] != '{') {
@@ -2397,12 +2400,18 @@ std::vector<Rect> Engine::update(uint32_t now, const tm* time) {
       // spec 1 `device` data source with no fetched value shows "--", never
       // what the firmware supplies, and spec 1 names stay English. Only spec 2
       // rounds a field with `decimals`, which a spec 1 theme cannot have.
-      std::string text = theme_.spec >= 2 ? expandTextWith(layerText(theme_, l, language_), time, values_, &theme_.data, device_, language_) : expandText(l.content, time, values_);
-      std::string& shown = texts_[s.textSlot];
-      if (text != shown) {
-        shown = std::move(text);
-        changed = true;
-        textChanged = true;
+      // A text with no "{" reads neither the clock nor a value: it is built when the theme is installed (full_,
+      // the first update) and when the language changes (a localized layer shows another text), and not again
+      // every second.
+      const std::string& source = theme_.spec >= 2 ? layerText(theme_, l, language_) : l.content;
+      if (full_ || languageChanged_ || source.find('{') != std::string::npos) {
+        std::string text = theme_.spec >= 2 ? expandTextWith(source, time, values_, &theme_.data, device_, language_) : expandText(source, time, values_);
+        std::string& shown = texts_[s.textSlot];
+        if (text != shown) {
+          shown = std::move(text);
+          changed = true;
+          textChanged = true;
+        }
       }
     } else if (l.type == LayerType::Animation && !s.finished && (!l.frameBound || l.group)) {
       // Same milli-frame accumulator technique as scroll's ticks: elapsed_ms *
