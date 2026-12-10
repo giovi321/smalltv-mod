@@ -22,6 +22,16 @@ static volatile bool     g_assoc = false;   // associated, maybe still waiting f
 static String      g_failText;
 static uint16_t    g_failSeq = 0;           // bumped on every new failure text
 
+// The last time the joined network dropped, for /api/status: how long the
+// device was off it, how many reconnects netLoop started, and the driver's
+// first reason. The release images compile the core's own log out, so this is
+// the only place the reason shows.
+static volatile uint16_t g_dropReason = 0;  // first reason of the outage in progress
+static uint32_t    g_outageStart = 0;       // 0 = no outage in progress
+static uint16_t    g_outageTries = 0;
+static uint16_t    g_dropCount = 0;         // outages since boot
+static String      g_dropText;
+
 // Setup-mode retry: while the AP is up and nobody is on it, try the saved
 // networks again in the background (AP+STA), one at a time.
 static const uint32_t kJoinBudgetMs   = 30000;  // per network the scan can see
@@ -37,7 +47,10 @@ static bool        g_seen[MAX_WIFI_NETS];
 
 static void onStaDisconnected(uint16_t reason) {
   g_assoc = false;
-  if (reason != 8 && reason != 36) g_lastReason = reason;
+  if (reason != 8 && reason != 36) {
+    g_lastReason = reason;
+    if (g_mode == NET_STA && !g_dropReason) g_dropReason = reason;
+  }
 }
 
 #if defined(SMALLTV_FAMILY_ESP32)
@@ -90,6 +103,23 @@ static void recordFailure(const String& ssid) {
   g_failText = buf;
   g_failSeq++;
   Serial.print(F("[net] join failed, "));
+  Serial.println(buf);
+}
+
+// Called by netLoop once the link is back after an outage.
+static void noteRecovered() {
+  uint16_t r = g_dropReason;
+  char why[24];
+  strcpy_P(why, r ? reasonText(r) : PSTR("reason unknown"));
+  g_dropCount++;
+  char buf[80];
+  snprintf_P(buf, sizeof(buf), PSTR("%u since boot; last %lu s, %u tries, %s (%u)"),
+             (unsigned)g_dropCount, (unsigned long)((millis() - g_outageStart) / 1000),
+             (unsigned)g_outageTries, why, (unsigned)r);
+  g_dropText = buf;
+  g_outageStart = 0;
+  g_dropReason = 0;
+  Serial.print(F("[net] link back, "));
   Serial.println(buf);
 }
 
@@ -272,12 +302,21 @@ void netLoop() {
   // status is picked up on later passes.
   platformMdnsUpdate();
   if (WiFi.status() == WL_CONNECTED) {
+    if (g_outageStart) noteRecovered();
     g_downSince = 0;
     return;
+  }
+  if (!g_outageStart) {
+    g_outageStart = millis();
+    if (!g_outageStart) g_outageStart = 1;   // 0 means no outage
+    g_outageTries = 0;
+    Serial.print(F("[net] link lost, reason "));
+    Serial.println((unsigned)g_dropReason);
   }
   if (!g_downSince) g_downSince = millis();
   if (millis() - g_lastReconnect > 10000) {
     g_lastReconnect = millis();
+    g_outageTries++;
     if (g_cfg && g_cfg->wifiCount > 1 && millis() - g_downSince > 45000) {
       g_curNet = (int8_t)((g_curNet + 1) % g_cfg->wifiCount);
       beginJoin(g_cfg->wifi[g_curNet]);
@@ -306,4 +345,5 @@ int netRSSI() {
 
 void        netAllowRetry(bool on) { g_retryAllowed = on; }
 const char* netFailReason() { return g_failText.c_str(); }
+const char* netDropText()   { return g_dropText.c_str(); }
 uint16_t    netFailSeq()    { return g_failSeq; }

@@ -431,6 +431,7 @@ static void handleStatus() {
   d.ip = ip.c_str();
   d.rssi = netRSSI();
   d.wifiFail = netFailReason();
+  d.wifiDrop = netDropText();
   d.heap = ESP.getFreeHeap();
   d.maxblk = platformMaxFreeBlock();     // largest contiguous block (TLS handshake needs one)
   d.contstk = platformFreeContStack();   // primary stack headroom (ESP8266)
@@ -458,6 +459,11 @@ static void handleStatus() {
   // stays until the next select, install or removal of that theme.
   const String& themeRefusal = g_themeMode.refusal();
   d.themeError = themeRefusal.c_str();
+#endif
+#if WITH_TICKER
+  // Set when the ticker is in use but its price block could not be taken
+  // ("ticker: no memory"); it tries again on its next tick. Left out otherwise.
+  d.tickerError = stocksProblem() ? stocksProblem() : "";
 #endif
 
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
@@ -880,12 +886,22 @@ static void handleNotify() {
 
   // A full queue answers 429, not 400: it is the one failure worth retrying, and
   // a script cannot back off sensibly if it looks the same as a typo in "type".
+  // No heap for the items is a third answer, 503: the request was fine and the
+  // queue has room, the device was short of memory for a moment, so the same
+  // request can be sent again.
   switch (g_notifyMode.request(r)) {
     case NOTIFY_REJECTED:
       server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad request\"}");
       return;
     case NOTIFY_QUEUE_FULL:
       server.send(429, "application/json", "{\"ok\":false,\"error\":\"queue full\"}");
+      return;
+    case NOTIFY_NO_MEMORY:
+      // In flash: a literal here would sit in DRAM and take back 44 of the bytes
+      // the items no longer hold (the text is 40 B, 41 with its NUL, which the
+      // linker pads to 44; measured on `smalltv`: RAM 46,404 B against 46,448 B).
+      // PSTR is a plain string on the ESP32.
+      server.send_P(503, "application/json", PSTR("{\"ok\":false,\"error\":\"notify: no memory\"}"));
       return;
     case NOTIFY_ACCEPTED:
       break;
@@ -1092,7 +1108,14 @@ void webPortalLoop() {
   // request after a finished upload part without ABORTED and without the final
   // handler (Parsing-impl.h: a read timeout in the next form field returns false,
   // CLIENT_MUST_STOP). The latch would stay open and let the next POST /update
-  // through without a login. So it is closed before every call.
+  // through without a login. So it is closed before every call, and so are the
+  // latches of the theme install and the rain map upload (#172).
+#if WITH_THEME
+  themeWebCloseLatch();
+#endif
+#if WITH_RAIN && RAIN_MAP_SUPPORTED
+  rainMapWebCloseLatch();
+#endif
   g_updateLatch.abort();
   server.handleClient();
 

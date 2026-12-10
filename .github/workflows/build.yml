@@ -40,55 +40,48 @@ jobs:
           path: |
             ~/.platformio
             ~/.cache/pip
-          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini', '.github/workflows/build.yml') }}
+          key: pio-6.2-${{ runner.os }}-${{ hashFiles('platformio.ini', '.github/workflows/build.yml') }}
           restore-keys: |
-            pio-${{ runner.os }}-
+            pio-6.2-${{ runner.os }}-
 
-      # Pinned to 6.1.19 for the SCons it selects, and the pin has to reach TWO
-      # cores. The envs carrying a custom_sdkconfig (smalltv_c2, smalltv_esp32,
-      # and smalltv_esp32_wg through extends) rebuild the ESP-IDF libraries on a
-      # cold ~/.platformio and then re-run the Arduino compile as a child
-      # `pio run`. That child is not the pio installed below: the pioarduino
-      # platform keeps its own venv at ~/.platformio/penv with its own core, the
-      # PyPI package `pioarduino` (a fork of platformio-core), which the
-      # platform's builder/penv_setup.py installs through uv with the spec
-      # `pioarduino>=6.1.19`. pioarduino 6.2.0 reached PyPI on 2026-09-15 and
-      # hard-requires tool-scons 4.11.1, whose SCons dies at firmware.elf with
-      # "ModuleNotFoundError: No module named 'SCons.Tool.FortranCommon'"
-      # (pioarduino/platform-espressif32#529 and #531). 6.1.19 requires 4.8.1,
-      # which works. Every cold run since that date resolved to 6.2.0, which is
-      # why the green caches looked like a fossil: they predate it.
+      # Pinned, and the pin has to reach TWO cores. The envs carrying a
+      # custom_sdkconfig (smalltv_c2, smalltv_c2_sdc2, smalltv_esp32 and
+      # smalltv_esp32_wg) rebuild the ESP-IDF libraries on a cold ~/.platformio and
+      # then re-run the Arduino compile as a child `pio run`. That child is not the
+      # pio installed below: the pioarduino platform keeps its own venv at
+      # ~/.platformio/penv with its own core, the PyPI package `pioarduino` (a fork
+      # of platformio-core), installed by the platform's builder/penv_setup.py
+      # through uv. uv honours UV_CONSTRAINT, so the constraints file has to name
+      # `pioarduino` as well as `platformio`; a constraint on `platformio` alone
+      # binds nothing in that venv (#13).
       #
-      # The log line "Please wait while upgrading... Pio has been successfully
-      # upgraded to 6.2.0!" is the fork's after_upgrade notice on finding a
-      # different last_version in appstate.json. Nothing upgrades anything, so a
-      # constraint on `platformio` (runs 35156418997 and 35236058734) had nothing
-      # to bind. The constraints file has to name `pioarduino`. penv_setup.py
-      # runs uv with a copy of this job's environment and uv honours
-      # UV_CONSTRAINT, so `pioarduino>=6.1.19` resolves to 6.1.19 instead of the
-      # newest release. platformio==6.1.19 stays in the file for the pip install.
+      # 6.1.19 was pinned from 2026-09-17 to 2026-12-08, because pioarduino 6.2.0
+      # required SCons 4.11.1, which failed at firmware.elf
+      # (pioarduino/platform-espressif32#529 and #531, both fixed upstream in
+      # September). Platform 55.03.313 (Arduino core 3.3.13, which #128 waits for)
+      # requires PlatformIO Core 6.2.0 or newer, so both pins moved together. A pin
+      # is still kept, so a new release reaches CI only through a commit here.
       #
-      # When pioarduino's `stable` moves to a platform whose penv_setup asks for
-      # `pioarduino>=6.2.0` (their develop branch already does), this constraint
-      # conflicts and the build fails at "Failed to install Python dependencies
-      # into penv". That is the cue to re-test without the pin, not to drop it
-      # blind. Revisit when upstream closes #531.
+      # The two versions must report the same version string. PlatformIO keeps a
+      # checksum in .pio/build/project.checksum that includes the core's version,
+      # and a run that finds a different one deletes all of .pio/build. The
+      # platform's child run uses the pioarduino core, so with platformio 6.2.0 and
+      # pioarduino 6.2.0.post1 ("6.2.0.post1") the first ESP32 env deleted the
+      # ESP8266 images built before it. pioarduino 6.2.0 reports "6.2.0".
       #
-      # The venv is inside the cached path, so a run that installs 6.2.0 into it
-      # poisons every run that restores it: 6.2.0 then asks for scons 4.11.1 with
-      # no upgrade line in the log at all (run 35227546824). That is why the
-      # cache must never be written by a red run, and why the plain actions/cache
-      # post step, which declares post-if: success(), is the right behaviour here
-      # rather than a restore/save split.
+      # The venv is inside the cached path, so a run that installs the wrong core
+      # into it poisons every run that restores it. That is why the cache must
+      # never be written by a red run (the plain actions/cache post step declares
+      # post-if: success()), and why the cache key prefix changes with the pin.
       - name: Pin PlatformIO and the pioarduino core for every pip and uv in this job
         run: |
-          echo 'platformio==6.1.19' >  "${{ runner.temp }}/pio-constraints.txt"
-          echo 'pioarduino==6.1.19' >> "${{ runner.temp }}/pio-constraints.txt"
+          echo 'platformio==6.2.0' >  "${{ runner.temp }}/pio-constraints.txt"
+          echo 'pioarduino==6.2.0' >> "${{ runner.temp }}/pio-constraints.txt"
           echo "PIP_CONSTRAINT=${{ runner.temp }}/pio-constraints.txt" >> "$GITHUB_ENV"
           echo "UV_CONSTRAINT=${{ runner.temp }}/pio-constraints.txt" >> "$GITHUB_ENV"
 
       - name: Install PlatformIO
-        run: pip install platformio==6.1.19
+        run: pip install platformio==6.2.0
 
       # Cheap, and a mismatch is not worth a 30 minute build to find out: every
       # UPDATE_ASSET in src/config.h has to be a file the staging step below
@@ -102,7 +95,7 @@ jobs:
         run: python3 tools/gzip_webui.py --check
 
       - name: Build firmware (all targets)
-        run: pio run -e smalltv -e smalltv_lean -e smalltv_noupdate -e smalltv_c2 -e smalltv_esp32 -e smalltv_esp32_wg -e smalltv_esp32_8mb -e smalltv_loader
+        run: pio run -e smalltv -e smalltv_lean -e smalltv_noupdate -e smalltv_c2 -e smalltv_c2_sdc2 -e smalltv_esp32 -e smalltv_esp32_wg -e smalltv_esp32_8mb -e smalltv_loader
 
       # smalltv_noupdate is the build option for forks that leaves the GitHub
       # self-update out (-D FW_NO_GITHUB_UPDATE). Its image must hold none of the
@@ -110,6 +103,19 @@ jobs:
       # Prints both sizes. The image is not published: no staging line below.
       - name: Check the no-update image has no download code
         run: python3 tests/buildflags/check_images.py
+
+      # The ESP32-C2 has no atomic (A) extension. An image with amoadd.w, lr.w,
+      # sc.w and the like stops at boot with "Illegal instruction" (#173). The
+      # linked ELF is disassembled with the PlatformIO RISC-V toolchain: no
+      # atomic instruction in the code, no atomic extension in Tag_RISCV_arch.
+      - name: Check the ESP32-C2 image has no atomic instructions
+        run: python3 tests/buildflags/check_c2_isa.py
+
+      # The second ESP8684 board's image (#173) is the same build with other
+      # display pins, and it runs on the rev v2.0 chip that stops on atomics.
+      - name: Check the ESP32-C2 SDC2 image has no atomic instructions
+        run: python3 tests/buildflags/check_c2_isa.py .pio/build/smalltv_c2_sdc2/firmware.elf
+
       # Arduino_GFX keeps its YCbCr tables (6,804 B) in DRAM on the ESP8266;
       # tools/patch_gfx_ycbcr.py, a pre: script of those envs, moves them to
       # flash. Every table symbol in the ESP8266 ELFs has to be in flash, so a
@@ -216,6 +222,20 @@ jobs:
           # A check on WebPortal.cpp: the reply is framed by the request's HTTP version.
           node tests/status/test_wiring.js
 
+      # The ticker's price block on the heap only while the ticker is in use
+      # (taken, kept, given back, refused and retried), with the real client
+      # and mode code on the host, 32-bit; and the checks on the sources.
+      - name: Test ticker heap
+        run: |
+          sh tests/ticker/run.sh
+          node tests/ticker/test_wiring.js
+
+      # The notification items on the heap only while a notification is shown
+      # or queued (the ASan heap test with the real NotifyMode code, 32-bit),
+      # and the checks on the sources (test_wiring.cpp).
+      - name: Test notify heap
+        run: sh tests/notify/run.sh
+
       # Home Assistant takes its memory (screen store, MQTT client) once at
       # boot, only when a broker host is set, and stays off with a reason when
       # the heap says no. The real store and client code run on the host
@@ -271,6 +291,11 @@ jobs:
       - name: Test touch button
         run: sh tests/button/run.sh
 
+      # Long texts on the message screen are wrapped at spaces (20 characters
+      # a line at text size 2), never cut off at the edge of the display.
+      - name: Test wrapping of screen messages
+        run: sh tests/message/run.sh
+
       # One app image per target (web-UI OTA + GitHub self-update), the merged
       # factory images for first-time USB flashing of the ESP32 boards, and the
       # minimal loader used to install onto a SmallTV-ultra. Two boards get a
@@ -293,6 +318,8 @@ jobs:
           copy .pio/build/smalltv_lean/firmware.bin dist/smalltv-mod-firmware-lean.bin
           copy .pio/build/smalltv_c2/firmware.bin dist/smalltv-mod-firmware-c2.bin
           copy .pio/build/smalltv_c2/firmware.factory.bin dist/smalltv-mod-firmware-c2.factory.bin
+          copy .pio/build/smalltv_c2_sdc2/firmware.bin dist/smalltv-mod-firmware-c2-sdc2.bin
+          copy .pio/build/smalltv_c2_sdc2/firmware.factory.bin dist/smalltv-mod-firmware-c2-sdc2.factory.bin
           copy .pio/build/smalltv_esp32/firmware.bin dist/smalltv-mod-firmware-esp32.bin
           copy .pio/build/smalltv_esp32/firmware.factory.bin dist/smalltv-mod-firmware-esp32.factory.bin
           copy .pio/build/smalltv_esp32_wg/firmware.bin dist/smalltv-mod-firmware-esp32-wg.bin

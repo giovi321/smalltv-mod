@@ -7,7 +7,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 
 ## Access rules
 
-- With a web UI password set, every route needs HTTP digest auth (`curl --digest -u <user>:<password>`). The exceptions are the captive-portal probes and `POST /api/usage`, which the usage daemon calls without credentials and which only writes the numbers on the screen. Only one client at a time stays logged in, see [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-settings-page-asks-for-the-password-again)
+- With a web UI password set, every route needs HTTP digest auth (`curl --digest -u <user>:<password>`). The exceptions are the captive-portal probes and `POST /api/usage`, which the usage daemon calls without credentials and which only writes the numbers on the screen. On firmware before v3.14.2 (ESP8266) or v3.16.0 (ESP32) only one client at a time stays logged in, see [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-settings-page-asks-for-the-password-again)
 - The device answers `403 Forbidden` to a request whose `Host` header is not its IP address or hostname, and to a browser request from another site's page. Scripts and curl send no `Origin` header and are not affected. See [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-web-ui-answers-forbidden)
 - The Home Assistant, notification and theme routes exist only in builds with that feature, and answer `404` elsewhere. In a build without the usage meter, `/api/usage` and `/api/activity` answer `400`
 
@@ -35,7 +35,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `POST /update` | Manual firmware upload, one multipart file. Answers `OK` and restarts, or a plain-text error. On the ESP8266 an upload that cannot get its 4 KB buffer is refused at the start (v3.6.0 or later) |
 | `POST /api/usage` | The usage daemon's push: `{"s":29,"sr":142,"w":4,"wr":9876,"st":"normal","ok":true}`, session and weekly percent and minutes to each reset. See [Claude usage meter](/smalltv-mod/features/usage/) |
 | `POST /api/activity?state=running\|done\|idle` | The Claude Code prompt state on the usage screen (v3.4.0 or later) |
-| `POST /api/notify` | A notification overlay, see [Notifications](/smalltv-mod/features/notify/) |
+| `POST /api/notify` | A notification overlay, see [Notifications](/smalltv-mod/features/notify/). Answers 400 for a bad request, 429 for a full queue, and 503 (`notify: no memory`) when the device had no heap for the overlay: send it again |
 | `POST /api/ha/clear` | Wipes every Home Assistant screen from the device and deletes the broker's retained copies: `{"ok":true,"cleared":N,"broker":<bool>}` |
 | `GET /api/themes`, `POST /api/themes/install`, `/select`, `/delete` | Theme packages, see [Theme clocks](/smalltv-mod/features/themes/#http-api) |
 
@@ -50,12 +50,14 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `githubUpdate` | Only `false`, and only in a build without the GitHub self-update |
 | `mode`, `connected`, `ssid`, `ip`, `rssi` | `sta` or `ap`, and the WiFi link |
 | `wifiFail` | When set: why the last join failed |
+| `wifiDrop` | When set (v3.17.0 or later): how often the joined network dropped since boot, and for the last drop how many seconds the link was down, how many reconnects it took and the driver's reason code |
 | `heap`, `maxblk`, `contstk` | Free heap, the largest free block, and the free loop stack on the ESP8266, in bytes |
 | `uptime`, `reset` | Seconds since boot, and the reason for the last reset |
 | `synced`, `time`, `tz`, `clockFresh` | Whether NTP ever set the clock, the local time when known, the timezone, and whether the last sync is recent |
 | `night`, `nightHeld` | Night mode dims the screen now; the night window is active but waits for a fresh NTP sync |
 | `sun`, `bl` | Today's sunrise and sunset when the sun schedule runs, and the backlight level 0 to 255. See [Sunrise and sunset brightness](/smalltv-mod/features/sun/#seeing-what-it-does) |
 | `ha` | When set: why Home Assistant is not running as set, `memory`, `safe` or `reboot`. See [Home Assistant screens](/smalltv-mod/features/ha/#switching-it-on-and-off-needs-a-restart) |
+| `tickerError` | When set: `ticker: no memory`. The ticker is in use but the block that holds its prices could not be taken from the heap. It tries again on every tick, and the member goes away once the block is taken or the ticker is switched off. See [Timing and data](/smalltv-mod/features/ticker/#timing-and-data) |
 | `wg` | The tunnel: `compiledIn`, `enabled`, `up`, `held`, `badConfig`, and in a build with the client `stage`, `attempts`, `endpointIp` and `lastHandshake` (Unix time) |
 | `lastCrash` | When a record exists (ESP8266, v3.5.0 or later): `reason`, `fw`, the registers `exccause`, `epc` and `addr` when the chip recorded them, and `uptime` in seconds. From v3.13.0 also `heap`, `maxBlock`, `failSize`, `failAddr`, `lowHeap`, `lowBlk`, `trace` and `more`, each left out when not measured. See [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-screen-shows-crash) |
 | `fetchRefused`, `fetchLast` | Builds with theme clocks, once a theme data fetch has ended: fetches refused for memory since boot, and how the last one ended (`ok`, `refused` or `failed`) |

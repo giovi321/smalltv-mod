@@ -34,6 +34,8 @@ struct RainMapWebHooks {
 };
 
 void rainMapWebBegin(const Settings& s, const RainMapWebHooks& hooks);
+// Closes the upload's login latch; WebPortal calls it before every handleClient().
+void rainMapWebCloseLatch();
 void rainMapWebUpload(const RainMapUploadPart& part);   // POST /api/rain/map, the upload callback
 void rainMapWebPost();                                  // POST /api/rain/map, the final handler
 void rainMapWebGet();                                   // GET /api/rain/map

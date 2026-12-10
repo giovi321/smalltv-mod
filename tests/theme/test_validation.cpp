@@ -252,7 +252,7 @@ int main() {
   assert(parseTheme(json,theme,error));assert(theme.layers.size()==1 && theme.data.size()==1);
   // A repeated `layers` key keeps the last list, as ArduinoJson does for any repeated key.
   json=std::string(base);json.insert(json.find("\"layers\""),R"("layers":[{"id":"a","type":"text","x":0,"y":0,"value":"A","size":8,"color":"#ffffff"},{"id":"b","type":"text","x":0,"y":0,"value":"B","size":8,"color":"#ffffff"}],)");
-  assert(parseTheme(json,theme,error));assert(theme.layers.size()==1 && theme.layers[0].value=="{HH}:{MM}");
+  assert(parseTheme(json,theme,error));assert(theme.layers.size()==1 && theme.layers[0].content=="{HH}:{MM}");
   // Syntax errors inside a layer name the absolute byte.
   json=base;json.insert(json.find("\"size\":48")+9,",}");
   assert(!parseTheme(json,theme,error));
@@ -263,12 +263,14 @@ int main() {
   // Non-object layers and too many layers are still rejected with the same messages.
   json=base;json.insert(json.find("[{")+1,"7,");
   assert(!parseTheme(json,theme,error));assert(error=="layers[0]: expected an object");
-  // The limit is 32 layers, unless the build sets THEME_MAX_LAYERS: exactly the
+  // The limit is 40 layers, unless the build sets THEME_MAX_LAYERS: exactly the
   // limit loads, one more is refused with a message that names the limit. The
   // expected limit comes from the test build (EXPECTED_MAX_LAYERS), not from
   // THEME_MAX_LAYERS, which the header itself defines when the build does not.
+  // A build with no flag must have 40; run.sh also builds this test with the
+  // flag at 32 (-DTHEME_MAX_LAYERS=32 -DEXPECTED_MAX_LAYERS=32).
 #ifndef EXPECTED_MAX_LAYERS
-#define EXPECTED_MAX_LAYERS 32
+#define EXPECTED_MAX_LAYERS 40
 #endif
   assert(MaxLayers==EXPECTED_MAX_LAYERS);
   const std::string tooMany="layers: expected an array of at most "+std::to_string(EXPECTED_MAX_LAYERS)+" layers";

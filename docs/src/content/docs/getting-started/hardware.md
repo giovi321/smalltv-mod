@@ -1,6 +1,6 @@
 ---
 title: Hardware and variants
-description: The four supported boards (ESP8266, ESP32-C2, the classic-ESP32 NM-TV-154, and the SmallTV Pro), how to tell them apart, and the pin map for each.
+description: The supported boards (ESP8266, the two ESP32-C2 boards, the classic-ESP32 NM-TV-154, and the SmallTV Pro), how to tell them apart, and the pin map for each.
 ---
 
 Four boards share the same cube. Confirm which one you have before you flash it, because they use different chips and flash differently. All of them have the same 1.54" 240×240 ST7789 IPS panel.
@@ -15,6 +15,7 @@ Look at the board through the case vents, or open it (four clips, no glue).
 |---|---|---|
 | SmallTV (ESP8266) | an ESP8266 module, no separate USB-serial chip | over the air |
 | SmallTV (ESP32-C2) | a bare `ESP8684` chip (the ESP32-C2) and a `CH340C` USB-serial chip next to the USB-C port | over USB-C |
+| SmallTV (ESP8684, SDC2 board) | a bare `ESP8684` chip and no USB-serial chip: the USB-C port is power only. The stock update page only accepts files whose name starts with `SDC2` | over the air, through the CAW Clock installer, or over the serial pads |
 | NM-TV-154 (ESP32) | the PCB reads "NM-TV-Miner" and carries an ESP32-WROOM-32E module. Sold as an NMMiner BTC lottery miner, not as a weather clock | over USB |
 | SmallTV Pro (ESP32) | sold by GeekMagic as the "SmallTV Pro", with a capacitive touch button on top of the case. A classic ESP32 with 8 MB flash, and a USB-C port that is power only (no USB-serial chip) | over the air from the stock web UI, or over an internal UART header |
 
@@ -45,7 +46,7 @@ The product photos show each unit's stock firmware, and the screen style varies 
 | WireGuard VPN | not available on this chip |
 | Build env | `smalltv`, or `smalltv_lean` |
 
-Two images are published for this board. `smalltv-mod-firmware.bin` has every feature. `smalltv-mod-firmware-lean.bin` is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 7 KB more heap (7,240 bytes less static RAM, measured after 3.12.0). This matters only on this board: the ESP8266 shares one 80 KB arena between static allocations and the heap, and the radar and cash.ch fetches both refuse to start a TLS handshake when the heap runs short. [Which release file to download](/smalltv-mod/reference/release-assets/) covers when to pick which.
+Two images are published for this board. `smalltv-mod-firmware.bin` has every feature. `smalltv-mod-firmware-lean.bin` is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 7 KB more heap (7,660 bytes less static RAM, measured on 3.15.3). This matters only on this board: the ESP8266 shares one 80 KB arena between static allocations and the heap, and the radar and cash.ch fetches both refuse to start a TLS handshake when the heap runs short. [Which release file to download](/smalltv-mod/reference/release-assets/) covers when to pick which.
 
 ### Pin map
 
@@ -89,6 +90,41 @@ The ESP32-C2 routes SPI through the GPIO matrix, so the display pins are arbitra
 | Backlight | 18 | PWM, active-low |
 
 The pins are set in `src/board_esp32c2.h`. The panel needs SPI mode 3 and its colour order is RGB, and `src/Gfx.cpp` handles both. If red and blue look swapped on your unit, set "Colour order" to BGR in the Display tab. The board header's `TFT_BGR` is only the default the web UI starts from.
+
+### The SDC2 board
+
+![The SDC2 board in its case, running the clock-terminal theme (photo: Gablspul)](/smalltv-mod/assets/product-sdc2.jpg)
+
+A second ESP8684 SmallTV is sold in the same case. Its stock firmware calls it `SDC2`: its update page only accepts files whose name starts with `SDC2`. It has an ESP8684H (rev v2.0 on the board tested) with 4 MB embedded flash and a 26 MHz crystal, no USB-serial chip, and the same panel wired to other GPIOs. It has its own image, `smalltv-mod-firmware-c2-sdc2.bin`, built by the `smalltv_c2_sdc2` env with `-D SMALLTV_C2_SDC2`. The regular C2 image boots on it but leaves the screen dark.
+
+| Signal | GPIO | Note |
+|--------|------|------|
+| SPI CLK | 1 | |
+| SPI MOSI | 2 | |
+| DC | 0 | |
+| RST | 3 | |
+| CS | GND | tied low on the panel, not driven |
+| Backlight | 5 | PWM, active-low |
+
+The pin map comes from the CAW Clock driver for this board and is confirmed on a device ([#173](https://github.com/giovi321/smalltv-mod/issues/173)).
+
+| | |
+|---|---|
+| MCU | ESP8684H (ESP32-C2), 4 MB embedded flash, 26 MHz crystal |
+| USB-serial | none: the USB-C port is power only |
+| Regulator | 1117 3.3 V |
+| Display | 1.54" 240×240 IPS ST7789, 10-pin flex (marked `HD154010C10-V3` on one unit) |
+| PCB marking | `V1.2`, dated `2026/10/29` on one unit |
+| WireGuard VPN | included |
+| Build env | `smalltv_c2_sdc2` |
+
+![The front of the SDC2 board: the ESP8684, the 26 MHz crystal, the display connector and the power-only USB-C port (photo: ozunisemono-byte)](/smalltv-mod/assets/board-sdc2-front.jpg)
+
+The back carries test pads for every free GPIO (`EN`, `IO0` to `IO7`, `IO9`, `IO10`, `IO18`, `TXD0`, `RXD0`) and a six-pad programming header on a 2.54 mm pitch, labelled `G`, `9`, `E`, `3V3`, `TX`, `TX`. `G` is ground, `9` is `IO9` (hold it low at power-up for download mode), `E` is `EN`. Both of the last two pads are labelled `TX` on the units photographed; one of them is presumably RX, which no one has checked electrically yet, so the `TXD0` and `RXD0` test pads are the safer choice for the serial lines.
+
+![The back of the SDC2 board: the GPIO test pads and the six-pad programming header (photo: ozunisemono-byte)](/smalltv-mod/assets/board-sdc2-back.jpg)
+
+[Flashing](/smalltv-mod/getting-started/flashing/#the-sdc2-board) has both install routes.
 
 ## NM-TV-154 (classic ESP32)
 

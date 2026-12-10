@@ -26,7 +26,10 @@ static_assert(sizeof(DoubleLayoutProbe) == 16, "build this test with -m32 -malig
 #include <iostream>
 #include <iterator>
 #include <malloc.h>
+#include <map>
 #include <new>
+#include <string>
+#include <vector>
 // The Wi-Fi reserve is for the ESP8266 only (the header is empty elsewhere);
 // this test models that board.
 #define SMALLTV_FAMILY_ESP8266 1
@@ -137,6 +140,13 @@ constexpr size_t LargestBlockBudget = 1024;
 // leaves at least 5 KiB free while a theme runs, for the web server's
 // requests and for mDNS and WiFi. With 3.8 KiB free, a web request starved
 // both and crashed the device. The 5 KiB is a judgement, not a measured limit.
+//
+// This is a TOTAL: the package's entry index, plus the parsed theme, plus what
+// the engine adds. A test that has no package (parseTheme() and an Engine, as
+// showUsage() below) counts the theme and the engine, which is the total less
+// the index, so it is a lower bound of the total and must stay inside the
+// budget too. Setting only what the engine adds (`running` there) against this
+// number leaves out the theme, which is most of it (issue #205, item 2).
 constexpr size_t RunningBudget = 3840;
 // What a loaded theme leaves free on the device, from the host's "running"
 // bytes (issue #132). Measured on a plain v3.9.0 image: for nine test packages
@@ -174,6 +184,13 @@ static long bundledLeftFree(size_t deviceFree, size_t running) {
 // A bundled theme must leave at least the Wi-Fi reserve (exactly the reserve is enough).
 static bool bundledFits(size_t deviceFree, size_t running) {
   return bundledLeftFree(deviceFree, running) >= long(WifiReserveFreeHeap);
+}
+
+// A printed line must not read like a pass when a figure is over its budget:
+// this says so in words. `used` within `budget` is within; over it, OVER, by how much.
+static std::string againstBudget(size_t used, size_t budget) {
+  if (used <= budget) return "within the budget of " + std::to_string(budget) + " B, " + std::to_string(budget - used) + " B to spare";
+  return "OVER the budget of " + std::to_string(budget) + " B by " + std::to_string(used - budget) + " B";
 }
 
 struct NoDisplay : Display {
@@ -295,6 +312,368 @@ static void testManyEntries() {
   assert(perEntry <= 24);
 }
 
+// ---- Packages with runs of numbered frames ----------------------------------
+//
+// An animation is a folder of "NNN.png.sti" frames. The index keeps one small
+// record per run of consecutive frames and a few bytes per frame, not a
+// 20-byte record per file: the weather room's 216 files held 4.4 KB of index
+// and an install of it ran out of heap. These tests build packages in
+// memory, with made-up folder names.
+struct File {
+  std::string path;
+  unsigned id;       // every pixel of the image is id + its position
+  unsigned w, h;
+  bool alpha;
+  File(const std::string& p, unsigned i, unsigned width = 1, unsigned height = 1, bool a = false)
+      : path(p), id(i), w(width), h(height), alpha(a) {}
+};
+static std::string frameName(const std::string& folder, unsigned n, const char* ext = ".png.sti") {
+  char tail[24];
+  snprintf(tail, sizeof(tail), "/%03u%s", n, ext);
+  return folder + tail;
+}
+static void put16(std::string& s, unsigned v) { s += char(v & 255); s += char(v >> 8 & 255); }
+static void put32(std::string& s, uint32_t v) { put16(s, v & 0xffff); put16(s, v >> 16); }
+static const char* const MemoryManifest = R"({"spec":1,"theme":{"id":"runs","name":"Runs","author":"Me","version":"1"},)"
+  R"("display":{"width":240,"height":240,"background":"#000000"},"layers":[]})";
+// The container, in the order of `files`; the manifest comes first.
+static std::string buildPackage(const std::vector<File>& files) {
+  std::string out = "STH1";
+  put16(out, files.size() + 1);
+  put16(out, 0);
+  const std::string manifest = MemoryManifest;
+  put16(out, 10); put32(out, manifest.size()); out += "theme.json" + manifest;
+  for (const File& f : files) {
+    std::string image = "STI1";
+    put16(image, f.w); put16(image, f.h);
+    image += char(f.alpha ? 1 : 0);
+    image.append(3, '\0');
+    for (unsigned i = 0; i < f.w * f.h; ++i) {
+      put16(image, f.id + i);
+      if (f.alpha) image += char((f.id + i) & 255);
+    }
+    put16(out, f.path.size()); put32(out, image.size()); out += f.path + image;
+  }
+  return out;
+}
+// Every file resolves to its own handle and reads its own pixels (first and
+// last), and nothing outside the package resolves.
+static void checkFiles(Package& package, const std::vector<File>& files, const char* what) {
+  std::vector<AssetHandle> seen;
+  seen.reserve(files.size());
+  for (const File& f : files) {
+    AssetHandle handle = package.resolve(f.path);
+    if (handle == InvalidAsset) fprintf(stderr, "%s: %s does not resolve\n", what, f.path.c_str());
+    assert(handle != InvalidAsset);
+    for (AssetHandle other : seen) assert(other != handle);
+    seen.push_back(handle);
+    uint16_t color[2] = {0, 0};
+    uint8_t alpha[2] = {7, 7};
+    const unsigned last = f.w * f.h - 1;
+    bool ok = package.row(handle, 0, 0, 1, color, alpha) && color[0] == f.id && alpha[0] == (f.alpha ? (f.id & 255) : 255) &&
+              package.row(handle, f.h - 1, f.w - 1, 1, color + 1, alpha + 1) && color[1] == uint16_t(f.id + last) &&
+              alpha[1] == (f.alpha ? ((f.id + last) & 255) : 255);
+    if (!ok) fprintf(stderr, "%s: %s reads the wrong bytes\n", what, f.path.c_str());
+    assert(ok);
+    assert(!package.row(handle, f.h, 0, 1, color, alpha) && !package.row(handle, 0, 0, f.w + 1, color, alpha));
+  }
+}
+static bool loads(const std::vector<File>& files, std::string* error = nullptr) {
+  FileSource source("");
+  source.bytes = buildPackage(files);
+  Package package(source);
+  Theme theme;
+  std::string message;
+  bool ok = package.load(theme, message);
+  if (error) *error = message;
+  return ok;
+}
+static void loadAndCheck(const std::vector<File>& files, const char* what) {
+  FileSource source("");
+  source.bytes = buildPackage(files);
+  Package package(source);
+  Theme theme;
+  std::string error;
+  bool ok = package.load(theme, error);
+  if (!ok) fprintf(stderr, "%s: %s\n", what, error.c_str());
+  assert(ok);
+  checkFiles(package, files, what);
+}
+static void addFolder(std::vector<File>& files, const std::string& folder, unsigned frames, unsigned* id) {
+  for (unsigned n = 0; n < frames; ++n) files.push_back(File(frameName(folder, n), (*id)++));
+}
+// The weather room's shape: 22 folders of 3 to 24 frames, five single
+// images and the manifest, 216 files.
+static std::vector<File> roomShape() {
+  const struct { const char* folder; unsigned frames; } folders[] = {
+    {"animations/moon", 8}, {"animations/fog", 8}, {"animations/showers", 8}, {"animations/snow-showers", 8},
+    {"animations/snow", 10}, {"animations/snow-heavy", 10}, {"animations/cloud-big", 16},
+    {"animations/cloud-second", 16}, {"animations/cloud-small", 16}, {"animations/fire", 16},
+    {"animations/cat-desk", 24}, {"animations/cat-asleep", 8}, {"animations/cat-front", 8},
+    {"animations/cat-window", 8}, {"animations/cat-floor", 8}, {"animations/cat-under", 8},
+    {"animations/thunder", 6}, {"animations/leaves", 6}, {"animations/rain-light", 5},
+    {"animations/rain", 5}, {"animations/rain-heavy", 5}, {"animations/moonlight", 3}};
+  std::vector<File> files;
+  unsigned id = 100;
+  files.push_back(File("images/room.png.sti", id++));
+  files.push_back(File("images/sun.png.sti", id++));
+  for (const auto& f : folders) addFolder(files, f.folder, f.frames, &id);
+  for (const char* name : {"images/dark.png.sti", "images/lamp.png.sti", "images/window.png.sti"}) files.push_back(File(name, id++));
+  return files;
+}
+
+// 216 files in the weather room's shape: the index must stay small and in
+// small blocks, and every handle must read its own file.
+static void testRunsMemory() {
+  const std::vector<File> files = roomShape();
+  assert(files.size() == 215);   // plus the manifest: 216
+  FileSource source("");
+  source.bytes = buildPackage(files);
+  Theme theme;
+  std::string error;
+  live = peak = largest = 0;
+  counting = true;
+  size_t withIndex = 0, largestLoad = 0, loadPeak = 0;
+  {
+    Package package(source);
+    bool ok = package.load(theme, error);
+    if (!ok) fprintf(stderr, "room shape: %s\n", error.c_str());
+    assert(ok);
+    withIndex = live;
+    largestLoad = largest;
+    loadPeak = peak;
+    checkFiles(package, files, "room shape");
+  }
+  const size_t index = withIndex - live;
+  counting = false;
+  printf("216 files: load peak %zu B, index %zu B, largest block %zu B\n", loadPeak, index, largestLoad);
+  fflush(stdout);   // the line must survive a failing assertion below
+  if (index > 1600 || largestLoad > LargestBlockBudget)
+    fprintf(stderr, "216 files: index %zu B (budget 1600), largest block %zu B\n", index, largestLoad);
+  assert(index <= 1600);
+  assert(largestLoad <= LargestBlockBudget);
+}
+
+// Odd packages: every one of them loads, and every file reads its own bytes.
+static void testRunsOddCases() {
+  unsigned id = 500;
+  std::vector<File> files;
+  // Gaps in the numbering, and a folder with one frame.
+  for (unsigned n : {0u, 1u, 2u, 5u, 6u, 9u}) files.push_back(File(frameName("animations/gaps", n), id++));
+  files.push_back(File(frameName("animations/solo", 0), id++));
+  loadAndCheck(files, "gaps and one frame");
+  {
+    FileSource source("");
+    source.bytes = buildPackage(files);
+    Package package(source);
+    Theme theme;
+    std::string error;
+    assert(package.load(theme, error));
+    for (unsigned n : {3u, 4u, 7u, 8u, 10u}) assert(package.resolve(frameName("animations/gaps", n)) == InvalidAsset);
+    assert(package.resolve(frameName("animations/solo", 1)) == InvalidAsset);
+    assert(package.resolve(frameName("animations/other", 0)) == InvalidAsset);
+    assert(package.resolve("animations/gaps/000.png") == InvalidAsset && package.resolve("animations/gaps") == InvalidAsset);
+  }
+  // Out of order: backwards, shuffled, and two folders taking turns.
+  files.clear();
+  for (unsigned n = 6; n-- > 0;) files.push_back(File(frameName("animations/back", n), id++));
+  for (unsigned n : {3u, 0u, 4u, 1u, 2u}) files.push_back(File(frameName("animations/shuffled", n), id++));
+  for (unsigned n = 0; n < 5; ++n) {
+    files.push_back(File(frameName("animations/turn-a", n), id++));
+    files.push_back(File(frameName("animations/turn-b", n), id++));
+  }
+  loadAndCheck(files, "out of order");
+  // Names that look nearly like frames, and mixed extensions in one folder.
+  files.clear();
+  files.push_back(File(frameName("animations/mixed", 0), id++));
+  files.push_back(File(frameName("animations/mixed", 1, ".jpg.sti"), id++));
+  files.push_back(File(frameName("animations/mixed", 1), id++));
+  files.push_back(File(frameName("animations/mixed", 2, ".gif.sti"), id++));
+  files.push_back(File(frameName("animations/mixed", 2), id++));
+  files.push_back(File("animations/mixed/0003.png.sti", id++));    // four digits
+  files.push_back(File("animations/mixed/04.png.sti", id++));      // two digits
+  files.push_back(File("animations/mixed/005.sti", id++));         // no .png
+  files.push_back(File("animations/mixed/a06.png.sti", id++));     // a letter
+  files.push_back(File("animations/mixed/007.PNG.sti", id++));     // other case
+  files.push_back(File("007.png.sti", id++));                      // no folder
+  files.push_back(File("animations/mixed/sub/000.png.sti", id++));  // a folder inside
+  files.push_back(File(frameName("animations/mixed", 3), id++));
+  loadAndCheck(files, "mixed names");
+  // Folders whose names differ in length, with numbers that follow on.
+  files.clear();
+  files.push_back(File(frameName("animations/q", 0), id++));
+  files.push_back(File(frameName("animations/qq", 1), id++));
+  files.push_back(File(frameName("animations/qqq", 2), id++));
+  files.push_back(File(frameName("animations/qq", 2), id++));
+  files.push_back(File(frameName("animations/q", 1), id++));
+  loadAndCheck(files, "folders of different lengths");
+  // Images of different sizes, with and without alpha, in one run.
+  files.clear();
+  files.push_back(File(frameName("animations/sizes", 0), id++, 3, 2));
+  files.push_back(File(frameName("animations/sizes", 1), id++, 1, 5, true));
+  files.push_back(File(frameName("animations/sizes", 2), id++, 4, 4, true));
+  files.push_back(File(frameName("animations/sizes", 3), id++, 2, 7));
+  loadAndCheck(files, "sizes");
+  // 256 files (the limit), and 255 frames backwards: one run each, which
+  // must still cost no more than a record per file.
+  files.clear();
+  for (unsigned f = 0; f < 8; ++f) addFolder(files, "animations/full-" + std::to_string(f), 31, &id);
+  files.push_back(File("images/last.png.sti", id++));
+  assert(files.size() == 249);
+  while (files.size() < 255) files.push_back(File("images/pad-" + std::to_string(files.size()) + ".png.sti", id++));
+  loadAndCheck(files, "256 files");
+  {
+    std::vector<File> more = files;
+    more.push_back(File("images/one-too-many.png.sti", id++));
+    assert(!loads(more));
+  }
+  files.clear();
+  for (unsigned f = 0; f < 8; ++f)
+    for (unsigned n = 31; n-- > 0;) files.push_back(File(frameName("animations/rev-" + std::to_string(f), n), id++));
+  FileSource source("");
+  source.bytes = buildPackage(files);
+  Theme theme;
+  std::string error;
+  live = peak = largest = 0;
+  counting = true;
+  size_t withIndex = 0;
+  {
+    Package package(source);
+    assert(package.load(theme, error));
+    withIndex = live;
+    checkFiles(package, files, "backwards");
+  }
+  const size_t perFile = (withIndex - live) / (files.size() + 1);
+  counting = false;
+  if (perFile > 24) fprintf(stderr, "backwards frames: %zu B per file\n", perFile);
+  assert(perFile <= 24);
+  // Names at the 120-byte limit: a frame, a plain image, and one over.
+  files.clear();
+  const std::string folder = std::string(120 - 12, 'f');
+  assert(frameName(folder, 0).size() == 120);
+  files.push_back(File(frameName(folder, 0), id++));
+  files.push_back(File(frameName(folder, 1), id++));
+  files.push_back(File(std::string(120 - 4, 'p') + ".sti", id++));
+  loadAndCheck(files, "120-byte names");
+  files.push_back(File(frameName(std::string(109, 'g'), 0), id++));   // 121 bytes
+  assert(!loads(files));
+  // Folders whose names have the same FNV-1a hash, with the same length and
+  // with different lengths: found here by search, then mixed so that
+  // neither folder's frames follow its own.
+  for (bool sameLength : {true, false}) {
+    std::string twinA, twinB;
+    std::map<uint32_t, std::vector<std::string>> seen;
+    for (unsigned i = 0; twinA.empty(); ++i) {
+      char name[40];
+      snprintf(name, sizeof(name), sameLength ? "animations/t%08u" : "animations/t%u", i);
+      uint32_t hash = 2166136261u;
+      for (const char* c = name; *c; ++c) hash = (hash ^ static_cast<unsigned char>(*c)) * 16777619u;
+      for (const std::string& other : seen[hash])
+        if (twinA.empty() && (other.size() == strlen(name)) == sameLength) {
+          twinA = other;
+          twinB = name;
+        }
+      seen[hash].push_back(name);
+    }
+    files.clear();
+    files.push_back(File(frameName(twinA, 0), id++));
+    files.push_back(File(frameName(twinB, 1), id++));
+    files.push_back(File(frameName(twinA, 1), id++));
+    files.push_back(File(frameName(twinB, 0), id++));
+    files.push_back(File(frameName(twinB, 2), id++));
+    files.push_back(File(frameName(twinA, 2), id++));
+    loadAndCheck(files, sameLength ? "equal folder hashes" : "equal folder hashes, different lengths");
+  }
+}
+
+// A name twice is refused, wherever the two are.
+static void testRunsDuplicates() {
+  std::vector<File> files = {File(frameName("animations/d", 0), 1), File(frameName("animations/d", 1), 2)};
+  assert(loads(files));
+  std::vector<File> twice = files;
+  twice.push_back(File(frameName("animations/d", 1), 3));            // the last frame again
+  assert(!loads(twice));
+  twice = files;
+  twice.push_back(File(frameName("animations/d", 0), 3));            // an earlier frame
+  assert(!loads(twice));
+  twice = files;
+  twice.push_back(File(frameName("animations/e", 0), 3));
+  twice.push_back(File(frameName("animations/d", 1), 4));            // after another folder
+  assert(!loads(twice));
+  twice = files;
+  twice.push_back(File(frameName("animations/d", 5), 3));
+  twice.push_back(File(frameName("animations/d", 5), 4));           // a lone frame twice
+  assert(!loads(twice));
+  twice = {File("images/a.png.sti", 1), File("images/a.png.sti", 2)};
+  assert(!loads(twice));
+  std::string error;
+  twice = {File("theme.json", 1)};
+  assert(!loads(twice, &error));                                    // a second manifest
+}
+
+// Asking again for the rows of one image must not read its header again:
+// the engine asks row by row, and a flash read costs time.
+struct ReadCount : Source {
+  FileSource inner;
+  size_t reads = 0;
+  explicit ReadCount(const std::string& bytes) : inner("") { inner.bytes = bytes; }
+  uint32_t size() const override { return inner.size(); }
+  bool read(uint32_t offset, void* out, size_t count) override {
+    ++reads;
+    return inner.read(offset, out, count);
+  }
+};
+static void testRunsRowReads() {
+  std::vector<File> files;
+  for (unsigned n = 0; n < 4; ++n) files.push_back(File(frameName("animations/rows", n), 40 * n, 3, 6));
+  ReadCount source(buildPackage(files));
+  Package package(source);
+  Theme theme;
+  std::string error;
+  assert(package.load(theme, error));
+  AssetHandle handle = package.resolve(frameName("animations/rows", 2));
+  assert(handle != InvalidAsset);
+  uint16_t color[3];
+  uint8_t alpha[3];
+  // With the layer's slot (what render() passes): the header is read with the
+  // first row, and the rows after it take one read each.
+  AssetSlot slot;
+  for (unsigned y = 0; y < 6; ++y) {
+    source.reads = 0;
+    uint16_t pixels[3] = {0, 0, 0};
+    assert(package.blendRow(handle, slot, y, 0, 3, pixels) && pixels[0] == 80 + 3 * y);
+    const size_t want = y ? 1 : 3;   // the length and the 12 header bytes, then the row
+    if (source.reads != want) fprintf(stderr, "row %u of the same image: %zu reads, wanted %zu\n", y, source.reads, want);
+    assert(source.reads == want);
+  }
+  // Without a slot nothing is kept: every row describes the image again (2 reads, then the row).
+  for (unsigned y = 1; y < 6; ++y) {
+    source.reads = 0;
+    assert(package.row(handle, y, 0, 3, color, alpha) && color[0] == 80 + 3 * y);
+    if (source.reads != 3) fprintf(stderr, "row %u without a slot: %zu reads\n", y, source.reads);
+    assert(source.reads == 3);
+  }
+  // Another image in between: it still reads its own rows, with its own slot.
+  AssetHandle other = package.resolve(frameName("animations/rows", 3));
+  AssetSlot otherSlot;
+  uint16_t pixels[3] = {0, 0, 0};
+  assert(package.blendRow(other, otherSlot, 5, 0, 3, pixels) && pixels[2] == 120 + 17);
+  assert(package.blendRow(handle, slot, 5, 0, 3, pixels) && pixels[2] == 80 + 17);
+  source.reads = 0;
+  assert(package.blendRow(other, otherSlot, 4, 0, 3, pixels) && package.blendRow(handle, slot, 4, 0, 3, pixels));
+  assert(source.reads == 2);   // each slot kept its image: the rows only
+  // Loading another package into the same Package starts with no memory of
+  // the first: the same handle now reads the new package's image, and a slot
+  // that was filled before the load is not trusted.
+  // An extra file first moves everything by one position.
+  for (File& f : files) f.id += 1000;
+  files.insert(files.begin(), File("images/extra.png.sti", 7, 2, 2));
+  source.inner.bytes = buildPackage(files);
+  assert(package.load(theme, error));
+  assert(package.row(handle, 0, 0, 3, color, alpha) && color[0] == 1040);   // slot 3 is now frame 1
+  assert(package.blendRow(handle, slot, 0, 0, 3, pixels) && pixels[0] == 1040);
+}
+
 // BlockList: the vector subset the engine uses, without one large block.
 static void testBlockList() {
   BlockList<int> numbers;
@@ -327,6 +706,32 @@ static void testBlockList() {
   listed = {4, 5};
   assert(listed.size() == 2 && listed[0] == 4 && listed[1] == 5);
 
+  // A list built without a reserve ends in a full-size block; shrinking it
+  // when the list is complete gives the unused space back.
+  live = 0;
+  counting = true;
+  {
+    BlockList<uint32_t> offsets;
+    for (uint32_t i = 0; i < 10; ++i) offsets.push_back(i);
+    const size_t before = live;
+    offsets.shrink_to_fit();
+    if (live >= before || live > 10 * sizeof(uint32_t) + 32)
+      fprintf(stderr, "shrink_to_fit: %zu B before, %zu B after\n", before, live);
+    assert(live < before && live <= 10 * sizeof(uint32_t) + 32);
+    assert(offsets.size() == 10);
+    for (uint32_t i = 0; i < 10; ++i) assert(offsets[i] == i);
+    offsets.push_back(10);   // still a list: it just grows the last block
+    assert(offsets.size() == 11 && offsets[10] == 10 && offsets[9] == 9);
+    BlockList<uint32_t> empty;
+    empty.shrink_to_fit();
+    assert(empty.size() == 0);
+    BlockList<uint32_t> several;
+    for (uint32_t i = 0; i < 400; ++i) several.push_back(i);
+    several.shrink_to_fit();
+    for (uint32_t i = 0; i < 400; ++i) assert(several[i] == i);
+  }
+  counting = false;
+
   // A full theme's worth of layers: elements never move, and no single
   // request is larger than the budget, however many layers there are.
   live = peak = largest = 0;
@@ -335,11 +740,11 @@ static void testBlockList() {
     BlockList<Layer> layers;
     layers.reserve(MaxLayers);
     Layer first;
-    first.value = "first";
+    first.content = "first";
     layers.push_back(first);
     const Layer* address = &layers[0];
     for (size_t i = 1; i < MaxLayers; ++i) layers.push_back(Layer());
-    assert(&layers[0] == address && layers[0].value == "first" && layers.size() == MaxLayers);
+    assert(&layers[0] == address && layers[0].content == "first" && layers.size() == MaxLayers);
   }
   counting = false;
   if (largest > LargestBlockBudget) fprintf(stderr, "BlockList<Layer>: largest block %zu B\n", largest);
@@ -511,6 +916,7 @@ static void testLocalizedTheme() {
     assert(ok);
   }
   const size_t loadPeak = peak, loadLargest = largest;
+  const size_t loaded = live;   // what the parsed theme holds: the translations are in it
   assert(theme.translations.size() == 16 && theme.translationBytes == 16 * (sizeof(LocalizedText) + 31));
   live = peak = largest = 0;
   size_t running = 0;
@@ -523,9 +929,12 @@ static void testLocalizedTheme() {
     engine.update(1000, &time);
     running = live;
   }
-  printf("localized theme (4 layers x 5 languages): load peak %zu B, largest block %zu B, running %zu B\n", loadPeak, loadLargest, running);
+  // The running budget is a total: the theme and what the engine adds to it (RunningBudget).
+  const size_t total = loaded + running;
+  printf("localized theme (4 layers x 5 languages): load peak %zu B, largest block %zu B, theme %zu B + engine %zu B = %zu B (running budget %zu B)\n",
+         loadPeak, loadLargest, loaded, running, total, RunningBudget);
   counting = false;
-  assert(loadPeak <= LoadPeakBudget && loadLargest <= LargestBlockBudget && running <= RunningBudget);
+  assert(loadPeak <= LoadPeakBudget && loadLargest <= LargestBlockBudget && total <= RunningBudget);
   // The most the translations may take in all, spread over 32 layers.
   Theme full;
   assert(!parseTheme(localizedManifest(32, 30), full, error) && error.find("1024") != std::string::npos);
@@ -765,9 +1174,11 @@ static std::string showManifest(const ShowShape& shape, const char* source, bool
   }
   return json + "]}";
 }
-// `loaded` is what the parsed theme holds once the load is done (the engine's own
-// state, `running`, is counted apart from it, as in the tests above).
-struct ShowUsage { size_t loadPeak, loadLargest, running, loaded; };
+// `loaded` is what the parsed theme holds once the load is done; `running` is what
+// the engine adds to it, and nothing else. `total` is their sum: what the theme and
+// the engine hold together, the figure the running budget (RunningBudget) is about
+// (it lacks only the package's entry index, which these tests have no use for).
+struct ShowUsage { size_t loadPeak, loadLargest, running, loaded, total; };
 static ShowUsage showUsage(const std::string& json) {
   Theme theme;
   std::string error;
@@ -791,6 +1202,7 @@ static ShowUsage showUsage(const std::string& json) {
     engine.update(1000, &time);
     u.running = live;
   }
+  u.total = u.loaded + u.running;
   counting = false;
   return u;
 }
@@ -818,34 +1230,53 @@ static void testShowRules() {
   const ShowShape full = shapes[3];
   const ShowUsage u = showUsage(showManifest(full, "weather.temperature", true));
   const ShowUsage none = showUsage(showManifest(full, "weather.temperature", false));
-  fprintf(stderr, "show at the cap (%d rules, %d layers): load peak %zu B (%zu B without, budget %zu B), loaded %zu B (%zu B without), largest block %zu B, running %zu B (%zu B without)\n",
-         full.rules, full.layers, u.loadPeak, none.loadPeak, LoadPeakBudget, u.loaded, none.loaded, u.loadLargest, u.running, none.running);
-  assert(u.loadPeak <= LoadPeakBudget && u.loadLargest <= LargestBlockBudget && u.running <= RunningBudget);
+  fprintf(stderr, "show at the cap (%d rules, %d layers): load peak %zu B (%zu B without, budget %zu B), loaded %zu B (%zu B without), largest block %zu B, engine %zu B (%zu B without), theme + engine %zu B (%zu B without; running budget %zu B)\n",
+         full.rules, full.layers, u.loadPeak, none.loadPeak, LoadPeakBudget, u.loaded, none.loaded, u.loadLargest, u.running, none.running,
+         u.total, none.total, RunningBudget);
+  // The running budget is a total, so the theme counts as well as the engine.
+  assert(u.loadPeak <= LoadPeakBudget && u.loadLargest <= LargestBlockBudget && u.total <= RunningBudget);
   assert(u.loadPeak - none.loadPeak <= size_t(full.rules) * (sizeof(ShowRule) + 8));
   // The same rules in heavier shapes (2 or 1 to a layer, as far as 32 layers go), printed only.
   for (int perLayer : {2, 1}) {
     const ShowShape s{(cap + perLayer - 1) / perLayer, cap, cap * 4, perLayer};
     if (s.layers > int(MaxLayers)) continue;
     const ShowUsage w = showUsage(showManifest(s, "weather.temperature", true));
-    fprintf(stderr, "same rules, %d to a layer (%d layers): load peak %zu B, largest block %zu B, running %zu B\n", perLayer, s.layers, w.loadPeak, w.loadLargest, w.running);
+    fprintf(stderr, "same rules, %d to a layer (%d layers): load peak %zu B, largest block %zu B, theme + engine %zu B\n", perLayer, s.layers, w.loadPeak, w.loadLargest, w.total);
   }
   // The sky-shaped theme has more layers than any budget here holds (31 are 8 KB
   // before the first rule), so only what its rules add is held to a bound, above.
   // Print what it takes in all.
   const ShowUsage sky = showUsage(showManifest(shapes[2], "weather.temperature", true));
-  fprintf(stderr, "sky-shaped theme: load peak %zu B, largest block %zu B, running %zu B\n", sky.loadPeak, sky.loadLargest, sky.running);
+  fprintf(stderr, "sky-shaped theme: load peak %zu B, largest block %zu B, theme + engine %zu B\n", sky.loadPeak, sky.loadLargest, sky.total);
   assert(sky.loadLargest <= LargestBlockBudget);
 }
 
-// The layer limit (THEME_MAX_LAYERS, default 32). The 5,120 B load budget cannot
+// The peak heap of a load that is refused for having too many layers: the scan
+// has walked the whole `layers` array by then, and has kept a byte range for
+// the layers it will not use (the vector of ranges grows by doubling).
+static size_t refusedPeak(size_t layers) {
+  const std::string json = showManifest(ShowShape{int(layers), 0, 0, 1}, "weather.temperature", false);
+  Theme theme;
+  std::string error;
+  live = peak = largest = 0;
+  counting = true;
+  const bool ok = parseTheme(json, theme, error);
+  counting = false;
+  assert(!ok && error.find("at most") != std::string::npos);
+  return peak;
+}
+
+// The layer limit (THEME_MAX_LAYERS, default 40). The 5,120 B load budget cannot
 // hold for ordinary layers at 31 or 32 of them on main already (the sky-shaped
-// theme above is 8 KB before its first rule), so a raised cap is held to what it
+// theme above is 8 KB before its first rule), so the cap is held to what it
 // can keep: no single request over the largest-block budget however many layers
 // there are, and what one more layer costs. The load peak is printed.
 //   expected: EXPECTED_MAX_LAYERS says what the build under test must have
-//   (the header defines THEME_MAX_LAYERS itself when the build does not).
+//   (the header defines THEME_MAX_LAYERS itself when the build does not). The
+//   limit is 40 unless the build sets it: run.sh also builds this test with
+//   -DTHEME_MAX_LAYERS=32 -DEXPECTED_MAX_LAYERS=32.
 #ifndef EXPECTED_MAX_LAYERS
-#define EXPECTED_MAX_LAYERS 32
+#define EXPECTED_MAX_LAYERS 40
 #endif
 static void testLayerCap() {
   assert(MaxLayers == size_t(EXPECTED_MAX_LAYERS));
@@ -854,21 +1285,28 @@ static void testLayerCap() {
   const ShowUsage one = usage(1);
   const ShowUsage cap = usage(MaxLayers);
   const ShowUsage under = usage(MaxLayers - 1);
-  fprintf(stderr, "layers at the cap (%zu): load peak %zu B (budget %zu B, %zu B with one layer), loaded %zu B, largest block %zu B (budget %zu B), running %zu B (budget %zu B)\n",
-          MaxLayers, cap.loadPeak, LoadPeakBudget, one.loadPeak, cap.loaded, cap.loadLargest, LargestBlockBudget, cap.running, RunningBudget);
-  if (MaxLayers > 32) {
-    const ShowUsage at32 = usage(32);
-    fprintf(stderr, "layers at 32: load peak %zu B, loaded %zu B, largest block %zu B, running %zu B\n", at32.loadPeak, at32.loaded, at32.loadLargest, at32.running);
-  }
+  // This test holds the layer limit, the largest block and what one more layer costs.
+  // It does NOT hold the load peak or the running budget for a theme of that many
+  // layers: they are over at the cap (the 5,120 B comment above), and the lines say
+  // so in words, so that a figure over its budget does not read like a pass.
+  auto report = [](const char* what, size_t count, const ShowUsage& u) {
+    fprintf(stderr, "%s (%zu): load peak %zu B, %s; theme %zu B + engine %zu B = %zu B, %s; largest block %zu B, %s\n",
+            what, count, u.loadPeak, againstBudget(u.loadPeak, LoadPeakBudget).c_str(), u.loaded, u.running, u.total,
+            againstBudget(u.total, RunningBudget).c_str(), u.loadLargest, againstBudget(u.loadLargest, LargestBlockBudget).c_str());
+  };
+  report("layers at the cap", MaxLayers, cap);
+  fprintf(stderr, "  (the load peak was %zu B with one layer; the cap test holds the layer limit, not these two budgets)\n", one.loadPeak);
+  if (MaxLayers > 32) report("layers at 32", 32, usage(32));
   // However many layers, no single request is over the budget.
   assert(cap.loadLargest <= LargestBlockBudget);
   // Each layer past the first costs its record and a little for the block
   // headers and the list of blocks (a whole block is never opened for one layer:
-  // the layers are reserved at the count the manifest declares). The running cost
-  // adds the engine's state for the layer.
+  // the layers are reserved at the count the manifest declares). While the theme
+  // runs, a layer costs its record in the theme plus the engine's state for it: the
+  // bound is for the two together (theme + engine, `total`), not for the engine's part alone.
   const size_t layerBound = sizeof(Layer) + 16, runningBound = sizeof(Layer) + sizeof(LayerState) + 16;
-  fprintf(stderr, "one more layer: loaded %zu B (bound %zu B), load peak %zu B, running %zu B (bound %zu B)\n",
-          cap.loaded - under.loaded, layerBound, cap.loadPeak - under.loadPeak, cap.running - under.running, runningBound);
+  fprintf(stderr, "one more layer: theme %zu B (bound %zu B), load peak %zu B, theme + engine %zu B (bound %zu B; engine alone %zu B)\n",
+          cap.loaded - under.loaded, layerBound, cap.loadPeak - under.loadPeak, cap.total - under.total, runningBound, cap.running - under.running);
   assert((cap.loaded - one.loaded) <= (MaxLayers - 1) * layerBound);
   // The load peak grows a little faster than what is kept: while it loads, the
   // parser also holds a range entry for each layer (measured on the host build at 32
@@ -876,12 +1314,26 @@ static void testLayerCap() {
   // its bound is wider.
   const size_t peakBound = sizeof(Layer) + 48;
   assert((cap.loadPeak - one.loadPeak) <= (MaxLayers - 1) * peakBound);
-  assert((cap.running - one.running) <= (MaxLayers - 1) * runningBound);
+  assert((cap.total - one.total) <= (MaxLayers - 1) * runningBound);
   // And the cap is the cap: one layer more is refused, with the limit named.
   Theme theme;
   std::string error;
   assert(!parseTheme(showManifest(ShowShape{int(MaxLayers) + 1, 0, 0, 1}, "weather.temperature", false), theme, error));
   assert(error == "layers: expected an array of at most " + std::to_string(MaxLayers) + " layers");
+  // What that refused load costs. The scan keeps the byte ranges of the layers it
+  // can keep (at most the cap), however long the array is: 2 more layers, or 40
+  // more, must not cost another byte. The figure is pinned for the two limits the
+  // suite builds (32 and 40): 2,128 B at 32 and 2,256 B at 40. The vector of ranges
+  // grows by doubling: at 32 it holds 32 entries (one block), at 40 it holds 40
+  // entries in a block of 64. A scan that kept one range more would make the vector
+  // grow from 32 to 64 entries at 32 (2,256 B there, 128 B more); at 40 both hold 64
+  // entries, so only the 32 build sees the difference.
+  const size_t refused = refusedPeak(MaxLayers + 1);
+  fprintf(stderr, "refused at %zu layers (one over the cap): load peak %zu B; at %zu layers: %zu B; at %zu layers: %zu B\n",
+          MaxLayers + 1, refused, MaxLayers + 2, refusedPeak(MaxLayers + 2), MaxLayers + 40, refusedPeak(MaxLayers + 40));
+  assert(refusedPeak(MaxLayers + 2) == refused && refusedPeak(MaxLayers + 40) == refused);
+  if (MaxLayers == 32) assert(refused == 2128);
+  if (MaxLayers == 40) assert(refused == 2256);
 }
 
 // A field's `decimals` (spec 2) is one byte in the field's record, and the
@@ -1278,6 +1730,11 @@ static void expectBool(const char* what, bool got, bool want) {
 static void testModelArithmetic() {
   const long reserve = long(WifiReserveFreeHeap);
   const MarginLimits limits{uint32_t(WifiReserveFreeHeap), 1536};
+  // The words of a printed line (againstBudget): a figure over its budget says OVER, by how much.
+  assert(againstBudget(3000, 3840) == "within the budget of 3840 B, 840 B to spare");
+  assert(againstBudget(3840, 3840) == "within the budget of 3840 B, 0 B to spare");
+  assert(againstBudget(3841, 3840) == "OVER the budget of 3840 B by 1 B");
+  assert(againstBudget(4528, 3840) == "OVER the budget of 3840 B by 688 B");
   // The sum before the build: free - running + added.
   expectLong("free 23000, running 9000, added 1500", freeHeapAtCheck(23000, 9000, 1500), 15500);
   expectLong("free 23000, running 9000, added 0", freeHeapAtCheck(23000, 9000, 0), 14000);
@@ -1382,6 +1839,331 @@ static void testEstimate() {
   printf("estimate: %d cases, never under the engine's bytes, at most %zu B over\n", estimateCases, worstOver);
 }
 
+// ---- The slots of the picture layers (#183) ----
+//
+// Each image or animation layer holds a slot (AssetSlot) for the header of
+// the file it draws, in one block the engine allocates (Engine::slots()).
+// engineBytes() must count it, in the same change that allocates it. This
+// is the case the "estimate against running" test needs: a package built in
+// memory, the way load() runs it (Package, setTheme, update, one rendered
+// frame), with N picture layers among text layers, against the same theme
+// with the pictures replaced by rectangles (the same number of layers, no
+// slot). What the heap holds more, and what engineBytes() says more, is the
+// slots: one block of N slots, charged as the device charges it.
+struct MemorySource : Source {
+  std::string bytes;
+  uint32_t size() const override { return bytes.size(); }
+  bool read(uint32_t offset, void* dest, size_t count) override {
+    if (offset > bytes.size() || count > bytes.size() - offset) return false;
+    memcpy(dest, bytes.data() + offset, count);
+    return true;
+  }
+};
+// `layers` layers, `pictures` of them 2 x 2 images (or, with `rectangles`,
+// rectangles of the same place), spread among text layers of one short word.
+static std::string slotPackage(int layers, int pictures, bool rectangles) {
+  std::string manifest = R"({"spec":2,"theme":{"id":"slots","name":"Slots","author":"Me","version":"1"},)"
+                         R"("display":{"width":240,"height":240,"background":"#000000"},"layers":[)";
+  std::string files;
+  int made = 0;
+  for (int k = 0; k < layers; ++k) {
+    if (k) manifest += ",";
+    const std::string at = "\"x\":" + std::to_string(k * 3) + ",\"y\":" + std::to_string(k * 5);
+    if ((k + 1) * pictures / layers > k * pictures / layers) {
+      const std::string name = "i" + std::to_string(made++) + ".png";
+      if (rectangles) {
+        manifest += "{\"id\":\"p" + std::to_string(k) + "\",\"type\":\"shape\",\"shape\":\"rectangle\"," + at + ",\"width\":2,\"height\":2,\"fill\":\"#ffffff\"}";
+        continue;
+      }
+      manifest += "{\"id\":\"p" + std::to_string(k) + "\",\"type\":\"image\"," + at + ",\"source\":\"" + name + "\"}";
+      std::string image = "STI1";
+      put16(image, 2); put16(image, 2);
+      image += char(0);
+      image.append(3, '\0');
+      for (int i = 0; i < 4; ++i) put16(image, 0xf800 + made * 4 + i);
+      const std::string path = name + ".sti";
+      put16(files, path.size()); put32(files, image.size()); files += path + image;
+    } else {
+      manifest += "{\"id\":\"t" + std::to_string(k) + "\",\"type\":\"text\"," + at + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"word\"}";
+    }
+  }
+  manifest += "]}";
+  std::string out = "STH1";
+  put16(out, (rectangles ? 0 : made) + 1);
+  put16(out, 0);
+  put16(out, 10); put32(out, manifest.size()); out += "theme.json" + manifest;
+  return out + (rectangles ? std::string() : files);
+}
+struct SlotMeasure { size_t predicted; long added; };
+// What load() does, for a package in memory: the estimate once the package is
+// loaded, and what the heap holds more after the engine took the theme and
+// drew a frame.
+static SlotMeasure slotMeasure(const std::string& bytes) {
+  MemorySource source;
+  source.bytes = bytes;
+  Theme theme;
+  std::string error;
+  SlotMeasure m{};
+  live = peak = largest = 0;
+  counting = true;
+  {
+    Package package(source);
+    bool ok = package.load(theme, error);
+    if (!ok) std::cerr << error << '\n';
+    assert(ok);
+    const long afterLoad = deviceLive;
+    m.predicted = engineBytes(theme);
+    Engine engine;
+    engine.setTheme(std::move(theme), 0);
+    tm time{};
+    time.tm_year = 126; time.tm_mon = 9; time.tm_mday = 23; time.tm_wday = 5; time.tm_yday = 295;
+    time.tm_hour = 16; time.tm_min = 15;
+    std::vector<Rect> dirty = engine.update(1000, &time);
+    NoDisplay display;
+    assert(render(engine, dirty, package, display));
+    m.added = deviceLive - afterLoad;
+  }
+  counting = false;
+  return m;
+}
+// A manifest with `pictures` image layers and `texts` text layers, for footprint():
+// the parse, setTheme() and a first update(), with no package and no frame drawn.
+static std::string pictureManifest(int pictures, int texts) {
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"est\",\"name\":\"Est\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  for (int i = 0; i < pictures + texts; ++i) {
+    if (i) json += ",";
+    if (i < pictures) json += "{\"id\":\"p" + std::to_string(i) + "\",\"type\":\"image\",\"x\":0,\"y\":" + std::to_string(i) + ",\"source\":\"i" + std::to_string(i) + ".png\"}";
+    else json += "{\"id\":\"t" + std::to_string(i) + "\",\"type\":\"text\",\"x\":0,\"y\":" + std::to_string(i) + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"word\"}";
+  }
+  return json + "]}";
+}
+// A manifest with one letter for each layer: s a rectangle, t a text of `length` characters,
+// l a text with a loop scroll, b a text with a bounce scroll, p an image.
+static std::string kindsManifest(const std::string& kinds, size_t length = 4) {
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"est\",\"name\":\"Est\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  for (size_t i = 0; i < kinds.size(); ++i) {
+    if (i) json += ",";
+    const std::string id = "\"id\":\"k" + std::to_string(i) + "\",", at = "\"x\":" + std::to_string(i % 200) + ",\"y\":" + std::to_string(i * 5 % 200);
+    switch (kinds[i]) {
+      case 's': json += "{" + id + "\"type\":\"shape\",\"shape\":\"rectangle\"," + at + ",\"width\":2,\"height\":2,\"fill\":\"#ffffff\"}"; break;
+      case 'p': json += "{" + id + "\"type\":\"image\"," + at + ",\"source\":\"i" + std::to_string(i) + ".png\"}"; break;
+      default: {
+        json += "{" + id + "\"type\":\"text\"," + at + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"" + std::string(length, 'z') + "\"";
+        if (kinds[i] == 'l') json += ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"loop\",\"pause\":500,\"gap\":10}";
+        if (kinds[i] == 'b') json += ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"bounce\",\"pause\":500}";
+        json += "}";
+      }
+    }
+  }
+  return json + "]}";
+}
+static std::string repeated(const char* pattern, size_t count) {
+  std::string out;
+  for (size_t i = 0; i < count; ++i) out += pattern[i % strlen(pattern)];
+  return out;
+}
+static void testSlotsCounted() {
+  // The estimate against the parse and setTheme() alone (footprint()): the slots are
+  // allocated by setTheme(), so the measurement holds them without a package.
+  expectEstimate("1 picture layer, 3 texts", footprint(pictureManifest(1, 3), true, 0));
+  expectEstimate("5 picture layers, 10 texts", footprint(pictureManifest(5, 10), true, 0));
+  expectEstimate("all picture layers", footprint(pictureManifest(int(MaxLayers), 0), true, 0));
+  // MaxLayers picture layers hold more than MaxLayers rectangles by one block of MaxLayers slots:
+  // 648 B at 32, 808 B at 40 (20 B a slot, 4 B of header, whole blocks of 8). The two
+  // pinned values are written out; any other limit is held to the rule that gives them.
+  // (Not text layers any more: those have a list of their own, one string each.)
+  {
+    const size_t slotBlock = footprint(kindsManifest(std::string(MaxLayers, 'p')), true, 0).measured - footprint(kindsManifest(std::string(MaxLayers, 's')), true, 0).measured;
+    assert(slotBlock == (MaxLayers * sizeof(AssetSlot) + 4 + 7) / 8 * 8);
+    if (MaxLayers == 32) assert(slotBlock == 648);
+    if (MaxLayers == 40) assert(slotBlock == 808);
+  }
+  // The heap charge of N slots written out: 20 bytes each, 4 bytes of header,
+  // whole blocks of 8: 1 -> 24, 5 -> 104, 8 -> 168, 32 -> 648, 40 -> 808.
+  // A case with more layers than the build allows is not run (the 32 build).
+  const struct { int layers, pictures; size_t charge; } cases[] = {
+      {7, 1, 24}, {15, 5, 104}, {20, 8, 168}, {32, 2, 48}, {32, 32, 648}, {32, 31, 624}, {6, 6, 128}, {40, 40, 808}};
+  for (const auto& c : cases) {
+    if (size_t(c.layers) > MaxLayers) continue;
+    const SlotMeasure with = slotMeasure(slotPackage(c.layers, c.pictures, false));
+    const SlotMeasure without = slotMeasure(slotPackage(c.layers, c.pictures, true));
+    ++estimateCases;
+    printf("slots: %2d picture layers of %2d: sizeof(AssetSlot) %zu, block %3zu B; engine adds %5ld B (%5ld B with rectangles), estimate %5zu B (%5zu B)\n",
+           c.pictures, c.layers, sizeof(AssetSlot), c.charge, with.added, without.added, with.predicted, without.predicted);
+    // The engine holds the slots, and the estimate counts them: the same number of bytes.
+    assert(with.added - without.added == long(c.charge));
+    assert(long(with.predicted) - long(without.predicted) == long(c.charge));
+    // And the estimate stays an upper bound that is not loose: layers with a short text are exact.
+    assert(with.predicted >= size_t(with.added));
+    assert(with.predicted - size_t(with.added) <= 8);
+    assert(without.predicted >= size_t(without.added));
+    assert(without.predicted - size_t(without.added) <= 8);
+  }
+  assert(sizeof(AssetSlot) == 20);
+}
+// A picture layer's path is not a text (issue #183, pull request 3). A text layer's text and a picture layer's path are one string
+// of the Layer, and the estimate counts only a text layer's: a 110-byte path next to a short text would be over 100 bytes of text
+// otherwise, in every picture layer.
+static void testPicturePathsAreNotText() {
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"est\",\"name\":\"Est\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  const int pictures = 8, texts = 3;
+  for (int i = 0; i < pictures + texts; ++i) {
+    if (i) json += ",";
+    const std::string path = "i/" + std::string(106, 'p') + char('a' + i % 26) + char('a' + i / 26);   // 110 bytes
+    if (i < pictures / 2) json += "{\"id\":\"p" + std::to_string(i) + "\",\"type\":\"image\",\"x\":0,\"y\":" + std::to_string(i) + ",\"source\":\"" + path + "\"}";
+    else if (i < pictures) json += "{\"id\":\"p" + std::to_string(i) + "\",\"type\":\"animation\",\"x\":0,\"y\":" + std::to_string(i) + ",\"width\":4,\"height\":4,\"source\":\"" +
+      path.substr(0, 100) + "\",\"frames\":2,\"fps\":1,\"loop\":true}";
+    else json += "{\"id\":\"t" + std::to_string(i) + "\",\"type\":\"text\",\"x\":0,\"y\":" + std::to_string(i) + ",\"size\":16,\"color\":\"#ffffff\",\"value\":\"word\"}";
+  }
+  json += "]}";
+  const Footprint f = footprint(json, true, 0);
+  printf("picture paths of 110 bytes (%d pictures, %d texts): engine adds %zu B, estimate %zu B\n", pictures, texts, f.measured, f.predicted);
+  expectEstimate("pictures with long paths, short texts", f);
+  // The same layers with a short path cost the engine the same, and the estimate says so.
+  std::string shortJson = json;
+  for (size_t at = shortJson.find("i/ppp"); at != std::string::npos; at = shortJson.find("i/ppp", at + 1)) {
+    size_t end = shortJson.find('"', at);
+    shortJson.replace(at, end - at, "i/p");
+  }
+  const Footprint g = footprint(shortJson, true, 0);
+  assert(g.measured == f.measured);
+  assert(g.predicted == f.predicted);
+}
+
+// ---- The text list and the schedule list of the engine (#183, PR 2) ----
+//
+// A running theme holds one LayerState for every layer. The text of a text layer
+// and the schedule of a scrolling text layer are not in it: they sit in lists
+// (Engine::texts_, Engine::scrolls_) that have an entry only for the layers
+// that need one, in blocks like the states. engineBytes() must count both lists in
+// the same change that makes them. Each case below measures the engine with
+// the parse and setTheme() and a first update() (footprint()), and holds the
+// estimate to what the heap holds: never under it and, for short texts, at
+// most 8 bytes over, so a term that counts too little or too much fails here.
+// A case that fails is counted and reported, and testStateLists() fails at its end, so one run shows every case.
+static int listFailures = 0;
+static void expectBytes(const char* what, long got, long want) {
+  ++estimateCases;
+  printf("lists: %-52s %6ld B\n", what, got);
+  if (got != want) {
+    fprintf(stderr, "lists %s: got %ld B, expected %ld B\n", what, got, want);
+    ++listFailures;
+  }
+}
+// The estimate against the heap, for layers whose text has no token: never under, and at most 8 bytes over.
+static void expectTight(const char* what, const Footprint& f) {
+  ++estimateCases;
+  printf("lists: %-52s engine adds %5zu B, estimate %5zu B\n", what, f.measured, f.predicted);
+  if (f.predicted < f.measured || f.predicted - f.measured > 8) {
+    fprintf(stderr, "lists %s: predicted %zu B, measured %zu B\n", what, f.predicted, f.measured);
+    ++listFailures;
+  }
+}
+static void testStateLists() {
+  // The record of a layer's state: its text (24 B) and its scroll schedule (20 B) are no longer in it.
+  ++estimateCases;
+  printf("lists: sizeof(LayerState) %zu, sizeof(ResolvedLayer) %zu\n", sizeof(LayerState), sizeof(ResolvedLayer));
+  if (sizeof(LayerState) > 48) {
+    fprintf(stderr, "lists: sizeof(LayerState) %zu, expected at most 48\n", sizeof(LayerState));
+    ++listFailures;
+  }
+  // The resolved values: 4 coordinates of 16 bits, 8 sizes of one byte, 3 colours, one flag.
+  if (sizeof(ResolvedLayer) > 24) {
+    fprintf(stderr, "lists: sizeof(ResolvedLayer) %zu, expected at most 24\n", sizeof(ResolvedLayer));
+    ++listFailures;
+  }
+  // 20 shapes and 2 texts: the text list holds 2 entries, not 22. Its block is one index entry (12 B, charged 16) and
+  // 2 strings of 24 B (48 B, charged 56): 72 B more than the same theme with 22 shapes.
+  const Footprint shapes = footprint(kindsManifest(std::string(22, 's')), true, 0);
+  const Footprint twoTexts = footprint(kindsManifest(std::string(20, 's') + "tt"), true, 0);
+  expectBytes("20 shapes + 2 texts: the text list", long(twoTexts.measured) - long(shapes.measured), 72);
+  expectBytes("22 shapes: the engine adds", long(shapes.measured), 1200 - 72);
+  expectBytes("20 shapes + 2 texts: the engine adds", long(twoTexts.measured), 1200);
+  expectTight("22 shapes", shapes);
+  expectTight("20 shapes + 2 texts", twoTexts);
+  // Many texts: 32 texts are one block of 768 B (charged 776) and its index (16).
+  const std::string texts32 = std::string(32, 't');
+  const Footprint manyTexts = footprint(kindsManifest(texts32), true, 0), manyShapes = footprint(kindsManifest(std::string(32, 's')), true, 0);
+  expectBytes("32 texts instead of 32 shapes: the text list", long(manyTexts.measured) - long(manyShapes.measured), 792);
+  expectTight("32 texts", manyTexts);
+  expectTight("32 shapes", manyShapes);
+  // Scrolling layers among plain texts: a schedule is 20 B, in blocks of 38: 4 of them are one index entry (16) and 80 B (charged 88).
+  const std::string plain8 = "tttttttt", scrolling8 = "tlbtlbtt";
+  expectBytes("8 texts, 4 of them scrolling: the schedule list",
+              long(footprint(kindsManifest(scrolling8), true, 0).measured) - long(footprint(kindsManifest(plain8), true, 0).measured), 16 + 88);
+  expectBytes("32 scrolling texts: the schedule list",
+              long(footprint(kindsManifest(repeated("lb", 32)), true, 0).measured) - long(footprint(kindsManifest(texts32), true, 0).measured), 16 + 648);
+  expectTight("8 texts, 4 of them scrolling", footprint(kindsManifest(scrolling8), true, 0));
+  expectTight("32 scrolling texts", footprint(kindsManifest(repeated("lb", 32)), true, 0));
+  expectTight("loop and bounce among plain texts, 24 layers", footprint(kindsManifest(repeated("tltbtt", 24)), true, 0));
+  // Pictures among texts and shapes.
+  expectTight("pictures, shapes and texts, 20 layers", footprint(kindsManifest(repeated("pstp", 20)), true, 0));
+  expectTight("pictures and scrolling texts, 16 layers", footprint(kindsManifest(repeated("plpb", 16)), true, 0));
+  // A mix at the layer limit, short texts and longer ones.
+  expectTight("a mix at MaxLayers", footprint(kindsManifest(repeated("tsplbtssb", MaxLayers)), true, 0));
+  expectTight("a mix at MaxLayers, 20 characters", footprint(kindsManifest(repeated("tsplbtssb", MaxLayers), 20), true, 0));
+  // The steps at which a text outgrows its string: 15, 16, 30 and 31 characters, plain and scrolling.
+  for (size_t length : {size_t(15), size_t(16), size_t(30), size_t(31)}) {
+    expectTight(("8 texts of " + std::to_string(length) + " characters").c_str(), footprint(kindsManifest("tttttttt", length), true, 0));
+    expectTight(("4 scrolling texts of " + std::to_string(length) + " characters").c_str(), footprint(kindsManifest("lblb", length), true, 0));
+    expectEstimate(("6 mixed texts of " + std::to_string(length) + " characters").c_str(), footprint(kindsManifest("tlsbpt", length), true, 0));
+  }
+  if (listFailures) fprintf(stderr, "lists: %d cases failed\n", listFailures);
+  assert(listFailures == 0);
+}
+
+// ---- A label with no token holds exactly its text (#205, item 6) ----
+//
+// The engine copies a text with no "{" as it is: its string takes the length and one byte, in one allocation, not
+// the steps of a string that grew a character at a time (15, 30, 60, 120, 240). A text with a token keeps the steps.
+// Each case holds a number worked out by hand: what one more label of `length` characters adds over a label of 4
+// (which lives in the string itself), as the engine holds it and as engineBytes() says it.
+static void testPlainTextRoom() {
+  const Footprint word = footprint(textManifest(1, [](int) { return std::string(4, 'w'); }), true, 0);
+  for (size_t length : {size_t(15), size_t(16), size_t(17), size_t(29), size_t(30), size_t(31), size_t(32), size_t(59), size_t(60), size_t(61), size_t(100), size_t(128)}) {
+    const Footprint f = footprint(textManifest(1, [&](int) { return std::string(length, 'p'); }), true, 0);
+    const long room = length > 15 ? long(heapCharge(length + 1)) : 0;
+    expectBytes(("1 label of " + std::to_string(length) + ": the engine adds").c_str(), long(f.measured) - long(word.measured), room);
+    expectBytes(("1 label of " + std::to_string(length) + ": the estimate adds").c_str(), long(f.predicted) - long(word.predicted), room);
+  }
+  // 8 labels of 31 characters: 8 strings of 32 bytes (charged 40), where the steps made them 61 (charged 72).
+  const Footprint eight = footprint(textManifest(8, [](int) { return std::string(31, 'e'); }), true, 0);
+  const Footprint eightWords = footprint(textManifest(8, [](int) { return std::string(4, 'w'); }), true, 0);
+  expectBytes("8 labels of 31: the engine adds", long(eight.measured) - long(eightWords.measured), 8 * 40);
+  expectBytes("8 labels of 31: the estimate adds", long(eight.predicted) - long(eightWords.predicted), 8 * 40);
+  // 8 labels of 128 characters: 8 strings of 129 bytes (charged 136), where the steps made them 241 (charged 248).
+  const Footprint longest = footprint(textManifest(8, [](int) { return std::string(128, 'l'); }), true, 0);
+  expectBytes("8 labels of 128: the engine adds", long(longest.measured) - long(eightWords.measured), 8 * 136);
+  expectBytes("8 labels of 128: the estimate adds", long(longest.predicted) - long(eightWords.predicted), 8 * 136);
+  // Every length from 1 to 128, one label and eight: never under, and at most 8 bytes over.
+  for (size_t length = 1; length <= 128; ++length) {
+    expectTight(("1 plain label of " + std::to_string(length)).c_str(), footprint(textManifest(1, [&](int) { return std::string(length, 'a'); }), true, 0));
+    expectTight(("8 plain labels of " + std::to_string(length)).c_str(), footprint(textManifest(8, [&](int) { return std::string(length, 'a'); }), true, 0));
+  }
+  // A text with a token is estimated as before: 8 texts of 26 characters and names are bounded at 36 (a string of 60,
+  // charged 72), and held at 30 or 60 as the clock leaves them.
+  const Footprint token = footprint(textManifest(8, [](int) { return std::string("{HH}:{MM}:{SS} {WEEKDAY} {MONTH} {DD}"); }, 2), true, 0);
+  expectBytes("8 texts with tokens: the estimate adds", long(token.predicted) - long(eightWords.predicted), 8 * 72);
+  expectEstimate("8 texts with tokens", token, 8);
+  // Plain and token texts side by side, and translations of both kinds in one layer: never under whichever is shown.
+  std::string json = "{\"spec\":2,\"theme\":{\"id\":\"mix\",\"name\":\"Mix\",\"author\":\"A\",\"version\":\"1\"},"
+    "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":[";
+  const std::string plain61(61, 'u'), plain20(20, 'v'), plain31(31, 'w');
+  json += "{\"id\":\"a\",\"type\":\"text\",\"x\":0,\"y\":0,\"size\":16,\"color\":\"#ffffff\",\"value\":{\"en\":\"" + plain31 + "\",\"pt\":\"" + plain20 +
+          "{MONTH}\",\"es\":\"" + plain61 + "\",\"fr\":\"x\",\"de\":\"" + plain20 + "{WEEKDAY}\",\"it\":\"" + plain31 + "\"}},";
+  json += "{\"id\":\"b\",\"type\":\"text\",\"x\":0,\"y\":20,\"size\":16,\"color\":\"#ffffff\",\"value\":{\"en\":\"" + plain20 + "{WEEKDAY} {MONTH}\",\"pt\":\"" +
+          std::string(40, 'z') + "\"}},";
+  json += "{\"id\":\"c\",\"type\":\"text\",\"x\":0,\"y\":40,\"size\":16,\"color\":\"#ffffff\",\"value\":\"" + plain31 + "\"},";
+  json += "{\"id\":\"d\",\"type\":\"text\",\"x\":0,\"y\":60,\"size\":16,\"color\":\"#ffffff\",\"value\":\"" + plain20 + "{YYYY}\"}]}";
+  for (uint8_t language = 0; language < 6; ++language)
+    expectEstimate(("plain and token texts, language " + std::to_string(language)).c_str(), footprint(json, true, language), 4);
+  if (listFailures) fprintf(stderr, "plain text room: %d cases failed\n", listFailures);
+  assert(listFailures == 0);
+}
+
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);   // a failed assert must not eat the table above it
   // --estimate <package>...: the estimate against what the engine adds to each
@@ -1402,9 +2184,12 @@ int main(int argc, char** argv) {
   // --refused <package>...: the check before the build refuses each package, at
   // the high end of what the device leaves free (so a refusal is certain).
   // --accepted <package>...: it lets each package through at the low end.
+  // --accepted-high <package>...: it lets each package through at the high end
+  // (a package that is refused at the low end and let through at the high one).
   // The largest block is taken as ample: it is the pure check's own test.
   const bool refused = argc > 2 && strcmp(argv[1], "--refused") == 0;
-  if (refused || (argc > 2 && strcmp(argv[1], "--accepted") == 0)) {
+  const bool acceptedHigh = argc > 2 && strcmp(argv[1], "--accepted-high") == 0;
+  if (refused || acceptedHigh || (argc > 2 && strcmp(argv[1], "--accepted") == 0)) {
     // The block limit is the parser's (ThemeMode::ParseLargestBlock, 1,536 B;
     // test_margin.cpp holds the value). The block passed below is always ample.
     const MarginLimits limits{uint32_t(WifiReserveFreeHeap), 1536};
@@ -1415,7 +2200,7 @@ int main(int argc, char** argv) {
       // the check is that plus what the engine then adds (counted as the
       // device charges it), so what the theme leaves is what the model says,
       // less any excess in the estimate.
-      const long freeAtCheck = freeHeapAtCheck(refused ? DeviceFreeHigh : DeviceFreeLow, u.running, u.added);
+      const long freeAtCheck = freeHeapAtCheck(refused || acceptedHigh ? DeviceFreeHigh : DeviceFreeLow, u.running, u.added);
       const bool tooBig = tooBigToBuild(uint32_t(freeAtCheck), 8192, uint32_t(u.predicted), limits);
       printf("%-36s free at the check %6ld B  predicted %5zu B  leaves %6ld B  reserve %u B  %s\n", argv[i], freeAtCheck,
              u.predicted, freeAtCheck - long(u.predicted), unsigned(WifiReserveFreeHeap), tooBig ? "refused" : "accepted");
@@ -1426,6 +2211,10 @@ int main(int argc, char** argv) {
   }
   testModelArithmetic();
   testEstimate();
+  testSlotsCounted();
+  testStateLists();
+  testPlainTextRoom();
+  testPicturePathsAreNotText();
   // A show rule holds its ranges itself (4 floats a side) and names its source
   // by index: 40 bytes, no string and no vector of its own.
   if (sizeof(ShowRule) > 40) fprintf(stderr, "sizeof(ShowRule) %zu\n", sizeof(ShowRule));
@@ -1441,6 +2230,10 @@ int main(int argc, char** argv) {
   testGroupBinding();
   testDecimalsRecord();
   testManyEntries();
+  testRunsOddCases();
+  testRunsDuplicates();
+  testRunsRowReads();
+  testRunsMemory();
   testThemeIndex();
   testListReply();
   testLocalizedTheme();
