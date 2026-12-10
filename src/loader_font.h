@@ -1,3 +1,5 @@
+// Glyph table selected and packed for the loader by davicorrea0, 2026; the glyphs themselves are Adafruit's, under the licence below.
+//
 // loader_font.h: the printable ASCII glyphs (32..126) the loader's status screen
 // draws. 5 bytes per glyph, one byte per column, bit 0 = top row; the sixth
 // column and eighth row are blank spacing.
