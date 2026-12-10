@@ -149,12 +149,13 @@ static void testNotBuiltAgain() {
   scrolling.setTheme(parse(manifestOf({layer(0, quoted(std::string(40, 's')), ",\"scroll\":{\"width\":60,\"speed\":20,\"mode\":\"loop\",\"pause\":0,\"gap\":10}")})), 0);
   t = clockAt(0);
   scrolling.update(1000, &t);
-  int moved = scrolling.scrollOf(scrolling.layerState(0)).scrollOffset;
+  // 20 px a second, a step of half a second: the offset is 10 px more at every step (the same on main before this change).
+  expectInt("a plain scrolling label: offset at the start", scrolling.scrollOf(scrolling.layerState(0)).scrollOffset, 0);
   for (int step = 1; step <= 10; ++step) {
     t = clockAt(step);
     scrolling.update(1000 + step * 500, &t);
+    expectInt("a plain scrolling label: offset at step " + std::to_string(step), scrolling.scrollOf(scrolling.layerState(0)).scrollOffset, step * 10);
   }
-  expectInt("a plain scrolling label scrolls on", scrolling.scrollOf(scrolling.layerState(0)).scrollOffset != moved, 1);
 }
 
 // ---- (b) The room of a label with no token: one allocation, as big as the text ----
@@ -265,11 +266,57 @@ static void testChangesAreSeen() {
   expectText("spec 1: the clock label follows", old.textOf(old.layerState(1)), "16:16");
 }
 
+// ---- (f) A text with only "}" and a text with an unclosed "{" ----
+// The parser refuses both (validText(): "}" is not allowed outside a token, and a "{" needs its "}"), so a package
+// cannot hold them; the engine is given the text by hand here, as it would be by a caller that did not parse. What
+// the engine shows is what main showed before this change: the text as it is, a "{" with no "}" copied to the end.
+// What differs is the room: a text with no "{" ("}" only) holds its length + 1 bytes and is built once; a text with a
+// "{" (unclosed or not) is a text with a token, built as before: grown 15, 30, 60 and built again every second.
+static void expectBraceText(const std::string& what, const std::string& value, const std::string& shown,
+                            const std::vector<size_t>& first, const std::vector<size_t>& next) {
+  Theme refused;
+  std::string error;
+  expectInt(what + ": the parser refuses it", parseTheme(manifestOf({layer(0, quoted(value))}), refused, error) ? 1 : 0, 0);
+  Theme theme = parse(manifestOf({layer(0, quoted("x"))}));
+  theme.layers[0].content = value;
+  Engine engine;
+  engine.setTheme(theme, 0);
+  tm t = clockAt(3);
+  expectSizes(what + ": first update", updateSizes(engine, 1000, &t), first);
+  expectText(what + ": first text", engine.textOf(engine.layerState(0)), shown);
+  for (int sec = 4; sec <= 5; ++sec) {
+    t = clockAt(sec);
+    expectSizes(what + ": update at second " + std::to_string(sec), updateSizes(engine, 1000 + (sec - 3) * 1000, &t), next);
+    expectText(what + ": text at second " + std::to_string(sec), engine.textOf(engine.layerState(0)), shown);
+  }
+}
+static void testBraceTexts() {
+  const size_t rect = sizeof(Rect);
+  // Only "}": the text as it is. Up to 15 characters it lives in the string itself; over that it holds length + 1
+  // (on main: 31 for 20 characters, and 31, 61 for 31, and built again every second).
+  expectBraceText("\"}\"", "}", "}", {rect}, {});
+  expectBraceText("\"a}b\"", "a}b", "a}b", {rect}, {});
+  expectBraceText("20 times \"}\"", std::string(20, '}'), std::string(20, '}'), {21, rect}, {});
+  expectBraceText("31 times \"}\"", std::string(31, '}'), std::string(31, '}'), {32, rect}, {});
+  // An unclosed "{": the rest of the text is copied as it is. A text with a "{" is built as before: nothing over 15
+  // characters is kept (on main the same allocations, 31 for 21 characters, every second).
+  expectBraceText("\"{\"", "{", "{", {rect}, {});
+  expectBraceText("\"abc{\"", "abc{", "abc{", {rect}, {});
+  expectBraceText("\"{HH\"", "{HH", "{HH", {rect}, {});
+  expectBraceText("20 times \"x\" and \"{\"", std::string(20, 'x') + "{", std::string(20, 'x') + "{", {31, rect}, {31});
+  expectBraceText("20 times \"x\" and \"{HH\"", std::string(20, 'x') + "{HH", std::string(20, 'x') + "{HH", {31, rect}, {31});
+  // A "}" beside a token: the token is read, the other "}" is a character.
+  expectBraceText("\"{HH}}\"", "{HH}}", "16}", {rect}, {});
+  expectBraceText("\"}{HH}\"", "}{HH}", "}16", {rect}, {});
+  expectBraceText("\"{{HH}}\"", "{{HH}}", "--}", {rect}, {});
+}
+
 int main() {
   testNotBuiltAgain();
   testExactRoom();
   testTokenTextsUnchanged();
   testChangesAreSeen();
+  testBraceTexts();
   std::printf("text built once: %d checks, %d failed\n", checks, failures);
   assert(failures == 0);
   std::cout << "text once tests passed\n";
