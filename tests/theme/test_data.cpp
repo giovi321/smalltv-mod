@@ -273,19 +273,12 @@ static void testDataAges(const char* wiringFile) {
     // The reset for a new theme sits with the other data state that a new theme clears.
     const size_t clearValues = code.find("engine_.dropValues();\n        // Only a spec 2 theme can use \"<source>.age\"; a spec 1 theme gets none.\n        dataAges_.reset(");
     assert(clearValues != std::string::npos);
-    // The engine is told only when a text changed, not every frame and not after any success. The
-    // load's own call (the engine kept the values of a released theme) comes after the guarded one,
-    // and the guarded one is the first call there is.
-    const std::string guarded = "if (differs) engine_.valuesEdited();";
-    const std::string loads = "if (!engine_.values().empty()) engine_.valuesEdited();";
-    const size_t load = code.find(loads, set + guarded.size());
-    assert(load != std::string::npos);
-    assert(code.find("engine_.valuesEdited();") == set + 13);
-    const size_t loadCall = load + loads.find("engine_.valuesEdited();");
-    assert(code.find("engine_.valuesEdited();", set + 14) == loadCall);                  // the load's own call is the second
-    assert(code.find("engine_.valuesEdited();", loadCall + 1) == std::string::npos);     // and there is no third
-    const size_t setTheme = code.find("engine_.setTheme(std::move(theme), millis());");
-    assert(setTheme != std::string::npos && setTheme < load && load - setTheme < 300);   // right after the new theme is set
+    // The engine is told only when a text changed, not every frame and not after any success: the call
+    // behind `differs` is the one call there is. The load does not tell it again of the values a released
+    // theme kept: Engine::setTheme() makes the first update() a full one, which reads every value
+    // (testSetThemeShowsTheKeptValues, and testAReloadDrawsTheKeptValuesInItsFirstFrame of the mode-flow test).
+    assert(code.find("engine_.valuesEdited();") == set + 13);                 // the guarded call is the first there is
+    assert(code.find("engine_.valuesEdited();", set + 14) == std::string::npos);   // and there is no second
     assert(code.find("if (changed) engine_") == std::string::npos);
     // One list: ThemeMode holds none of its own, and hands the engine no copy of any.
     assert(code.find("dataValues_") == std::string::npos);
@@ -405,6 +398,41 @@ static void testEditedValues() {
   assert(engine.values().empty() && engine.values().capacity() == 0);
   assert(!engine.update(11, nullptr).empty() && engine.states()[0].text == "--" && engine.states()[2].resolved.width == 10);
   std::cout << "engine edited values tests passed\n";
+}
+// A released theme keeps the engine's list (ThemeMode::dropPackage), and the reload sets the theme again
+// with those values in place. Nothing announces them (no valuesEdited()): the first update() after
+// setTheme() is a full one, so it draws every layer from them, whatever it was told. Without that full
+// update the reload would show the placeholders until the next fetch changed a text.
+static void testSetThemeShowsTheKeptValues() {
+  const char* json = R"({"spec":1,"theme":{"id":"kept","name":"Kept","author":"Me","version":"1"},"display":{"width":240,"height":240,"background":"#000000"},)"
+    R"("data":[{"id":"w","url":"http://example.test/w.json","interval":60,"fields":[{"id":"t","path":"t"}]}],"layers":[)"
+    R"({"id":"label","type":"text","x":4,"y":4,"value":"{w.t}","size":12,"color":"#ffffff"},)"
+    R"({"id":"long","type":"text","x":4,"y":30,"value":"{w.t} 0123456789 0123456789","size":12,"color":"#ffffff"},)"
+    R"({"id":"bar","type":"shape","shape":"rectangle","x":20,"y":120,"width":10,"height":18,"fill":"#00ff00","bind":{"width":{"source":"w.t","input":[0,50],"output":[0,100]}}}]})";
+  Theme theme;
+  std::string error;
+  assert(parseTheme(json, theme, error));
+  Engine engine;
+  engine.setTheme(theme, 0);
+  engine.update(0, nullptr);
+  engine.editValues().push_back({"w.t", "25"});
+  engine.valuesEdited();
+  assert(!engine.update(1, nullptr).empty() && engine.states()[0].text == "25" && engine.states()[2].resolved.width == 50);
+  // The release: no layer is left, the values stay.
+  engine.setTheme(Theme{}, 2);
+  assert(engine.values().size() == 1 && engine.values()[0].value == "25");
+  // The reload: the same theme, the kept values, no valuesEdited().
+  engine.setTheme(theme, 3);
+  const std::vector<Rect> first = engine.update(4, nullptr);
+  assert(first.size() == 1 && first[0].x == 0 && first[0].y == 0 && first[0].w == 240 && first[0].h == 240);   // the whole canvas
+  assert(engine.states()[0].text == "25" && engine.states()[1].text == "25 0123456789 0123456789");
+  assert(engine.states()[2].resolved.width == 50);                                                          // the bar, bound to the value
+  assert(engine.update(5, nullptr).empty());                                                                // and nothing more to draw
+  // A first load has no values: the same steps show the placeholders and the bar's own width.
+  Engine fresh;
+  fresh.setTheme(theme, 0);
+  assert(fresh.update(1, nullptr).size() == 1 && fresh.states()[0].text == "--" && fresh.states()[2].resolved.width == 10);
+  std::cout << "kept values at a reload tests passed\n";
 }
 // How many values a theme's fetches hold at most: the fields of every source, and in a spec 2
 // theme the "<source>.age" of every source that does not declare a field called "age" itself
@@ -1183,6 +1211,7 @@ int main(int argc, char** argv) {
   testDataAgeSpec1();
   testDataAgePublishAllocations();
   testEditedValues();
+  testSetThemeShowsTheKeptValues();
   testFetchedValueSlots();
   testDataAges(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");
   testFetchRetry(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");

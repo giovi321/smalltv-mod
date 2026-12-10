@@ -2317,6 +2317,8 @@ void Engine::setTheme(Theme theme, uint32_t now) {
     }
     resolveLayer(i);
   }
+  // The next update() is a full one: it expands every text from values_ whatever it was told. ThemeMode
+  // relies on that for the reload of a released theme (the list stays, and nothing announces it again).
   full_ = true;
 }
 // The device language for {MON}, {WD} and the text of localized layers; the
