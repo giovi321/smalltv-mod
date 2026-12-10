@@ -138,9 +138,22 @@ struct Fetch {
   IcsParser  parser;
   uint32_t   startMs = 0, lastByteMs = 0;
   int32_t    length = -1;               // Content-Length, -1 when not sent
+  uint32_t   closedMs = 0;              // when the connection first looked closed, 0 = open
   bool       tls = false;
 };
 static Fetch* g_fetch = nullptr;
+
+// The connection is closed and nothing is left to read. Believed only once it
+// has looked so for CAL_CLOSE_GRACE_MS: on a SmallTV Ultra a 322-byte webhook
+// answer that the server sent whole was read as 0 bytes, the read having
+// stopped at once on a closed-looking connection. connected() is false on the
+// ESP8266 once the server has closed, even with bytes still to read, so
+// available() is asked first.
+static bool closedFor(Fetch& f, NetClient& st) {
+  if (st.available() > 0 || st.connected()) { f.closedMs = 0; return false; }
+  if (!f.closedMs) { f.closedMs = millis() | 1; return false; }
+  return millis() - f.closedMs >= CAL_CLOSE_GRACE_MS;
+}
 
 static bool deviceLocal(int y, int mo, int d, int h, int mi, int s, int64_t& out) {
   struct tm t = {};
@@ -287,21 +300,21 @@ __attribute__((noinline)) static void fetchWebhook(const Settings& s, int64_t no
   size_t cap = len > 0 ? (size_t)len : CAL_WEBHOOK_MAX_BYTES;
   std::unique_ptr<char[]> body(new (std::nothrow) char[cap + 1]);
   if (!body) { finishFetch(CAL_LOW_HEAP, false); return; }
-  NetClient* st = g_fetch->http.getStreamPtr();
+  NetClient& st = g_fetch->http.getStream();
   size_t n = 0;
   const uint32_t t0 = millis();   // the headers are in: a 4 KB answer takes well under a second
   uint32_t last = t0;
   bool slow = false;
-  while (n < cap && st) {
-    int av = st->available();
+  while (n < cap) {
+    int av = st.available();
     if (av > 0) {
       size_t want = (size_t)av < cap - n ? (size_t)av : cap - n;
-      n += st->readBytes(body.get() + n, want);
+      n += st.readBytes(body.get() + n, want);
       last = millis();
       continue;
     }
-    if (!st->connected()) break;
     if (len > 0 && (int32_t)n >= len) break;
+    if (closedFor(*g_fetch, st)) break;
     if (millis() - last > s.httpTimeout || millis() - t0 > CAL_WEBHOOK_DEADLINE_MS) { slow = true; break; }
     delay(5);
   }
@@ -325,17 +338,17 @@ __attribute__((noinline)) static void fetchWebhook(const Settings& s, int64_t no
 // One step of a feed download: at most CAL_READ_PER_STEP bytes.
 __attribute__((noinline)) static void readFeed(const Settings& s) {
   Fetch& f = *g_fetch;
-  NetClient* st = f.http.getStreamPtr();
+  NetClient& st = f.http.getStream();
   char buf[256];
   size_t budget = CAL_READ_PER_STEP;
   bool done = false, cut = false;
-  while (st && budget) {
-    int av = st->available();
+  while (budget) {
+    int av = st.available();
     if (av <= 0) break;
     size_t want = (size_t)av;
     if (want > sizeof buf) want = sizeof buf;
     if (want > budget) want = budget;
-    size_t got = st->readBytes(buf, want);
+    size_t got = st.readBytes(buf, want);
     if (!got) break;
     f.parser.feed(buf, got);
     budget -= got;
@@ -345,7 +358,7 @@ __attribute__((noinline)) static void readFeed(const Settings& s) {
   g_state.bytes = ps.bytes;
   if (ps.sawEnd) done = true;                                    // END:VCALENDAR
   if (f.length >= 0 && (int32_t)ps.bytes >= f.length) done = true;
-  if (!st || (!st->connected() && st->available() <= 0)) done = true;   // closed
+  if (closedFor(f, st)) done = true;
   if (ps.bytes >= CAL_MAX_BYTES) { done = true; cut = true; }
   // Some servers keep the socket after the last byte (and the ESP32's
   // connected() stays true): quiet for the HTTP timeout after data = the end.

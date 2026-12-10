@@ -19,5 +19,12 @@ struct FakeServer {
   bool closed = false;
   int gets = 0;          // GETs sent
   size_t pos = 0;        // bytes read by the device
+  // The rest of the body arrives at this time (0 = never): a close seen
+  // before the last bytes, as on the ESP8266 with a short answer.
+  uint32_t restAtMs = 0;
+  void tick() {
+    extern uint32_t g_ms;
+    if (restAtMs && g_ms >= restAtMs) { arrived = body.size(); restAtMs = 0; }
+  }
 };
 extern FakeServer g_srv;

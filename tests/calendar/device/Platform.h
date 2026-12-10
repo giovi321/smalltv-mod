@@ -9,13 +9,14 @@
 
 struct NetClient {
   virtual ~NetClient() {}
-  int available() { return (int)(g_srv.arrived - g_srv.pos); }
+  int available() { g_srv.tick(); return (int)(g_srv.arrived - g_srv.pos); }
   size_t readBytes(char* buf, size_t n) {
     size_t k = 0;
     while (k < n && g_srv.pos < g_srv.arrived) buf[k++] = g_srv.body[g_srv.pos++];
     return k;
   }
-  bool connected() { return !g_srv.closed || available() > 0; }   // as the ESP8266 core
+  // As the ESP8266 core: false once the server has closed, even with bytes left.
+  bool connected() { g_srv.tick(); return !g_srv.closed; }
 };
 struct WiFiClient : NetClient {};
 struct SecureClient : NetClient {};
@@ -35,7 +36,7 @@ class HTTPClient {
   bool begin(NetClient& c, const String&) { c_ = &c; return true; }
   int GET() { g_srv.gets++; g_srv.pos = 0; return g_srv.code; }
   int getSize() { return g_srv.length == -2 ? (int)g_srv.body.size() : (int)g_srv.length; }
-  NetClient* getStreamPtr() { return c_; }
+  NetClient& getStream() { return *c_; }
   void end() {}
  private:
   NetClient* c_ = nullptr;

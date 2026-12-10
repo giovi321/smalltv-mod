@@ -61,6 +61,7 @@ static void serve(const std::string& body, size_t arrive = std::string::npos, bo
   g_srv.closed = closed;
   g_srv.length = length;
   g_srv.code = 200;
+  g_srv.restAtMs = 0;
 }
 
 // Loop ticks, 5 ms apart as in main.cpp, until the download ends (or `max`).
@@ -202,6 +203,35 @@ int main() {
   serve("{\"events\":[]}");
   refresh(s);
   CHECK(calState().stage == CAL_OK && titles() == "", "webhook empty list: ok, no events (%s)", titles().c_str());
+
+  // 10. The close seen before the last bytes (a SmallTV Ultra, a 322-byte
+  //     webhook answer read as 0 bytes): the bytes that come within the grace
+  //     are read. A close with nothing after it is still cut, at once.
+  serve(json, 0, true, (long)strlen(json));
+  g_srv.restAtMs = g_ms + 40;
+  refresh(s);
+  CHECK(calState().stage == CAL_OK && titles() == "Hook", "webhook, close before the body: ok (stage %d, %s)",
+        calState().stage, titles().c_str());
+  serve(json, 0, true, (long)strlen(json));
+  t0 = g_ms;
+  refresh(s);
+  CHECK(calState().stage == CAL_CUT && titles() == "Hook", "webhook closed, nothing more: cut (stage %d)", calState().stage);
+  CHECK(g_ms - t0 <= CAL_CLOSE_GRACE_MS + 100, "webhook closed: given up in %u ms", (unsigned)(g_ms - t0));
+  serve(json, 0, true, -1);
+  g_srv.restAtMs = g_ms + 40;
+  refresh(s);
+  CHECK(calState().stage == CAL_OK && titles() == "Hook", "webhook, no length, close before the body: ok (stage %d)",
+        calState().stage);
+  s.calendar.source = CAL_SOURCE_ICS;
+  s.calendar.url = "http://relay.example.com/smalltv-calendar.ics";
+  calInit(s);
+  const std::string small = "BEGIN:VCALENDAR\r\n" + event(now + 3600, "S") + "END:VCALENDAR\r\n";
+  serve(small, 0, true, (long)small.size());
+  g_srv.restAtMs = g_ms + 40;
+  refresh(s);
+  run(s);
+  CHECK(calState().stage == CAL_OK && titles() == "S", "small feed, close before the body: ok (stage %d, %s)",
+        calState().stage, titles().c_str());
 
   printf("calendar download: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
