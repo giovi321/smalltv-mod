@@ -111,7 +111,8 @@ void ThemeMode::refreshData() {
   // just ended sets or leaves its source's age. millis() only; no wall clock.
   dataAges_.tick(millis());
   // `changed`: a fetch was applied or an age moved (the memory watch looks at that).
-  // `differs`: a text is new, changed or gone, so the engine must look at its list again.
+  // `differs`: a text is new or changed (collectFetch only adds and changes), or an age value is new,
+  // changed or removed (DataAges::publish); the engine must look at its list again.
   bool changed = false, differs = false;
   if (auto result = dataRequests_.take()) {
     // The first values of a load: the list becomes one block of exactly the slots the theme can
