@@ -144,6 +144,8 @@ BUNDLED="examples/themes/pixel-room.stheme examples/themes/live-status.stheme ex
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
 /tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
+# The plain 40 x 128 package (no token in any text) is let through at the high end of the model since #205 (item 6): its texts hold their exact length, so the estimate is lower and the package leaves more than the reserve. At the low end it leaves a little less (5,000 B against 5,120 B) and is still refused, so this step is --accepted-high.
+/tmp/smalltv-theme-memory-tests --accepted-high /tmp/smalltv-oom-40x128-plain.stheme
 # The theme list and delete with a short heap (UP26): the 32 x 65, 26 x 128 and
 # 32 x 12 packages from the series above, with the heap capped at what a device
 # had free next to the running theme. Float JSON, as the device parses numbers.

@@ -2184,9 +2184,12 @@ int main(int argc, char** argv) {
   // --refused <package>...: the check before the build refuses each package, at
   // the high end of what the device leaves free (so a refusal is certain).
   // --accepted <package>...: it lets each package through at the low end.
+  // --accepted-high <package>...: it lets each package through at the high end
+  // (a package that is refused at the low end and let through at the high one).
   // The largest block is taken as ample: it is the pure check's own test.
   const bool refused = argc > 2 && strcmp(argv[1], "--refused") == 0;
-  if (refused || (argc > 2 && strcmp(argv[1], "--accepted") == 0)) {
+  const bool acceptedHigh = argc > 2 && strcmp(argv[1], "--accepted-high") == 0;
+  if (refused || acceptedHigh || (argc > 2 && strcmp(argv[1], "--accepted") == 0)) {
     // The block limit is the parser's (ThemeMode::ParseLargestBlock, 1,536 B;
     // test_margin.cpp holds the value). The block passed below is always ample.
     const MarginLimits limits{uint32_t(WifiReserveFreeHeap), 1536};
@@ -2197,7 +2200,7 @@ int main(int argc, char** argv) {
       // the check is that plus what the engine then adds (counted as the
       // device charges it), so what the theme leaves is what the model says,
       // less any excess in the estimate.
-      const long freeAtCheck = freeHeapAtCheck(refused ? DeviceFreeHigh : DeviceFreeLow, u.running, u.added);
+      const long freeAtCheck = freeHeapAtCheck(refused || acceptedHigh ? DeviceFreeHigh : DeviceFreeLow, u.running, u.added);
       const bool tooBig = tooBigToBuild(uint32_t(freeAtCheck), 8192, uint32_t(u.predicted), limits);
       printf("%-36s free at the check %6ld B  predicted %5zu B  leaves %6ld B  reserve %u B  %s\n", argv[i], freeAtCheck,
              u.predicted, freeAtCheck - long(u.predicted), unsigned(WifiReserveFreeHeap), tooBig ? "refused" : "accepted");
