@@ -1,3 +1,5 @@
+// Status screen, progress bar and upload checks written by davicorrea0, 2026.
+//
 // loader.cpp — a minimal OTA "trampoline" for devices whose stock firmware
 // reserves so much flash that its updater rejects a full smalltv-mod image
 // ("Not Enough Space"), e.g. the GeekMagic SmallTV-ultra with its large
