@@ -33,6 +33,7 @@ enum CalStage : uint8_t {
   CAL_NOT_CALENDAR,   // the body is not an iCalendar feed / not the JSON contract
   CAL_SLOW_SERVER,    // the download did not finish within CAL_BODY_DEADLINE_MS
   CAL_CUT,            // the connection ended before the end of the feed
+  CAL_LEFT,           // the screen was left during the download (not an error)
   CAL_FETCHING,       // a download is in progress
   CAL_TRUNCATED,      // a feed longer than CAL_MAX_BYTES: read up to there
   CAL_OK,
@@ -64,6 +65,7 @@ const IcsEvent* calEvents(uint8_t& count);
 bool calDropEnded(int64_t now);
 
 // Webhook parsing, exposed for the host tests: the JSON body to events.
-// Returns how many were written to out (soonest first).
-uint8_t calParseWebhook(const char* json, size_t len, int64_t now, int64_t horizon, bool allDay,
-                        IcsLocalToEpoch toLocal, IcsEvent* out, uint8_t max);
+// Returns how many were written to out (soonest first), or -1 when the body
+// is not the contract (not JSON, cut short, no "events" list).
+int calParseWebhook(const char* json, size_t len, int64_t now, int64_t horizon, bool allDay,
+                    IcsLocalToEpoch toLocal, IcsEvent* out, uint8_t max);

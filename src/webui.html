@@ -542,7 +542,10 @@ function calLoad(cl){
 function calCollect(){
  var cl={source:parseInt(gv('calSource'))||0, days:parseInt(gv('calDays'))||14,
   pollSec:parseInt(gv('calPollSec'))||900, showAllDay:gc('calShowAllDay'), showLocation:gc('calShowLocation')};
- var cu=gv('calUrl').trim(); if(cu)cl.url=cu;
+ var cu=gv('calUrl').trim();
+ // The device keeps 512 characters at most: a longer address is not sent, and says so.
+ if(cu.length>512){var ch=$('calUrlHint'); if(ch)ch.textContent='Too long (512 characters at most): not saved.'}
+ else if(cu)cl.url=cu;
  if(gc('calUrlClear'))cl.urlClear=true;
  return cl;
 }

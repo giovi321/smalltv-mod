@@ -255,6 +255,58 @@ static void testGarbage() {
   CHECK_EQ(bad, 0);
 }
 
+// Points of the maintainer's review of the calendar PR.
+static void testReview() {
+  const int64_t now = utc(2026, 12, 9, 9, 0), hor = now + 14 * 86400LL;
+
+  // An ordinal over 5 counts in a month: unsupported (the rule shows its
+  // first date), not a walk of 3,000 years x 12 months x 16 entries. Many
+  // such events in one feed stay fast.
+  std::string bad;
+  for (int i = 0; i < 40; i++)
+    bad += ev("UID:w" + std::to_string(i) + "\r\nDTSTART:20200106T090000Z\r\nSUMMARY:W\r\n"
+              "RRULE:FREQ=YEARLY;BYMONTH=1,2,3,4,5,6,7,8,9,10,11,12;"
+              "BYDAY=53MO,53TU,53WE,53TH,53FR,53SA,53SU,-53MO,-53TU,-53WE,-53TH,-53FR,-53SA,-53SU,52MO,52TU\r\n");
+  clock_t c0 = clock();
+  Result r = run(cal(bad), now, hor, 97);
+  double ms = 1000.0 * (double)(clock() - c0) / CLOCKS_PER_SEC;
+  CHECK_EQ(r.st.unsupported, 40);
+  CHECK_EQ(r.n, 0);
+  CHECK(ms < 2000);
+  r = run(cal(ev("UID:m5\r\nDTSTART:20261130T090000Z\r\nSUMMARY:Fifth Monday\r\nRRULE:FREQ=MONTHLY;BYDAY=5MO\r\n")), now, now + 120 * 86400LL);
+  CHECK_EQ(r.st.unsupported, 0);
+  CHECK_EQ(r.n, 1);
+  CHECK_EQ(r.ev[0].start, utc(2027, 3, 29, 9, 0));   // after Nov 30: Mar 29 2027 (Dec, Jan, Feb have 4)
+  r = run(cal(ev("UID:m6\r\nDTSTART:20261130T090000Z\r\nSUMMARY:X\r\nRRULE:FREQ=MONTHLY;BYDAY=6MO\r\n")), now, hor);
+  CHECK_EQ(r.st.unsupported, 1);
+
+  // A UTF-8 byte order mark before BEGIN:VCALENDAR, fed at every chunk size.
+  const std::string bom = "\xEF\xBB\xBF" + cal(ev("UID:b\r\nDTSTART:20261209T100000Z\r\nSUMMARY:Bom\r\n"));
+  for (size_t chunk = 1; chunk <= 5; chunk++) {
+    r = run(bom, now, hor, chunk);
+    CHECK(r.st.sawCalendar);
+    CHECK_EQ(r.n, 1);
+  }
+
+  // A DURATION of centuries: no overflow, the event running now is shown.
+  r = run(cal(ev("UID:d\r\nDTSTART:20200101T000000Z\r\nDURATION:P99999999W\r\nSUMMARY:Long\r\n"
+                 "RRULE:FREQ=YEARLY\r\n")), now, hor);
+  CHECK(r.n >= 1);
+
+  // COUNT rules that started long ago: a plain DAILY or WEEKLY rule jumps
+  // to today (counting the days it jumps over), past the 3,000-period walk.
+  r = run(cal(ev("UID:c1\r\nDTSTART:20160101T080000Z\r\nSUMMARY:Pill\r\nRRULE:FREQ=DAILY;COUNT=5000\r\n")), now, hor);
+  CHECK_EQ(r.n, 3);
+  CHECK_EQ(r.ev[0].start, utc(2026, 12, 10, 8, 0));   // today's 08:00 is over (no length)
+  r = run(cal(ev("UID:c2\r\nDTSTART:20160101T080000Z\r\nSUMMARY:Pill\r\nRRULE:FREQ=DAILY;COUNT=3000\r\n")), now, hor);
+  CHECK_EQ(r.n, 0);                                               // ended in March 2024
+  r = run(cal(ev("UID:c3\r\nDTSTART:20160101T080000Z\r\nSUMMARY:Pill\r\nRRULE:FREQ=DAILY;INTERVAL=2;COUNT=2000\r\n")), now, hor);
+  CHECK_EQ(r.n, 2);                                               // Dec 10 and Dec 12, the last
+  CHECK_EQ(r.ev[0].start, utc(2026, 12, 10, 8, 0));
+  r = run(cal(ev("UID:c4\r\nDTSTART:20000103T080000Z\r\nSUMMARY:W\r\nRRULE:FREQ=WEEKLY;COUNT=1410\r\n")), now, hor);
+  CHECK_EQ(r.n, 2);                                               // Dec 14 and Dec 21 (python-dateutil)
+}
+
 static int cli(const char* path, long long now, long long horizon) {
   FILE* f = fopen(path, "rb");
   if (!f) { perror(path); return 2; }
@@ -281,6 +333,7 @@ int main(int argc, char** argv) {
   testTimezones();
   testRecurrence();
   testGarbage();
+  testReview();
   printf("ics: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

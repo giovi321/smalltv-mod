@@ -137,9 +137,9 @@ int main() {
   CHECK(calState().stage == CAL_OK, "Content-Length met: ok (stage %d)", calState().stage);
   CHECK(titles() == "G,H,I", "Content-Length met: events (%s)", titles().c_str());
 
-  // 7. Leaving the screen mid-download: dropped, not an error, the stage and
-  //    the events of the last download unchanged, started again at the next
-  //    service.
+  // 7. Leaving the screen mid-download: dropped with its own stage, not an
+  //    error, the events of the last download kept, started again at the
+  //    next service.
   serve(whole, whole.size() / 3, false, -1);
   refresh(s);
   calService(s);
@@ -147,7 +147,8 @@ int main() {
   const int gets = g_srv.gets;
   calAbort();
   CHECK(!calFetching(), "dropped");
-  CHECK(calState().stage == CAL_OK && !calState().error, "dropped: not an error (stage %d)", calState().stage);
+  CHECK(calState().stage == CAL_LEFT && !calState().error, "dropped: not an error (stage %d)", calState().stage);
+  CHECK(!strcmp(calStageName(CAL_LEFT), "left the screen"), "stage name: %s", calStageName(CAL_LEFT));
   CHECK(titles() == "G,H,I", "dropped: events kept (%s)", titles().c_str());
   g_ms += 60000;   // other pages of the carousel
   serve(whole);
@@ -156,7 +157,7 @@ int main() {
   run(s);
   CHECK(calState().stage == CAL_OK && titles() == "A,B,C", "back on screen: ok (%s)", titles().c_str());
 
-  // 8. Dropped after a failed download: the error and its reason stay.
+  // 8. Dropped after a failed download: still an error (the dot stays).
   serve(next, 100, true, -1);
   refresh(s);
   run(s);
@@ -165,10 +166,42 @@ int main() {
   refresh(s);
   calService(s);
   calAbort();
-  CHECK(calState().stage == CAL_CUT && calState().error, "dropped after a failure: still the failure (stage %d)",
+  CHECK(calState().stage == CAL_LEFT && calState().error, "dropped after a failure: still an error (stage %d)",
         calState().stage);
   calAbort();   // nothing in progress: no change
-  CHECK(calState().stage == CAL_CUT, "abort with nothing in progress");
+  CHECK(calState().stage == CAL_LEFT, "abort with nothing in progress");
+
+  // 9. Webhook: read whole, the socket kept open after the answer; cut short
+  //    of its Content-Length; a server that trickles: at most a few seconds.
+  s.calendar.source = CAL_SOURCE_WEBHOOK;
+  s.calendar.url = "http://relay.example.com/next-events";
+  calInit(s);
+  char json[160];
+  snprintf(json, sizeof json, "{\"events\":[{\"start\":%lld,\"title\":\"Hook\"}]}", (long long)(now + 3600));
+  serve(json, std::string::npos, false, -1);
+  uint32_t t0 = g_ms;
+  calService(s);
+  CHECK(calState().stage == CAL_OK && titles() == "Hook", "webhook: ok (stage %d, %s)", calState().stage, titles().c_str());
+  CHECK(g_ms - t0 <= CAL_WEBHOOK_DEADLINE_MS + 100, "webhook, socket kept: %u ms", (unsigned)(g_ms - t0));
+  serve(json, strlen(json) - 5, true, (long)strlen(json));
+  refresh(s);
+  CHECK(calState().stage == CAL_CUT && calState().error && titles() == "Hook", "webhook cut: error, events kept (stage %d)",
+        calState().stage);
+  serve(json, strlen(json) - 5, false, (long)strlen(json));
+  t0 = g_ms;
+  refresh(s);
+  CHECK(calState().stage == CAL_CUT, "webhook stalled short of its length: cut (stage %d)", calState().stage);
+  CHECK(g_ms - t0 <= CAL_WEBHOOK_DEADLINE_MS + 100, "webhook stalled: %u ms", (unsigned)(g_ms - t0));
+  serve(json, strlen(json) - 5, false, -1);
+  refresh(s);
+  CHECK(calState().stage == CAL_SLOW_SERVER, "webhook stalled, no length: too slow (stage %d)", calState().stage);
+  serve("<html>login</html>");
+  refresh(s);
+  CHECK(calState().stage == CAL_NOT_CALENDAR && titles() == "Hook", "webhook not JSON: not a calendar (stage %d)",
+        calState().stage);
+  serve("{\"events\":[]}");
+  refresh(s);
+  CHECK(calState().stage == CAL_OK && titles() == "", "webhook empty list: ok, no events (%s)", titles().c_str());
 
   printf("calendar download: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;

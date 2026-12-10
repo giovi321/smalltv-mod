@@ -512,6 +512,7 @@
 #define CAL_BODY_DEADLINE_MS  120000UL     // one whole feed download
 #define CAL_MAX_BYTES         (4UL * 1024UL * 1024UL)   // a feed is cut here (status: truncated)
 #define CAL_WEBHOOK_MAX_BYTES 4096         // JSON webhook answer
+#define CAL_WEBHOOK_DEADLINE_MS 5000UL     // its body, from the end of the headers
 #ifndef CAL_WEBHOOK_FILTER
 // Parse the webhook through an ArduinoJson filter: less heap, ~1.4 KB more
 // flash. On by default where heap is short (ESP8266), off elsewhere.

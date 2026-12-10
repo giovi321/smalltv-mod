@@ -33,6 +33,8 @@ The address gives read access to the calendar, so the device treats it as a secr
 - **Clear the stored address** removes it
 - the settings export keeps it in clear text, as it does the WiFi passwords
 
+The device does not check the server's certificate, as with the firmware's other HTTPS sources: an `https://` feed or webhook is encrypted but not authenticated. Someone who can redirect the device's traffic (a spoofed DNS answer on your network) could read the address and the feed. A relay on your LAN that checks the certificate (the nginx and Apache configs below do) avoids that.
+
 ### Webhook (JSON)
 
 For a source with no iCalendar link, or to choose what reaches the screen, point the device at an address that answers a GET with:
@@ -48,7 +50,7 @@ For a source with no iCalendar link, or to choose what reaches the screen, point
 - `start`: whole Unix seconds, or ISO 8601 text: `2026-12-09T10:00:00Z`, `2026-12-09T10:00:00+01:00`, `2026-12-09T10:00:00` (device time), or `2026-12-09` (all day, device time). Events whose `start` cannot be read are skipped.
 - `end` is optional (a timed event without one counts as a moment, an all-day event lasts the day).
 - `title` and `location`: UTF-8 text.
-- Any order; past events are skipped. At most 4 KB.
+- Any order; past events are skipped. At most 4 KB, read within 5 seconds.
 
 Home Assistant (a template sensor or a `rest_command` behind an automation), n8n or a few lines of script can produce it.
 
@@ -63,7 +65,7 @@ Home Assistant (a template sensor or a `rest_command` behind an automation), n8n
 
 The feed is read as it downloads, a piece at a time, and only the few events that come soonest are kept: a feed of several megabytes (Google sends the calendar's whole history) needs no more memory than a small one. On an ESP8266 a large feed takes a while; the screen and the web page stay live meanwhile.
 
-A download runs while the calendar is on screen. In the carousel, moving to another page drops it (the memory goes to that page) and it starts again from the beginning when the calendar comes back; the events on screen stay meanwhile. The feed then has to download within one carousel page (**Switch mode every (s)**, 30 by default): for a very large feed on an ESP8266, give the pages more time or use a webhook.
+A download runs while the calendar is on screen. In the carousel, moving to another page drops it (its memory goes to that page; the status says `left the screen`) and it starts again from the beginning when the calendar comes back; the events on screen stay meanwhile. The feed then has to download within one carousel page (**Switch mode every (s)**, 30 by default). A large feed (Google sends the calendar's whole history, often megabytes) needs the calendar on its own, as the display mode, or longer carousel pages; on an ESP8266, a webhook is lighter still.
 
 - **Times** with a `Z` (UTC) are exact. Times with a `TZID`, and floating times, are read in the **device's time zone** (Display tab). The `VTIMEZONE` blocks of the feed are not read: an event set in another zone than the device's shows at the wrong hour. That is rarely the case for a personal calendar.
 - **Recurring events**: daily, weekly, monthly and yearly rules, with an interval, a count or an end date, days of the week (also *the second Monday*, *the last Friday*), days of the month and months. Exceptions (`EXDATE`) and moved or cancelled single dates (`RECURRENCE-ID`) are applied. A rule outside that set (`BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, hourly rules) shows its first date only, and is counted in the status as *rules not supported*. A weekly 09:00 meeting stays at 09:00 across a daylight saving change.
@@ -92,11 +94,11 @@ The **Status** tab, and `calendar` in `/api/status`:
 "calendar":{"stage":"ok","error":false,"shown":3,"http":200,"bytes":182340,"fetchMs":6120,"events":412,"unsupported":1,"triedAgo":42,"okAgo":42}
 ```
 
-- `stage`: `ok`, `downloading`, `no address set`, `waiting for the clock`, `HTTPS feed needs a relay on this board`, `not enough memory`, `can't connect`, `HTTP error`, `not a calendar` (the answer was a login page or not the JSON contract), `server too slow` (the download took more than 2 minutes), `download cut short` (the connection ended before the end of the feed; the events of the last good download stay), `feed too large, read in part` (more than 4 MB).
+- `stage`: `ok`, `downloading`, `no address set`, `waiting for the clock`, `HTTPS feed needs a relay on this board`, `not enough memory`, `can't connect`, `HTTP error`, `not a calendar` (the answer was a login page or not the JSON contract), `server too slow` (the download took more than 2 minutes), `download cut short` (the connection ended before the end of the feed or of the JSON answer; the events of the last good download stay), `left the screen` (not an error: it starts again when the calendar is back on screen), `feed too large, read in part` (more than 4 MB).
 - `shown`: events kept for the screen; `events`: events read in the feed; `unsupported`: recurring events with a rule outside the supported set.
 
 After a failed refresh the screen keeps the events it had, with a red dot next to the clock.
 
 ## Memory
 
-Nothing is held while the calendar is off. While it is in use, the device keeps four events (about 400 bytes) and, only during a download, the reader's working state (about 2.3 KB) and the HTTP connection.
+Nothing is held while the calendar is off (neither the display mode nor a ticked carousel page): turning it off gives its events back too. While it is in use, the device keeps four events (about 400 bytes); on screen, the screen's text (about 2.2 KB) and, during a download, the reader's working state (about 2.3 KB) and the HTTP connection. On another carousel page only the four events stay, so the calendar can show them as soon as it comes back.

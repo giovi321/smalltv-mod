@@ -5,6 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <new>
+#ifdef ARDUINO
+#include <Arduino.h>
+#define ICS_YIELD() yield()   // a long rule walk feeds the ESP8266 watchdog
+#else
+#define ICS_YIELD() ((void)0)
+#endif
 
 // ===========================================================================
 // Calendar arithmetic (proleptic Gregorian, H. Hinnant's algorithms)
@@ -118,6 +124,7 @@ struct IcsWork {
   char     line[ICS_LINE_MAX];
   uint16_t len;
   bool     pendingLf;         // a line ended; the next byte tells if it continues
+  uint8_t  bom;               // bytes of a leading UTF-8 BOM skipped so far
   bool     nameDone;          // the property name has been read
   bool     skip;              // the rest of this line is not wanted
   bool     cut;               // the line was longer than ICS_LINE_MAX
@@ -359,7 +366,9 @@ static void parseRule(char* r, Rule& rule) {
       while (*p) {
         char* end;
         long ord = strtol(p, &end, 10);
-        if (end != p && (ord == 0 || ord < -53 || ord > 53)) { rule.unsupported = true; break; }
+        // Ordinals count in a month here (MONTHLY, or YEARLY with BYMONTH: the
+        // only scopes kept below), where a weekday comes at most 5 times.
+        if (end != p && (ord == 0 || ord < -5 || ord > 5)) { rule.unsupported = true; break; }
         int wd = parseWeekday(end);
         if (wd < 0) { rule.unsupported = true; break; }
         if (rule.nDay < 16) { rule.dayOrd[rule.nDay] = (int8_t)ord; rule.dayWd[rule.nDay] = (uint8_t)wd; rule.nDay++; }
@@ -433,8 +442,9 @@ static uint8_t periodDays(const Rule& r, const DateVal& ds, int32_t startDay, in
         if (d >= 1 && d <= dim) add(first + d - 1);
       }
     } else if (r.nDay) {
+      const int wdFirst = weekdayMo(first);
       for (uint8_t i = 0; i < r.nDay; i++) {
-        int off = (r.dayWd[i] - weekdayMo(first) + 7) % 7;   // first such weekday
+        int off = (r.dayWd[i] - wdFirst + 7) % 7;   // first such weekday
         int cnt = (dim - 1 - off) / 7 + 1;
         int ord = r.dayOrd[i];
         if (ord == 0) {
@@ -547,13 +557,27 @@ static bool expand(IcsWork* w, int64_t dur) {
 
   // Instances before `skipBefore` (a day) cannot be running now: they are
   // only counted, never converted (mktime is the costly part on the device).
-  const int32_t skipBefore = (int32_t)floorDiv(w->now - (dur > 0 ? dur : 0), 86400) - 2;
+  // (a DURATION of centuries clamps here rather than overflow the int32).
+  int64_t sb = floorDiv(w->now - (dur > 0 ? dur : 0), 86400) - 2;
+  const int32_t skipBefore = sb < -100000000 ? -100000000 : (int32_t)sb;
   const int32_t horizonDay = (int32_t)floorDiv(w->horizon, 86400) + 2;
-  int32_t p = r.count ? 0 : firstPeriod(r, ds, startDay, skipBefore);
+  int32_t p = firstPeriod(r, ds, startDay, skipBefore);
   uint32_t seen = 0;
+  if (r.count) {
+    // A COUNT counts from the first instance. A plain DAILY or WEEKLY rule
+    // has exactly one per period, so the periods jumped over are counted;
+    // any other is walked from its start.
+    if (r.freq <= 2 && !r.nDay && !r.months) {
+      if ((uint32_t)p > r.count) p = (int32_t)r.count;
+      seen = (uint32_t)p;
+    } else {
+      p = 0;
+    }
+  }
   uint8_t produced = 0;
   int32_t days[ICS_DAYS_PER_PERIOD];   // day numbers: int32 until the year 5.8 million
   for (uint32_t it = 0; it < ICS_MAX_PERIODS; it++, p++) {
+    if ((it & 255) == 255) ICS_YIELD();
     uint8_t n = periodDays(r, ds, startDay, p, days, ICS_DAYS_PER_PERIOD);
     for (uint8_t i = 0; i < n; i++) {
       int32_t d = days[i];
@@ -600,8 +624,15 @@ void IcsParser::end() {
 
 void IcsParser::feed(const char* data, size_t len) {
   if (!w_) return;
-  stats_.bytes += len;
-  for (size_t i = 0; i < len; i++) putChar(data[i]);
+  for (size_t i = 0; i < len; i++, stats_.bytes++) {
+    // A UTF-8 byte order mark before BEGIN:VCALENDAR (some exports): skipped.
+    const uint8_t c = (uint8_t)data[i];
+    if (stats_.bytes < 3 && stats_.bytes == w_->bom && c == (uint8_t)"\xEF\xBB\xBF"[stats_.bytes]) {
+      w_->bom++;
+      continue;
+    }
+    putChar(data[i]);
+  }
 }
 
 // Properties read inside a VEVENT; anything else is skipped as it streams.

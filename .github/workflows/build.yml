@@ -184,7 +184,7 @@ jobs:
       # settings slice with its secret address, and the webhook contract.
       - name: Test calendar
         run: |
-          pip install python-dateutil
+          pip install python-dateutil==2.9.0.post0
           sh tests/calendar/run.sh
           node tests/calendar/test_webui.js
 

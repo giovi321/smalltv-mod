@@ -73,7 +73,7 @@ static bool jsonTime(JsonVariantConst v, IcsLocalToEpoch toLocal, int64_t& out, 
   return s && parseIso(s, toLocal, out, allDay);
 }
 
-__attribute__((noinline)) uint8_t calParseWebhook(const char* json, size_t len, int64_t now, int64_t horizon, bool keepAllDay,
+__attribute__((noinline)) int calParseWebhook(const char* json, size_t len, int64_t now, int64_t horizon, bool keepAllDay,
                         IcsLocalToEpoch toLocal, IcsEvent* out, uint8_t max) {
   // Read as bytes: the parser the firmware already has for byte buffers (the
   // Home Assistant screens), rather than a second copy for char.
@@ -85,24 +85,24 @@ __attribute__((noinline)) uint8_t calParseWebhook(const char* json, size_t len, 
   JsonObject fe = filter[F("events")].add<JsonObject>();
   fe[F("start")] = true; fe[F("end")] = true; fe[F("title")] = true;
   fe[F("location")] = true; fe[F("allDay")] = true;
-  if (deserializeJson(doc, bytes, len, DeserializationOption::Filter(filter))) return 0;
+  if (deserializeJson(doc, bytes, len, DeserializationOption::Filter(filter))) return -1;
 #else
   // The ESP32 has the heap for the whole (at most 4 KB) answer, and is short
   // of flash: no filtered parser just for this.
-  if (deserializeJson(doc, bytes, len)) return 0;
+  if (deserializeJson(doc, bytes, len)) return -1;
 #endif
   JsonArrayConst arr = doc[F("events")].as<JsonArrayConst>();
-  if (arr.isNull()) return 0;
+  if (arr.isNull()) return -1;
   uint8_t n = 0;
   for (JsonObjectConst e : arr) {
     IcsEvent ev;
     bool dateOnly = false, endDateOnly = false;
     if (!jsonTime(e[F("start")], toLocal, ev.start, dateOnly)) continue;
-    ev.allDay = (e[F("allDay")].is<bool>() && e[F("allDay")].as<bool>()) || dateOnly;
-    if (!e[F("end")].isNull() && jsonTime(e[F("end")], toLocal, ev.end, endDateOnly) && ev.end > ev.start) {
-    } else {
+    ev.allDay = (e[F("allDay")] | false) || dateOnly;
+    // A missing or unreadable end (jsonTime is false for null) or one not after
+    // the start: an all-day event lasts the day, a timed one is a moment.
+    if (!jsonTime(e[F("end")], toLocal, ev.end, endDateOnly) || ev.end <= ev.start)
       ev.end = ev.allDay ? ev.start + 86400 : ev.start + 1;
-    }
     if (ev.allDay && !keepAllDay) continue;
     if (ev.end <= now || ev.start >= horizon) continue;
     // UTF-8 to font bytes, as the feed's text
@@ -130,7 +130,6 @@ static IcsEvent*  g_events = nullptr;    // CAL_KEEP, allocated on the first goo
 static uint8_t    g_count = 0;
 static uint32_t   g_nextPollMs = 0;
 static bool       g_inited = false;
-static CalStage   g_stageBefore = CAL_IDLE;   // the stage a download in progress replaced
 
 // The download in progress (heap, from connect to the end of the read).
 struct Fetch {
@@ -202,7 +201,7 @@ const CalState& calState() { return g_state; }
 void calAbort() {
   if (!g_fetch) return;
   fetchEnd();
-  g_state.stage = g_stageBefore;
+  g_state.stage = CAL_LEFT;
   g_nextPollMs = millis();
 }
 
@@ -225,6 +224,7 @@ bool calDropEnded(int64_t now) {
 static const char kStageNames[] PROGMEM =
   "idle\0no address set\0waiting for the clock\0HTTPS feed needs a relay on this board\0"
   "not enough memory\0can't connect\0HTTP error\0not a calendar\0server too slow\0download cut short\0"
+  "left the screen\0"
   "downloading\0feed too large, read in part\0ok\0?";
 
 const char* calStageName(CalStage st) {
@@ -289,7 +289,9 @@ __attribute__((noinline)) static void fetchWebhook(const Settings& s, int64_t no
   if (!body) { finishFetch(CAL_LOW_HEAP, false); return; }
   NetClient* st = g_fetch->http.getStreamPtr();
   size_t n = 0;
-  uint32_t last = millis();
+  const uint32_t t0 = millis();   // the headers are in: a 4 KB answer takes well under a second
+  uint32_t last = t0;
+  bool slow = false;
   while (n < cap && st) {
     int av = st->available();
     if (av > 0) {
@@ -300,19 +302,23 @@ __attribute__((noinline)) static void fetchWebhook(const Settings& s, int64_t no
     }
     if (!st->connected()) break;
     if (len > 0 && (int32_t)n >= len) break;
-    if (millis() - last > s.httpTimeout || millis() - g_fetch->startMs > CAL_BODY_DEADLINE_MS) break;
+    if (millis() - last > s.httpTimeout || millis() - t0 > CAL_WEBHOOK_DEADLINE_MS) { slow = true; break; }
     delay(5);
   }
   body[n] = 0;
   g_state.bytes = n;
   IcsEvent ev[CAL_KEEP];
   const int64_t horizon = now + (int64_t)s.calendar.days * 86400;
-  // An answer that is not the contract writes nothing; an empty list is fine.
-  if (!strstr(body.get(), "\"events\"")) { finishFetch(CAL_NOT_CALENDAR, false); return; }
-  uint8_t k = calParseWebhook(body.get(), n, now, horizon, s.calendar.showAllDay, deviceLocal, ev, CAL_KEEP);
+  // An answer that is not the contract writes nothing (an empty list is
+  // fine): cut short, too slow, or not the contract.
+  int k = calParseWebhook(body.get(), n, now, horizon, s.calendar.showAllDay, deviceLocal, ev, CAL_KEEP);
+  if (k < 0) {
+    finishFetch(len > 0 && (int32_t)n < len ? CAL_CUT : slow ? CAL_SLOW_SERVER : CAL_NOT_CALENDAR, false);
+    return;
+  }
   g_state.events = k;
   g_state.unsupported = 0;
-  storeEvents(ev, k);
+  storeEvents(ev, (uint8_t)k);
   finishFetch(CAL_OK, true);
 }
 
@@ -379,7 +385,6 @@ void calService(const Settings& s) {
   if (!s.calendar.url.length()) { g_state.stage = CAL_NO_URL; g_state.error = false; return; }
   if (!clockSynced()) { g_state.stage = CAL_NO_CLOCK; g_nextPollMs = millis() + 5000UL; return; }
   const int64_t now = (int64_t)time(nullptr);
-  g_stageBefore = g_state.stage;
   if (!startFetch(s)) { g_state.error = true; return; }
   if (s.calendar.source == CAL_SOURCE_WEBHOOK) {
     fetchWebhook(s, now);

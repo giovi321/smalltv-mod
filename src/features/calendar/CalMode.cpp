@@ -419,13 +419,15 @@ static void buildRow(const Settings& s, const IcsEvent& e, int64_t now, int32_t 
 }
 
 __attribute__((noinline)) static void render(const Settings& s, bool force) {
+  // What is on screen, then what should be: heap (given back with the
+  // screen), not 1.1 KB of the ESP8266's 4 KB loop stack.
   if (!g_shown) {
-    g_shown = new (std::nothrow) Text[R_COUNT];
+    g_shown = new (std::nothrow) Text[2 * R_COUNT];
     if (!g_shown) return;
     force = true;
   }
-  Text next[R_COUNT];
-  memset(next, 0, sizeof next);
+  Text* next = g_shown + R_COUNT;
+  memset(next, 0, sizeof(Text) * R_COUNT);
 
   struct tm nowTm;
   const bool clock = clockNow(nowTm);
@@ -507,10 +509,16 @@ static uint32_t fetchKey(const Settings& s) {
 }
 static uint32_t g_fetchKey = 0;
 
-void CalMode::begin(const Settings& s) { g_fetchKey = fetchKey(s); calInit(s); g_primed = false; }
+static bool calInUse(const Settings& s) {
+  return s.mode == MODE_CALENDAR || (s.mode == MODE_CAROUSEL && s.carouselCalendar);
+}
+
+// The calendar off (neither the mode nor a carousel page): its events are
+// given back too; turned on again, it starts from a new download.
+void CalMode::begin(const Settings& s) { g_fetchKey = calInUse(s) ? fetchKey(s) : 0; calInit(s); g_primed = false; }
 
 void CalMode::invalidate(const Settings& s) {
-  uint32_t k = fetchKey(s);
+  uint32_t k = calInUse(s) ? fetchKey(s) : 0;
   if (k != g_fetchKey) { g_fetchKey = k; calInit(s); }
   g_primed = false;
 }

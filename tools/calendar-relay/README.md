@@ -16,5 +16,8 @@ knows the relay's address.
 - `worker.js`: Cloudflare Worker for a workers.dev address
 - `home-assistant.yaml`: Downloader automation for Home Assistant
 
-The relay passes the feed through unchanged. Setup steps for each:
+The nginx and Apache relays check the calendar server's certificate (the
+CA bundle path in them is Debian's and Ubuntu's: adjust it on other systems);
+the Worker and Home Assistant do by default. The relay passes the feed
+through unchanged. Setup steps for each:
 https://giovi321.github.io/smalltv-mod/features/calendar/#esp8266-https-feeds-and-the-relay

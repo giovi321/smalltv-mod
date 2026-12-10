@@ -49,6 +49,11 @@ assert.equal(o.showAllDay, false);
 nodes.calUrl.value = '  webcal://p01-caldav.example.com/published/2/abc  ';
 o = context.calCollect();
 assert.equal(o.url, 'webcal://p01-caldav.example.com/published/2/abc');
+// Over the device's 512 characters: not sent, and the hint says so.
+nodes.calUrl.value = 'https://calendar.example.com/' + 'a'.repeat(500);
+o = context.calCollect();
+assert.equal(o.url, undefined);
+assert.match(nodes.calUrlHint.textContent, /^Too long \(512 characters at most\): not saved/);
 nodes.calUrl.value = '';
 nodes.calUrlClear.checked = true;
 o = context.calCollect();

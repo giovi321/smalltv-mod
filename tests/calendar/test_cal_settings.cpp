@@ -120,7 +120,7 @@ static bool hostLocal(int y, int mo, int d, int h, int mi, int s, int64_t& out) 
   return true;
 }
 
-static uint8_t hook(const char* json, int64_t now, IcsEvent* ev, bool allDay = true) {
+static int hook(const char* json, int64_t now, IcsEvent* ev, bool allDay = true) {
   return calParseWebhook(json, strlen(json), now, now + 14 * 86400LL, allDay, hostLocal, ev, CAL_KEEP);
 }
 
@@ -131,8 +131,9 @@ static void testWebhook() {
 
   uint8_t n = hook("{\"events\":[]}", now, ev);
   CHECK(n == 0, "empty list");
-  CHECK(hook("not json", now, ev) == 0, "garbage");
-  CHECK(hook("{\"other\":1}", now, ev) == 0, "no events key");
+  CHECK(hook("not json", now, ev) == -1, "garbage");
+  CHECK(hook("{\"other\":1}", now, ev) == -1, "no events key");
+  CHECK(hook("{\"events\":[{\"start\":1}", now, ev) == -1, "cut short");
 
   n = hook("{\"events\":["
            "{\"start\":1796817600,\"end\":1796821200,\"title\":\"Late\"},"
