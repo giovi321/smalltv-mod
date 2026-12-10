@@ -56,9 +56,9 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
 <body>
 <header><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="var(--acc)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="13" width="50" height="38" rx="6"/><polyline points="15,38 23,30 30,34 37,22 44,28 50,20"/><path d="M24 51v6M40 51v6M20 57h8M36 57h8"/></g></svg><span id="dot" class="dot"></span><h1>SmallTV</h1><span id="chip" class="chip" style="display:none"></span><span id="hi" class="muted"></span></header>
 <nav>
- <button data-t="status" class="active">Status</button>
+ <button data-t="status">Status</button>
  <button data-t="wifi">WiFi</button>
- <button data-t="display">Display</button>
+ <button data-t="display" class="active">Display</button>
  <button data-t="ticker">Ticker</button>
  <button data-t="usage">Clawdmeter</button>
  <button data-t="radar">Radar</button>
@@ -68,7 +68,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
 </nav>
 <main>
  <!-- STATUS -->
- <section id="status" class="tab active">
+ <section id="status" class="tab">
   <div class="card"><h2>Device</h2><div id="statusBox" class="muted">Loading...</div></div>
  </section>
 
@@ -115,7 +115,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
  </section>
 
  <!-- DISPLAY (shared) -->
- <section id="display" class="tab">
+ <section id="display" class="tab active">
   <div class="card"><h2>Mode</h2>
    <label>What this device shows</label>
    <select id="mode" onchange="modeChanged()">
@@ -202,7 +202,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
   <div class="card"><h2>Clock &amp; night mode</h2>
    <label>Timezone</label>
    <select id="tz"></select>
-   <label>Language <span class="muted">(month and weekday names on spec 2 themes)</span></label>
+   <label>Clock language <span class="muted">(month and weekday names on spec 2 themes; the web page stays in English)</span></label>
    <select id="lang"><option value="en">English</option><option value="pt">Portugu&ecirc;s</option><option value="es">Espa&ntilde;ol</option><option value="fr">Fran&ccedil;ais</option><option value="de">Deutsch</option><option value="it">Italiano</option></select>
    <div class="muted" id="clockNow" style="margin:8px 0">Clock: -</div>
    <label>Device location</label>

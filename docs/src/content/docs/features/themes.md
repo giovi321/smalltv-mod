@@ -396,7 +396,7 @@ without it.
 
 #### Localized text
 
-Localized text needs firmware v3.4.0 or later. The device has a language setting (Settings, Clock & night mode, Language;
+Localized text needs firmware v3.4.0 or later. The device has a language setting (Settings, Clock & night mode, Clock language;
 `clock.lang` in the settings file). It takes `en`, `pt`, `es`, `fr`, `de` or `it`
 and defaults to `en`. In a `"spec": 2` theme:
 
