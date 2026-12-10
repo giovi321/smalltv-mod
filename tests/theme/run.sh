@@ -147,6 +147,10 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/features/theme -I"$T
 PINS="examples/themes/pixel-room.stheme=pixel-room examples/themes/live-status.stheme=live-status examples/themes/terminal-ops.stheme=terminal-ops examples/themes/bebas-clock.stheme=bebas-clock"
 for s in $SERIES; do PINS="$PINS $s=oom-test"; done
 /tmp/smalltv-theme-verdicts-tests $PINS
+# Package::validate() (what install, select and the list use) against Package::load(): the same verdict and the same
+# text, for the made-up packages, these files, and a sweep of cut and changed packages.
+c++ -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_validate_parity.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validate-parity-tests
+/tmp/smalltv-theme-validate-parity-tests $SERIES $BUNDLED examples/themes/bebas-clock.stheme
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
 /tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
