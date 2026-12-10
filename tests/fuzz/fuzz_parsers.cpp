@@ -125,7 +125,7 @@ void exercise(Package& package, const Theme& theme, Rng& rng) {
     render(engine, dirty, package, display);
     t += rng.chance(8) ? 0xfffffff0u : 40 + rng.below(5000);   // includes a millis() wrap
   }
-  if (!theme.layers.empty()) expandText(theme.layers[0].value, &now, values);
+  if (!theme.layers.empty()) expandText(theme.layers[0].content, &now, values);
 }
 
 void fuzzPackage(const Bytes& input, uint64_t seed) {

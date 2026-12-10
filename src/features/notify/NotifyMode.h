@@ -39,10 +39,13 @@ struct NotifyItem {
 
 // What the endpoint answers with. A full queue is deliberately not the same
 // outcome as a malformed request: one is worth retrying, the other never is.
+// Running out of heap is a third outcome: it says nothing about the request or
+// about the queue, and the same request can work a moment later.
 enum NotifyResult {
   NOTIFY_ACCEPTED,
   NOTIFY_REJECTED,     // unknown type/animation/colour -> 400
   NOTIFY_QUEUE_FULL,   // nothing less important to displace -> 429
+  NOTIFY_NO_MEMORY,    // no heap for the items; nothing was armed -> 503
 };
 
 class NotifyMode : public DisplayMode {
@@ -86,9 +89,17 @@ class NotifyMode : public DisplayMode {
   void copyText(char* dst, size_t cap, const char* src);
   static bool sameEvent(const NotifyItem& a, const NotifyItem& b);
 
-  NotifyItem cur_;
-  NotifyItem queue_[NOTIFY_QUEUE_DEPTH];
-  uint8_t    qCount_ = 0;
+  // The current item and the queue behind it, in one block of
+  // NOTIFY_QUEUE_DEPTH + 1 items: [0] is on screen, [1..] is the queue. The block
+  // is taken from the heap by request() when it arms an idle panel and given back
+  // by retire() when the run ends, so an idle device holds none of it (the items
+  // were 234 of the 280 B this mode took in static RAM on the ESP8266). It exists
+  // exactly while armed_ is true,
+  // so nothing reads items_[0] without first checking armed_, or queue() without
+  // qCount_ > 0, and qCount_ is 0 whenever there is no block.
+  NotifyItem* items_ = nullptr;
+  NotifyItem* queue() { return items_ + 1; }
+  uint8_t     qCount_ = 0;
 
   uint32_t startedMs_ = 0;        // current item
   uint32_t untilMs_   = 0;

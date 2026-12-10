@@ -3,6 +3,7 @@
 #include "ThemeMode.h"
 #include "ThemeCatalog.h"
 #include "Clock.h"
+#include "UploadLatch.h"
 #include <ArduinoJson.h>
 #include <algorithm>
 #if WITH_RAIN
@@ -18,7 +19,11 @@ bool (*loginOk)();   // the login check, without a reply, for the upload callbac
 bool (*uploadActive)();   // whether server->upload() points at an upload (#171)
 File upload;
 String uploadError;
-bool uploadAllowed = false, uploadEnded = false;
+// The login of an install, decided once at UPLOAD_FILE_START and kept for the
+// request (UploadLatch.h): a package of up to 3 MiB can outlive the Digest nonce
+// it started with, and must not be refused at the end for that (#172).
+UploadLatch uploadLatch;
+bool uploadEnded = false;
 unsigned uploadParts = 0;
 uint32_t uploaded = 0, uploadBudget = 0;
 constexpr unsigned MaxThemes = 16;
@@ -137,7 +142,7 @@ void resetUpload() {
   LittleFS.remove(staging);
   forgetFreeBytes();
   uploadParts = 0;
-  uploadAllowed = false;
+  uploadLatch.abort();
   uploadEnded = false;
   uploaded = 0;
 }
@@ -163,8 +168,8 @@ void receiveUpload() {
     uploadError = "";
     uploaded = 0;
     uploadEnded = false;
-    uploadAllowed = allowed() && (!settings->auth.pass.length() || loginOk());
-    if (!uploadAllowed) return;
+    uploadLatch.start(allowed() && (!settings->auth.pass.length() || loginOk()));
+    if (!uploadLatch.allows()) return;
     if (!up.filename.endsWith(".stheme")) {
       uploadError = "Expected a .stheme file";
       return;
@@ -202,7 +207,7 @@ void receiveUpload() {
     upload = LittleFS.open(staging, "w");
     if (!upload) uploadError = "Cannot create staging file";
   } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (!uploadAllowed || uploadError.length()) return;
+    if (!uploadLatch.allows() || uploadError.length()) return;
     if (!upload || up.currentSize > uploadBudget - uploaded) {
       uploadError = "Package exceeds available storage or 3 MiB";
       upload.close();
@@ -216,24 +221,47 @@ void receiveUpload() {
     uploaded += up.currentSize;
   } else if (up.status == UPLOAD_FILE_END) {
     upload.close();
-    uploadEnded = uploadAllowed && !uploadError.length() && uploaded == up.totalSize;
+    uploadEnded = uploadLatch.allows() && !uploadError.length() && uploaded == up.totalSize;
     if (!uploadEnded && !uploadError.length()) uploadError = "Incomplete upload";
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     resetUpload();
     uploadError = "Upload aborted";
   }
 }
+// The validation, in a function of its own and not inlined: the parsed theme
+// and the package reader are on the stack and the heap only while this runs,
+// so the rename, the index write and the reply in finishUpload() have neither.
+// What they need is copied into `entry`. As a block inside finishUpload() the
+// frame there was 64 B larger on the ESP8266 (#205).
+__attribute__((noinline)) bool validateStaged(smalltv::InstalledTheme& entry, std::string& error) {
+  smalltv::Theme theme;
+  ThemeFile file;
+  if (!file.open(staging)) {
+    error = "Cannot read uploaded package";
+    return false;
+  }
+  smalltv::Package package(file);
+  if (!package.load(theme, error)) return false;
+  entry.id = theme.id;
+  entry.name = theme.name;
+  entry.author = theme.author;
+  entry.version = theme.version;
+  return true;
+}
 // Runs once the multipart body is fully received: validates the staged file
 // with the same Package::load() the device uses at runtime (so an accepted
 // upload is guaranteed installable), then publishes it under a filename
 // derived from the theme's own declared ID.
 void finishUpload() {
-  if (!auth()) {
+  // The upload's own check at its start stands for the whole request; a request
+  // with no upload of its own logs in here.
+  const bool latched = uploadLatch.finish();
+  if (!latched && !auth()) {
     resetUpload();
     return;
   }
   upload.close();
-  if (!uploadAllowed || !uploadEnded || uploadError.length()) {
+  if (!latched || !uploadEnded || uploadError.length()) {
     reply(400, uploadError.length() ? uploadError : String("No complete package uploaded"));
     resetUpload();
     return;
@@ -248,22 +276,14 @@ void finishUpload() {
   uploadHeap = uint16_t(std::min<uint32_t>(ESP.getFreeHeap(), 65535u));
   uploadBlk = uint16_t(std::min<uint32_t>(platformMaxFreeBlock(), 65535u));
 #endif
-  smalltv::Theme theme;
+  smalltv::InstalledTheme entry;
   std::string error;
-  bool valid = false;
-  {
-    ThemeFile file;
-    if (file.open(staging)) {
-      smalltv::Package package(file);
-      valid = package.load(theme, error);
-    } else error = "Cannot read uploaded package";
-  }
-  if (!valid) {
+  if (!validateStaged(entry, error)) {
     reply(400, error.c_str());
     resetUpload();
     return;
   }
-  String target = "/themes/" + String(theme.id.c_str()) + ".stheme";
+  String target = "/themes/" + String(entry.id.c_str()) + ".stheme";
   if (LittleFS.exists(target)) {
     reply(409, "Theme ID already installed; remove it or use a new ID");
     resetUpload();
@@ -276,16 +296,11 @@ void finishUpload() {
     resetUpload();
     return;
   }
-  g_themeMode.forgetRefusal(theme.id.c_str());   // a package of the same ID replaced after a removal is a new try; any other theme's refusal and pass stay
-  smalltv::InstalledTheme entry;
-  entry.id = theme.id;
-  entry.name = theme.name;
-  entry.author = theme.author;
-  entry.version = theme.version;
+  g_themeMode.forgetRefusal(entry.id.c_str());   // a package of the same ID replaced after a removal is a new try; any other theme's refusal and pass stay
   entry.bytes = uploaded;
   entry.valid = true;
-  updateIndex(theme.id.c_str(), &entry);
-  reply(201, theme.id.c_str());
+  updateIndex(entry.id.c_str(), &entry);
+  reply(201, entry.id.c_str());
   resetUpload();
 }
 // Shared by select/delete: reads a JSON body's `id` and validates it as a
@@ -462,15 +477,17 @@ void listThemes() {
   dir.close();
   // Then the index; any package it does not cover is inspected. Inspecting
   // a package parses it; before the first one that needs it, free the
-  // running theme if the heap is short (issue #30). Its error is already
-  // copied above.
+  // running theme (issue #30, UP26). Its error is already copied above.
   bool rewrite = false;  // the index needs writing again
   const uint32_t listed = fillFromIndex(list, rewrite);
   bool released = false;
   for (unsigned i = 0; i < list.size(); ++i) {
     if (listed & (1u << i)) continue;
     if (!released) {
-      g_themeMode.release();
+      // The whole running theme goes, not only when the heap is short: a
+      // package read next to it can run out of memory, and then the list
+      // would show a valid package as invalid (UP26).
+      g_themeMode.release(UINT32_MAX);
       released = true;
     }
     if (inspectInto(list[i])) rewrite = true;
@@ -494,16 +511,26 @@ void selectTheme() {
   g_themeMode.release();
   {
     ThemeFile file;
-    smalltv::Theme theme;
     std::string error;
     if (!file.open("/themes/" + id + ".stheme")) {
       reply(404, "Theme not installed");
       return;
     }
-    smalltv::Package package(file);
-    if (!package.load(theme, error) || theme.id != id.c_str()) {
-      reply(400, "Invalid installed theme");
-      return;
+    // Nothing is changed by any of the three answers below: the selection and
+    // the saved settings stay as they are. A load that only ran out of memory
+    // is told apart from an invalid package by the test the delete uses.
+    switch (smalltv::selectVerdict(file, id.c_str(), error)) {
+      case smalltv::SelectVerdict::MemoryError:
+        reply(503, F("Not enough memory to load this theme now; nothing was changed. Try again, or restart the device first."));
+        return;
+      case smalltv::SelectVerdict::LoadError:
+        reply(400, error.c_str());
+        return;
+      case smalltv::SelectVerdict::IdMismatch:
+        reply(400, F("the package's ID does not match its file name"));
+        return;
+      case smalltv::SelectVerdict::Ok:
+        break;
     }
   }
   // A refusal for lack of memory (ThemeMargin.h) puts these back.
@@ -534,14 +561,23 @@ void deleteTheme() {
   }
   bool onScreen = settings->mode == MODE_THEME || (settings->mode == MODE_CAROUSEL && settings->carouselTheme);
   if (settings->themeId == id && onScreen) {
-    // Inspecting parses the package; free the running copy first if the heap
-    // is short (issue #30).
-    g_themeMode.release();
+    // The theme that runs is kept without parsing it. Another one is read
+    // with the running copy freed: a second load next to it ran out of memory
+    // for the heavy themes (UP26), and a load that fails must not read as an
+    // invalid package.
+    const bool running = g_themeMode.runs(id.c_str());
     ThemeFile file;
-    file.open(path);
-    auto info = smalltv::inspectInstalledTheme(file, id.c_str());
-    if (info.valid) {
+    if (!running) {
+      g_themeMode.release(UINT32_MAX);
+      file.open(path);
+    }
+    const smalltv::DeleteVerdict verdict = smalltv::deleteVerdict(running, file, id.c_str());
+    if (verdict == smalltv::DeleteVerdict::Keep) {
       reply(409, "Switch away from theme mode or untick it in the carousel before removing this theme");
+      return;
+    }
+    if (verdict == smalltv::DeleteVerdict::CouldNotCheck) {
+      reply(503, "Not enough memory to check this theme; nothing was removed. Try again.");
       return;
     }
   }
@@ -577,6 +613,11 @@ void themeUploadReading(uint16_t& heap, uint16_t& blk) {
 // `loginValid` is the login check without the 401 reply, for the same reason.
 // `uploadInProgress` says whether the server has an upload object: a POST that
 // is not a multipart form reaches the upload callback without one on the ESP32.
+// Before every handleClient() (WebPortal): a latch never outlives its request.
+// The core can drop a request after a finished upload part without ABORTED and
+// without the final handler, and an open latch would then let the next install
+// through without a login.
+void themeWebCloseLatch() { uploadLatch.abort(); }
 void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)(), bool (*uploadInProgress)()) {
   server = &web;
   settings = &s;

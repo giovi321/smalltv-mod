@@ -113,6 +113,20 @@ int main() {
   // A successful save keeps the mutation applied.
   assert(applyAndSaveSettings(state, [](State& s) { s.value = 3; }, [&](const State& s) { return savedState && s.value == 3; }));
   assert(state.value == 3);
+  // The previous settings are copied to the heap (they are over 1 KB on the
+  // ESP8266, too much for its loop stack): a failed save restores every
+  // member from that copy, including ones that own heap memory themselves.
+  struct Large {
+    char bytes[1100];
+    std::string text;
+  };
+  std::unique_ptr<Large> large(new Large());
+  std::memset(large->bytes, 'a', sizeof(large->bytes));
+  large->text = "before the save";
+  assert(!applyAndSaveSettings(*large, [](Large& s) { std::memset(s.bytes, 'b', sizeof(s.bytes)); s.text = "changed"; },
+                               [](const Large&) { return false; }));
+  for (char c : large->bytes) assert(c == 'a');
+  assert(large->text == "before the save");
 
   // The HA brightness write (MqttClient): it waits for 5 s of quiet, and a
   // write that fails (out of memory next to a running theme) stays pending and

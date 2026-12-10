@@ -535,6 +535,30 @@ var T_BOOL=['showName','showPrice','showChange','showChart','showRangeLabel','sh
 // browser so the firmware carries no tz database (same idea as the cash finder).
 var TZMAP={
  '':'UTC0','UTC':'UTC0',
+ 'America/Asuncion':'<-03>3','America/Cancun':'EST5','America/Caracas':'<-04>4',
+ 'America/Costa_Rica':'CST6','America/Edmonton':'MST7MDT,M3.2.0,M11.1.0',
+ 'America/El_Salvador':'CST6','America/Guatemala':'CST6','America/Guayaquil':'<-05>5',
+ 'America/Halifax':'AST4ADT,M3.2.0,M11.1.0','America/Havana':'CST5CDT,M3.2.0/0,M11.1.0/1',
+ 'America/Jamaica':'EST5','America/La_Paz':'<-04>4','America/Lima':'<-05>5',
+ 'America/Managua':'CST6','America/Montevideo':'<-03>3','America/Panama':'EST5',
+ 'America/Port-au-Prince':'EST5EDT,M3.2.0,M11.1.0','America/Puerto_Rico':'AST4',
+ 'America/Regina':'CST6','America/Santiago':'<-04>4<-03>,M9.1.6/24,M4.1.6/24',
+ 'America/Santo_Domingo':'AST4','America/St_Johns':'NST3:30NDT,M3.2.0,M11.1.0',
+ 'America/Tegucigalpa':'CST6','America/Tijuana':'PST8PDT,M3.2.0,M11.1.0',
+ 'America/Vancouver':'MST7','America/Winnipeg':'CST6CDT,M3.2.0,M11.1.0',
+ 'Europe/Belgrade':'CET-1CEST,M3.5.0,M10.5.0/3','Europe/Budapest':'CET-1CEST,M3.5.0,M10.5.0/3',
+ 'Europe/Riga':'EET-2EEST,M3.5.0/3,M10.5.0/4','Europe/Sofia':'EET-2EEST,M3.5.0/3,M10.5.0/4',
+ 'Europe/Tallinn':'EET-2EEST,M3.5.0/3,M10.5.0/4','Europe/Vilnius':'EET-2EEST,M3.5.0/3,M10.5.0/4',
+ 'Africa/Algiers':'CET-1','Africa/Cairo':'EET-2EEST,M4.5.5/0,M10.5.4/24',
+ 'Africa/Casablanca':'<+01>-1','Africa/Johannesburg':'SAST-2','Africa/Lagos':'WAT-1',
+ 'Africa/Nairobi':'EAT-3',
+ 'Asia/Almaty':'<+05>-5','Asia/Baghdad':'<+03>-3','Asia/Colombo':'<+0530>-5:30',
+ 'Asia/Ho_Chi_Minh':'<+07>-7','Asia/Jerusalem':'IST-2IDT,M3.4.4/26,M10.5.0',
+ 'Asia/Kathmandu':'<+0545>-5:45','Asia/Kuala_Lumpur':'<+08>-8','Asia/Manila':'PST-8',
+ 'Asia/Riyadh':'<+03>-3','Asia/Tashkent':'<+05>-5','Asia/Tehran':'<+0330>-3:30',
+ 'Asia/Yangon':'<+0630>-6:30',
+ 'Atlantic/Azores':'<-01>1<+00>,M3.5.0/0,M10.5.0/1','Atlantic/Reykjavik':'GMT0',
+ 'Pacific/Fiji':'<+12>-12',
  'Europe/London':'GMT0BST,M3.5.0/1,M10.5.0','Europe/Dublin':'GMT0IST,M3.5.0/1,M10.5.0',
  'Europe/Lisbon':'WET0WEST,M3.5.0/1,M10.5.0',
  'Europe/Rome':'CET-1CEST,M3.5.0,M10.5.0/3','Europe/Paris':'CET-1CEST,M3.5.0,M10.5.0/3',
@@ -989,6 +1013,7 @@ function showStatus(s){
   kv('Network',s.ssid||'-')+kv('IP',s.ip||'-')+kv('mDNS','http://'+(C.hostname||'smalltv')+'.local')+
   kv('Signal',s.rssi?s.rssi+' dBm':'-')+
   (s.wifiFail?kv('Last join failure',s.wifiFail):'')+
+  (s.wifiDrop?kv('WiFi drops',s.wifiDrop):'')+
   kv('Free heap',s.heap+' B'+(s.maxblk?' ('+s.maxblk+' B largest block)':''))+
   kv('Uptime',fmtUp(s.uptime))+kv('Last reset',s.reset||'-')+
   (haNote(s.ha)?kv('Home Assistant',haNote(s.ha)):'')+
@@ -1006,7 +1031,8 @@ function showStatus(s){
   // attempt is due rather than leaving the row looking simply broken.
   if(t.error&&t.retryIn!=null)st+=' <span class="muted">('+(t.valid&&t.reason?t.reason+', ':'')+'retry '+t.retryIn+'s)</span>';
   h+='<div class="kv"><b style="color:'+c+'">'+t.symbol+'</b><span>'+st+'</span></div>';});
- tb.innerHTML=h||'<span class="muted">No tickers configured</span>';}
+ // The ticker is in use but had no room for its price block (retried on its next tick).
+ tb.innerHTML=h||(s.tickerError?'<span style="color:var(--red)">'+s.tickerError+'</span>':'<span class="muted">No tickers configured</span>');}
 }
 // The measured values come after the old ones; a key the device left out is not shown.
 function crashLine(x){

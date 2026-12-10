@@ -166,7 +166,11 @@ int resolveNumericBinding(const NumericBinding& binding, double value, int lo, i
   if (std::isnan(mapped)) return clampInteger(binding.output0, lo, hi);
   if (mapped <= lo) return lo;
   if (mapped >= hi) return hi;
-  return static_cast<int>(std::round(mapped));
+  // Round half away from zero, as std::round does, without calling roundl():
+  // in the ESP32-C2 toolchain's newlib, roundl() calls itself until the loop
+  // stack overflows (#173). The cast truncates toward zero, and mapped lies
+  // strictly between lo and hi, so the result fits an int.
+  return static_cast<int>(mapped < 0 ? mapped - 0.5L : mapped + 0.5L);
 }
 // Picks the last stop whose `at` is <= value; a value below the first stop
 // uses the first stop's color. Stops are parsed in strictly increasing `at`
@@ -365,13 +369,15 @@ class Fields {
     }
     return true;
   }
-  // `T` may be narrower than int (Layer stores 16-bit fields); the range
-  // check happens on the int, so `lo`..`hi` must fit in `T`.
+  // `T` may be narrower than int (Layer stores bytes and 16-bit fields); the
+  // range check happens on the int, so `lo`..`hi` must fit in `T`: a range
+  // that does not is refused before anything is stored, so that static_cast<T>
+  // below never wraps a number. (Every range the parser uses fits.)
   template <typename T>
   bool number(const char* key, int lo, int hi, T& value, bool required = true) const {
     auto v = object_[key];
     if (v.isNull() && !required) return true;
-    if (!v.is<int>() || v.as<int>() < lo || v.as<int>() > hi)
+    if (!rangeFits<T>(lo, hi) || !v.is<int>() || v.as<int>() < lo || v.as<int>() > hi)
       return fail(key, "expected an integer from " + std::to_string(lo) + " to " + std::to_string(hi));
     value = static_cast<T>(v.as<int>());
     return true;
@@ -608,8 +614,10 @@ class ManifestScanner {
     }
   }
   // Records every element's byte range, objects or not, so parseTheme()
-  // reports a non-object layer exactly as before. Ranges stop at 33: one
-  // more than allowed is enough to report "too many layers".
+  // reports a non-object layer exactly as before. Ranges are kept for the
+  // layers that are kept, at most MaxLayers: the count refuses a longer array
+  // (parseHeader checks `layerCount` first), so a range past the limit is
+  // never read.
   bool layers() {
     if (!take('[')) return false;
     layout_.layersFound = true;
@@ -627,7 +635,7 @@ class ManifestScanner {
       if (at('{')) {
         if (!layer(index)) return false;
       } else if (!value()) return false;
-      if (layout_.layerRanges.size() <= MaxLayers) layout_.layerRanges.push_back({begin, input_.position()});
+      if (layout_.layerRanges.size() < MaxLayers) layout_.layerRanges.push_back({begin, input_.position()});
       ++layout_.layerCount;
       ++index;
       space();
@@ -1102,9 +1110,14 @@ bool parseTheme(const std::string& json, Theme& out, std::string& error) {
 __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, BlockList<std::string>& ids, std::string& error);
 // A JSON pass's failure as a diagnostic: an unreadable source, or the
 // ArduinoJson error with the absolute byte it stopped at.
-static bool jsonFailed(DeserializationError err, const ManifestReader& reader, std::string& error) {
+// `overflowed`: the filter ran out of memory. ArduinoJson then reports success
+// and the keys the filter lost are missing, so the manifest looks invalid
+// ("spec: expected an integer"); say NoMemory instead, as it does when a
+// document runs out (which it reports itself).
+static bool jsonFailed(DeserializationError err, const ManifestReader& reader, std::string& error, bool overflowed = false) {
   if (reader.failed()) error = "theme.json: could not be read";
   else if (err) error = "theme.json: " + std::string(err.c_str()) + " at byte " + std::to_string(reader.position());
+  else if (overflowed) error = "theme.json: NoMemory at byte " + std::to_string(reader.position());
   else return false;
   return true;
 }
@@ -1121,7 +1134,7 @@ __attribute__((noinline)) static bool readHeader(ManifestSource& json, JsonDocum
   for (const char* key : {"spec", "theme", "display", "data"}) filter[key] = true;
   ManifestReader reader(json, 0, json.size());
   auto err = deserializeJson(doc, reader, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(8));
-  if (jsonFailed(err, reader, error)) return false;
+  if (jsonFailed(err, reader, error, filter.overflowed())) return false;
   for (int c; (c = reader.read()) >= 0;) {
     if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
       error = "theme.json: trailing content after manifest";
@@ -1209,7 +1222,7 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
       t.data.push_back(std::move(data));
     }
   }
-  // ---- layers: 0 to MaxLayers (32 by default), drawn back to front in array order ----
+  // ---- layers: 0 to MaxLayers (40 by default), drawn back to front in array order ----
   if (!scan.layersFound || scan.layerCount > MaxLayers) return r.fail("layers", "expected an array of at most " SMALLTV_STRINGIFY(THEME_MAX_LAYERS) " layers");
   return true;
 }
@@ -1320,8 +1333,8 @@ static size_t translationCost(size_t length) {
 __attribute__((noinline)) static bool parseTextValue(JsonObjectConst o, Theme& t, const Fields& f, Layer& l) {
   JsonObjectConst languages = o["value"].as<JsonObjectConst>();
   if (languages.isNull()) {
-    if (!f.text("value", l.value, 128)) return false;
-    return validText(l.value, t) || f.fail("value", "use printable ASCII and declared clock/data variables only");
+    if (!f.text("value", l.content, 128)) return false;
+    return validText(l.content, t) || f.fail("value", "use printable ASCII and declared clock/data variables only");
   }
   if (t.spec < 2) return f.fail("value", "a text per language needs spec 2");
   bool english = false;
@@ -1335,7 +1348,7 @@ __attribute__((noinline)) static bool parseTextValue(JsonObjectConst o, Theme& t
     if (!validText(text, t)) return f.fail("value", "use printable ASCII and declared clock/data variables only");
     if (index == 0) {
       english = true;
-      l.value = std::move(text);
+      l.content = std::move(text);
     } else {
       size_t cost = translationCost(text.size());
       if (t.translationBytes + cost > MaxTranslationBytes)
@@ -1403,8 +1416,8 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, Bl
     l.anchorY = a / 3;
   } else if (type == "image" || type == "animation") {
     l.type = type == "image" ? LayerType::Image : LayerType::Animation;
-    if (!f.keys(type == "image" ? imageKeys : animationKeys) || !f.text("source", l.source, 110)) return false;
-    if (!validPath(l.source)) return f.fail("source", "expected a safe relative asset path");
+    if (!f.keys(type == "image" ? imageKeys : animationKeys) || !f.text("source", l.content, 110)) return false;
+    if (!validPath(l.content)) return f.fail("source", "expected a safe relative asset path");
     if (type == "animation") {
       int frames = 0, fps = 0;
       if (!f.number("width", 1, 240, l.width) || !f.number("height", 1, 240, l.height) || !f.number("frames", 1, 240, frames) || !f.number("fps", 1, 15, fps)) return false;
@@ -1665,7 +1678,7 @@ static std::string localName(const char* slot, size_t width) {
   b[width - 1] = 0;
   return std::string(b);
 }
-// The text of a layer in `language`: its translation, else the English value.
+// The text of a layer in `language`: its translation, else the English text (`content`).
 // A reference into the theme, so a re-expansion copies nothing.
 const std::string& layerText(const Theme& theme, const Layer& l, uint8_t language) {
   if (language)
@@ -1673,7 +1686,7 @@ const std::string& layerText(const Theme& theme, const Layer& l, uint8_t languag
       const LocalizedText& item = theme.translations[l.firstTranslation + i];
       if (item.language == language) return item.text;
     }
-  return l.value;
+  return l.content;
 }
 // How many ISO weeks `year` has: 53 when it ends on a Thursday, or when the
 // year before ends on a Wednesday (a leap year that starts on a Thursday).
@@ -1793,6 +1806,9 @@ std::string expandText(const std::string& value, const tm* t, const std::vector<
 }
 static std::string expandTextWith(const std::string& value, const tm* t, const std::vector<ThemeValue>& values, const std::vector<ThemeDataSource>* data, const std::vector<ThemeValue>& device, uint8_t language) {
   if (language >= kLanguageCount) language = 0;
+  // No "{": nothing to look up, so the text is the value. A copy holds exactly its length (one allocation
+  // of length + 1 bytes over 15 characters), where a string built one character at a time grows 15, 30, 60, ...
+  if (value.find('{') == std::string::npos) return value;
   std::string out;
   for (size_t i = 0; i < value.size();) {
     if (value[i] != '{') {
@@ -1847,15 +1863,22 @@ static std::string expandTextWith(const std::string& value, const tm* t, const s
   }
   return out;
 }
-// Maps a layer's logical `source` to the compiled .sti path inside the
+// Maps a layer's logical `source` (its `content`) to the compiled .sti path inside the
 // package: an image is exactly "<source>.sti", an animation frame is
 // "<source>/<3-digit frame>.png.sti" -- the same convention theme_pack.py
 // uses when building the container, so the two never drift apart.
 std::string assetPath(const Layer& l, uint16_t frame) {
-  if (l.type == LayerType::Image) return l.source + ".sti";
+  if (l.type == LayerType::Image) return l.content + ".sti";
   char b[24];
   snprintf(b, sizeof(b), "/%03u.png.sti", frame);
-  return l.source + b;
+  return l.content + b;
+}
+// The one place a bound size is narrowed to the byte a ResolvedLayer keeps. A bound
+// size is never above 240 as resolveNumericBinding() leaves it, so this saturates at
+// 0 and 255 only as a guard, and never wraps. A Layer's own sizes are bytes already
+// and are assigned as they are.
+static uint8_t narrowToByte(int value) {
+  return value < 0 ? 0 : value > 255 ? 255 : static_cast<uint8_t>(value);
 }
 // Recomputes one layer's ResolvedLayer from scratch: start from the static
 // manifest values, then let each binding whose source currently has a valid
@@ -1918,16 +1941,16 @@ void Engine::resolveLayer(size_t index) {
     switch (binding.property) {
       case BoundProperty::X: resolved.x = number; break;
       case BoundProperty::Y: resolved.y = number; break;
-      case BoundProperty::Width: resolved.width = number; break;
-      case BoundProperty::Height: resolved.height = number; break;
-      case BoundProperty::Radius: resolved.radius = number; break;
-      case BoundProperty::CornerRadius: resolved.cornerRadius = number; break;
+      case BoundProperty::Width: resolved.width = narrowToByte(number); break;
+      case BoundProperty::Height: resolved.height = narrowToByte(number); break;
+      case BoundProperty::Radius: resolved.radius = narrowToByte(number); break;
+      case BoundProperty::CornerRadius: resolved.cornerRadius = narrowToByte(number); break;
       case BoundProperty::X2: resolved.x2 = number; break;
       case BoundProperty::Y2: resolved.y2 = number; break;
-      case BoundProperty::Size: resolved.size = number; break;
-      case BoundProperty::StrokeWidth: resolved.strokeWidth = number; break;
-      case BoundProperty::ScrollWidth: resolved.scrollWidth = number; break;
-      case BoundProperty::ScrollSpeed: resolved.scrollSpeed = number; break;
+      case BoundProperty::Size: resolved.size = narrowToByte(number); break;
+      case BoundProperty::StrokeWidth: resolved.strokeWidth = narrowToByte(number); break;
+      case BoundProperty::ScrollWidth: resolved.scrollWidth = narrowToByte(number); break;
+      case BoundProperty::ScrollSpeed: resolved.scrollSpeed = narrowToByte(number); break;
       case BoundProperty::Angle: resolved.x2 = number; break;
       case BoundProperty::Sweep: resolved.y2 = number; break;
       default: break;
@@ -1990,7 +2013,7 @@ static bool scrollDeadlinePassed(uint32_t now, uint32_t deadline) {
 // spec's "changing the expanded text, or a binding that affects size/
 // scroll geometry, resets the scroll" rule (Engine::update decides when to
 // call this; this function only applies the reset itself).
-static void resetScroll(LayerState& s, const Layer& l, uint32_t now) {
+static void resetScroll(ScrollState& s, const Layer& l, uint32_t now) {
   s.scrollOffset = 0;
   s.scrollPhase = 0;
   s.scrollDirection = -1;
@@ -2015,9 +2038,9 @@ static void resetScroll(LayerState& s, const Layer& l, uint32_t now) {
 // per iteration, so a single call can jump forward by many laps (e.g. after a
 // long gap between update() calls, or a millis() wraparound) in O(laps), not
 // O(pixels).
-static void advanceScroll(const Layer& l, LayerState& s, uint32_t now, int textWidth) {
-  const int viewportWidth = s.resolved.scrollWidth;
-  const int speed = s.resolved.scrollSpeed;
+static void advanceScroll(const Layer& l, const ResolvedLayer& resolved, ScrollState& s, uint32_t now, int textWidth) {
+  const int viewportWidth = resolved.scrollWidth;
+  const int speed = resolved.scrollSpeed;
   const bool loop = l.scroll.mode == ScrollMode::Loop;
   const int target = loop ? (textWidth + l.scroll.gap) : (textWidth - viewportWidth);
   if (textWidth <= viewportWidth || target <= 0 || speed <= 0) return;
@@ -2225,11 +2248,11 @@ static Rect arcBounds(const ResolvedLayer& r) {
 // this layer's footprint. For scrolling text this is the fixed viewport, not
 // the full (possibly much wider) expanded text -- render() maps viewport-
 // local pixels back to a position in the text itself via scrollContentColumn.
-static Rect bounds(const Theme& theme, const Layer& l, const ResolvedLayer& resolved, const std::string& text) {
+static Rect bounds(const Theme& theme, const Layer& l, const ResolvedLayer& resolved, const std::string* text) {
   // A hidden layer (`show`) covers nothing, so it is neither drawn nor repainted.
   if (!resolved.visible) return Rect(resolved.x, resolved.y, 0, 0);
   if (l.type == LayerType::Text) {
-    int w = l.scroll.enabled ? resolved.scrollWidth : textPixelWidth(theme, l, resolved.size, text);
+    int w = l.scroll.enabled ? resolved.scrollWidth : textPixelWidth(theme, l, resolved.size, *text);
     return Rect(resolved.x - w * l.anchorX / 2, resolved.y - resolved.size * l.anchorY / 2, w, resolved.size);
   }
   if (l.type == LayerType::Shape && l.shape == Shape::Circle && resolved.radius == 0)
@@ -2261,8 +2284,37 @@ static Rect bounds(const Theme& theme, const Layer& l, const ResolvedLayer& reso
 void Engine::setTheme(Theme theme, uint32_t now) {
   theme_ = std::move(theme);
   states_.assign(theme_.layers.size(), LayerState{});
+  // A text for each text layer and a schedule for each scrolling one, each list in blocks of exactly that many
+  // (engineBytes() charges them). The old lists are freed first so the heap never holds both.
+  texts_ = BlockList<std::string>();
+  scrolls_ = BlockList<ScrollState>();
+  size_t textLayers = 0, scrollingLayers = 0;
+  for (const Layer& layer : theme_.layers) {
+    if (layer.type != LayerType::Text) continue;
+    ++textLayers;
+    if (layer.scroll.enabled) ++scrollingLayers;
+  }
+  texts_.reserve(textLayers);
+  scrolls_.reserve(scrollingLayers);
+  // A slot for each picture layer, in one block of exactly that many (engineBytes()
+  // charges it), all empty: the old ones are freed first so the heap never holds both.
+  std::vector<AssetSlot>().swap(slots_);
+  size_t pictures = 0;
+  for (const Layer& layer : theme_.layers) if (layer.type == LayerType::Image || layer.type == LayerType::Animation) ++pictures;
+  if (pictures) slots_.assign(pictures, AssetSlot{});
+  pictures = 0;
   for (size_t i = 0; i < states_.size(); ++i) {
     states_[i].lastMs = now;
+    const Layer& layer = theme_.layers[i];
+    if (layer.type == LayerType::Image || layer.type == LayerType::Animation) states_[i].slot = static_cast<uint8_t>(pictures++);
+    if (layer.type == LayerType::Text) {
+      states_[i].textSlot = static_cast<uint8_t>(texts_.size());
+      texts_.emplace_back();
+      if (layer.scroll.enabled) {
+        states_[i].scrollSlot = static_cast<uint8_t>(scrolls_.size());
+        scrolls_.emplace_back();
+      }
+    }
     resolveLayer(i);
   }
   full_ = true;
@@ -2348,11 +2400,18 @@ std::vector<Rect> Engine::update(uint32_t now, const tm* time) {
       // spec 1 `device` data source with no fetched value shows "--", never
       // what the firmware supplies, and spec 1 names stay English. Only spec 2
       // rounds a field with `decimals`, which a spec 1 theme cannot have.
-      std::string text = theme_.spec >= 2 ? expandTextWith(layerText(theme_, l, language_), time, values_, &theme_.data, device_, language_) : expandText(l.value, time, values_);
-      if (text != s.text) {
-        s.text = std::move(text);
-        changed = true;
-        textChanged = true;
+      // A text with no "{" reads neither the clock nor a value: it is built when the theme is installed (full_,
+      // the first update) and when the language changes (a localized layer shows another text), and not again
+      // every second.
+      const std::string& source = theme_.spec >= 2 ? layerText(theme_, l, language_) : l.content;
+      if (full_ || languageChanged_ || source.find('{') != std::string::npos) {
+        std::string text = theme_.spec >= 2 ? expandTextWith(source, time, values_, &theme_.data, device_, language_) : expandText(source, time, values_);
+        std::string& shown = texts_[s.textSlot];
+        if (text != shown) {
+          shown = std::move(text);
+          changed = true;
+          textChanged = true;
+        }
       }
     } else if (l.type == LayerType::Animation && !s.finished && (!l.frameBound || l.group)) {
       // Same milli-frame accumulator technique as scroll's ticks: elapsed_ms *
@@ -2383,29 +2442,30 @@ std::vector<Rect> Engine::update(uint32_t now, const tm* time) {
       // disturb an in-progress scroll.
       const bool scrollResetNeeded = textChanged || previous.size != s.resolved.size ||
         previous.scrollWidth != s.resolved.scrollWidth || previous.scrollSpeed != s.resolved.scrollSpeed;
+      ScrollState& scroll = scrolls_[s.scrollSlot];
       if (scrollResetNeeded) {
-        resetScroll(s, l, now);
+        resetScroll(scroll, l, now);
         changed = true;
       } else {
-        const int textWidth = textPixelWidth(theme_, l, s.resolved.size, s.text);
-        const int previousOffset = s.scrollOffset;
-        advanceScroll(l, s, now, textWidth);
-        if (s.scrollOffset != previousOffset) changed = true;
+        const int textWidth = textPixelWidth(theme_, l, s.resolved.size, texts_[s.textSlot]);
+        const int previousOffset = scroll.scrollOffset;
+        advanceScroll(l, s.resolved, scroll, now, textWidth);
+        if (scroll.scrollOffset != previousOffset) changed = true;
       }
     }
     // The dirty region is the union of this layer's old and new footprint, so
     // moving/shrinking/hiding a layer also erases wherever it used to be.
     // An animation in its `pause` (frames past the last) covers nothing.
-    Rect next = l.type == LayerType::Animation && s.frame >= l.frames ? Rect(s.resolved.x, s.resolved.y, 0, 0) : bounds(theme_, l, s.resolved, s.text);
+    Rect next = l.type == LayerType::Animation && s.frame >= l.frames ? Rect(s.resolved.x, s.resolved.y, 0, 0) : bounds(theme_, l, s.resolved, l.type == LayerType::Text ? &texts_[s.textSlot] : nullptr);
     // A rotation shape sweeps a thin diagonal: its old and new boxes are
     // repainted apart, since their union would also cover everything between.
     if (changed && !full_) {
       if (l.type == LayerType::Shape && rotationShape(l.shape)) {
-        addDirty(dirty, s.bounds);
+        addDirty(dirty, s.bounds.rect());
         addDirty(dirty, next);
-      } else addDirty(dirty, unite(s.bounds, next));
+      } else addDirty(dirty, unite(s.bounds.rect(), next));
     }
-    s.bounds = next;
+    s.bounds = Box::from(next);
   }
   if (full_) {
     dirty.assign(1, Rect(0, 0, 240, 240));
@@ -2426,6 +2486,9 @@ bool Assets::blendRow(AssetHandle handle, int y, int x, int count, uint16_t* pix
     for (int i = 0; i < piece; ++i) pixels[done + i] = blend(pixels[done + i], colors[i], alpha[i]);
   }
   return true;
+}
+bool Assets::blendRow(AssetHandle handle, AssetSlot&, int y, int x, int count, uint16_t* pixels) {
+  return blendRow(handle, y, x, count, pixels);
 }
 // True if (x, y) falls within strokeWidth/2 of the segment (lx,ly)-(lx2,ly2),
 // giving it round ends (a "capsule" shape): project the pixel onto the
@@ -2485,7 +2548,7 @@ static void roundedRectHit(int x, int y, int rx, int ry, int rw, int rh, int rad
 // Maps a scrolling text layer's viewport-local x to its position within the
 // full expanded text, or returns false when that position falls in the gap
 // (loop mode) between repeated copies.
-static bool scrollContentColumn(const Layer& l, const LayerState& s, int textWidth, int local, int& contentX) {
+static bool scrollContentColumn(const Layer& l, int scrollOffset, int textWidth, int local, int& contentX) {
   if (!l.scroll.enabled) {
     contentX = local;
     return true;
@@ -2493,11 +2556,19 @@ static bool scrollContentColumn(const Layer& l, const LayerState& s, int textWid
   if (l.scroll.mode == ScrollMode::Loop) {
     const int cycle = textWidth + l.scroll.gap;
     if (cycle <= 0) return false;
-    contentX = (local + s.scrollOffset) % cycle;
+    contentX = (local + scrollOffset) % cycle;
     return contentX < textWidth;
   }
-  contentX = local + s.scrollOffset;
+  contentX = local + scrollOffset;
   return contentX < textWidth;
+}
+// The x of the first column of a text layer's text. For a text that does not scroll it is where
+// the text's Rect began (bounds()): the layer's x less its anchor's share of the text's width.
+// It is worked out from those and not read from the stored box, because the box of a text wider
+// than 16 bits is cut (Box) and its left edge is then not where the text begins. A scrolling
+// text's box is its viewport, which is small and kept as it is.
+static int textOriginX(const Layer& l, const LayerState& s, int textWidth) {
+  return l.scroll.enabled ? s.bounds.x : s.resolved.x - textWidth * l.anchorX / 2;
 }
 // Draws the part `r` (one row) of a text layer in a package font into
 // `pixels`, which starts at r.x. Every glyph's ink lies within its advance
@@ -2506,33 +2577,59 @@ static bool scrollContentColumn(const Layer& l, const LayerState& s, int textWid
 // `coverage`, and blended with the layer's colour over what is below.
 // Out of line, and the coverage row is its own: it is not on the image path
 // (render() -> Package::blendRow()), the deepest one, so it costs no stack there.
-__attribute__((noinline)) static bool fontRow(const Theme& theme, const Layer& l, const LayerState& s, Rect r,
+__attribute__((noinline)) static bool fontRow(const Engine& e, const Layer& l, const LayerState& s, Rect r,
                                               AssetHandle& handle, Assets& assets, uint16_t* pixels) {
   uint8_t coverage[MaxGlyphWidth];
+  const Theme& theme = e.theme();
   if (l.font > theme.fonts.size()) return false;
   const ThemeFont& font = theme.fonts[l.font - 1];
   if (handle == InvalidAsset) handle = assets.resolve("fonts/" + font.name + ".stf");
   if (handle == InvalidAsset) return false;
-  const int width = textPixelWidth(theme, l, s.resolved.size, s.text), line = r.y - s.bounds.y;
+  const std::string& text = e.textOf(s);
+  const int scrollOffset = l.scroll.enabled ? e.scrollOf(s).scrollOffset : 0;
+  const int width = textPixelWidth(theme, l, s.resolved.size, text), line = r.y - s.bounds.y, originX = textOriginX(l, s, width);
   size_t index = 0, loaded = SIZE_MAX;
   int pen = 0, left = 0, inked = 0;
   for (int x = r.x; x < r.x + r.w; ++x) {
     int contentX = 0;
-    if (!scrollContentColumn(l, s, width, x - s.bounds.x, contentX)) continue;
+    if (!scrollContentColumn(l, scrollOffset, width, x - originX, contentX)) continue;
     if (contentX < pen) {   // the next copy of a looping scroll
       index = 0;
       pen = 0;
     }
-    while (index < s.text.size() && contentX >= pen + font.advance(s.text[index])) pen += font.advance(s.text[index++]);
-    if (index == s.text.size()) continue;
+    while (index < text.size() && contentX >= pen + font.advance(text[index])) pen += font.advance(text[index++]);
+    if (index == text.size()) continue;
     if (index != loaded) {
-      if (!assets.glyphRow(handle, font.glyph(s.text[index]), line, coverage, left, inked)) return false;
+      if (!assets.glyphRow(handle, font.glyph(text[index]), line, coverage, left, inked)) return false;
       loaded = index;
     }
     const int column = contentX - pen - left;
     if (column >= 0 && column < inked) pixels[x - r.x] = blend(pixels[x - r.x], s.resolved.color, coverage[column]);
   }
   return true;
+}
+// Draws the part `r` (one row) of a text layer in the built-in font into `pixels`, which
+// starts at r.x. `local` is the pixel's position within the text's origin; scrollContentColumn
+// maps it to `contentX`, its position within the full expanded text, or reports "no ink here"
+// for a loop mode's inter-copy gap. From there it is an ordinary glyph-cell lookup: which
+// character (charIndex), which column within its 6-wide cell (col, with column 5 always blank
+// as spacing), and which row within the glyph (scaled from pixel row to the font's fixed 8-row
+// bitmap by `resolved.size`). Out of line, like fontRow(): the text's own locals are not in
+// render()'s frame, which is the one under the image path.
+__attribute__((noinline)) static void textRow(const Engine& e, const Layer& l, const LayerState& s, Display& display,
+                                              int y, Rect r, uint16_t* pixels) {
+  const std::string& text = e.textOf(s);
+  const int scrollOffset = l.scroll.enabled ? e.scrollOf(s).scrollOffset : 0;
+  const int width = textPixelWidth(e.theme(), l, s.resolved.size, text), originX = textOriginX(l, s, width);
+  const int cell = (s.resolved.size * 6 + 7) / 8;
+  for (int x = r.x; x < r.x + r.w; ++x) {
+    int contentX = 0;
+    if (!scrollContentColumn(l, scrollOffset, width, x - originX, contentX)) continue;
+    const int col = (contentX % cell) * 6 / cell, charIndex = contentX / cell;
+    const int row = (y - s.bounds.y) * 8 / s.resolved.size;
+    if (col < 5 && charIndex < static_cast<int>(text.size()) && (display.glyphColumn(text[charIndex], col) & (1 << row)))
+      pixels[x - r.x] = s.resolved.color;
+  }
 }
 // Rebuilds every dirty row from scratch, in layer order back to front, and
 // streams each finished row straight to `display` -- there is no persistent
@@ -2542,7 +2639,7 @@ __attribute__((noinline)) static bool fontRow(const Theme& theme, const Layer& l
 // its asset exactly once.
 bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Display& display) {
   uint16_t pixels[240];
-  if (e.theme().layers.size() > MaxLayers || e.states().size() != e.theme().layers.size()) return false;
+  if (e.theme().layers.size() > MaxLayers || e.layerCount() != e.theme().layers.size()) return false;
   AssetHandle handles[MaxLayers];
   std::fill(handles, handles + MaxLayers, InvalidAsset);
   for (Rect region : dirty) {
@@ -2551,8 +2648,8 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
       std::fill(pixels, pixels + region.w, e.theme().background);
       for (size_t i = 0; i < e.theme().layers.size(); ++i) {
         const auto& l = e.theme().layers[i];
-        const auto& s = e.states()[i];
-        Rect r = intersect(s.bounds, Rect(region.x, y, region.w, 1));
+        const LayerState& s = e.layerState(i);
+        Rect r = intersect(s.bounds.rect(), Rect(region.x, y, region.w, 1));
         if (r.empty()) continue;
         if (l.type == LayerType::Image || l.type == LayerType::Animation) {
           // Assets stream by row too: only the `r.w` pixels this dirty region
@@ -2560,11 +2657,18 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
           if (handles[i] == InvalidAsset) handles[i] = assets.resolve(assetPath(l, s.frame));
           // The asset blends the row over `pixels` itself: no colour and alpha
           // rows here (720 bytes of the 4 KB loop stack, TRAPS T12).
-          if (handles[i] == InvalidAsset || !assets.blendRow(handles[i], y - s.resolved.y, r.x - s.resolved.x, r.w, pixels + (r.x - region.x))) return false;
+          // The layer's own slot keeps the picture's header between rows, frames and
+          // the other layers' pictures: it is read once, not on every row.
+          if (handles[i] == InvalidAsset || s.slot >= e.slotCount() ||
+              !assets.blendRow(handles[i], e.slots()[s.slot], y - s.resolved.y, r.x - s.resolved.x, r.w, pixels + (r.x - region.x))) return false;
           continue;
         }
         if (l.type == LayerType::Text && l.font) {
-          if (!fontRow(e.theme(), l, s, r, handles[i], assets, pixels + (r.x - region.x))) return false;
+          if (!fontRow(e, l, s, r, handles[i], assets, pixels + (r.x - region.x))) return false;
+          continue;
+        }
+        if (l.type == LayerType::Text) {
+          textRow(e, l, s, display, y, r, pixels + (r.x - region.x));
           continue;
         }
         // The rotation shapes' per-row setup: one sine for a whole row of
@@ -2577,25 +2681,7 @@ bool render(const Engine& e, const std::vector<Rect>& dirty, Assets& assets, Dis
         for (int x = r.x; x < r.x + r.w; ++x) {
           uint16_t c = 0;
           bool draw = false;
-          if (l.type == LayerType::Text) {
-            // `local` is the pixel's position within the viewport (s.bounds);
-            // scrollContentColumn maps it to `contentX`, its position within
-            // the full expanded text, or reports "no ink here" for a loop
-            // mode's inter-copy gap. From there it is an ordinary glyph-cell
-            // lookup: which character (charIndex), which column within its
-            // 6-wide cell (col, with column 5 always blank as spacing), and
-            // which row within the glyph (scaled from pixel row to the font's
-            // fixed 8-row bitmap by `resolved.size`).
-            const int cell = (s.resolved.size * 6 + 7) / 8, local = x - s.bounds.x;
-            int contentX = 0;
-            if (scrollContentColumn(l, s, textPixelWidth(e.theme(), l, s.resolved.size, s.text), local, contentX)) {
-              const int col = (contentX % cell) * 6 / cell, charIndex = contentX / cell;
-              const int row = (y - s.bounds.y) * 8 / s.resolved.size;
-              draw = col < 5 && charIndex < static_cast<int>(s.text.size()) &&
-                (display.glyphColumn(s.text[charIndex], col) & (1 << row));
-              c = s.resolved.color;
-            }
-          } else if (rotationShape(l.shape)) {
+          if (rotationShape(l.shape)) {
             const int dx = x - s.resolved.x, dy = y - s.resolved.y, dist = dx * dx + dy * dy;
             if (l.shape == Shape::Arc) {
               const int outer = s.resolved.radius, inner = std::max(0, outer - s.resolved.strokeWidth);

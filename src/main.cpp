@@ -135,6 +135,26 @@ static DisplayMode* activeMode(const Settings& s) {
   return kModeCount ? kModes[0] : nullptr;   // fall back to the first compiled mode
 }
 
+// True when a mode with this MODE_* constant is compiled in. For a saved mode
+// that is not, activeMode() runs the first compiled mode, the ticker, so the
+// ticker asks this to count that as "in use" and take its price block (#204).
+// The carousel is no entry of kModes: it is never a fallback.
+bool appModeCompiled(uint8_t mode) {
+  for (size_t i = 0; i < kModeCount; i++)
+    if (kModes[i]->modeConst() == mode) return true;
+  return false;
+}
+
+// True when at least one compiled-in mode is ticked in the carousel. When none
+// is, carouselNext() stays on the page it is on (the first one, the ticker, at
+// boot) and activeMode() returns it, so the ticker asks this to count that as
+// "in use" too (#216).
+bool appCarouselHasPage(const Settings& s) {
+  for (size_t i = 0; i < kModeCount; i++)
+    if (carouselHas(s, kModes[i])) return true;
+  return false;
+}
+
 static Settings g_settings;
 static String   g_resetReason;        // why the chip last reset (diagnostics)
 static bool     g_safeMode = false;   // last reset was an exception -> don't re-enter the crash

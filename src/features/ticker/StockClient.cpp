@@ -4,15 +4,58 @@
 #include "TlsGate.h"
 #include <ArduinoJson.h>
 #include <math.h>
+#include <new>
 
-static StockData g_stocks[MAX_SYMBOLS];
-static uint8_t   g_count = 0;
+// main.cpp: true when a mode with this MODE_* constant is compiled in.
+extern bool appModeCompiled(uint8_t mode);
+// main.cpp: true when at least one mode that is compiled in is ticked in the carousel.
+extern bool appCarouselHasPage(const Settings& s);
+
+// The price array (MAX_SYMBOLS x StockData, 2,752 B on the ESP8266) is on the
+// heap only while the ticker is in use, as the radar's buffers are (#141, #204):
+// an image with the ticker compiled in but switched off does not pay for it.
+// It is taken by stocksInit() (boot and every settings save), given back there
+// when the ticker is switched off, and taken again by the retry in
+// TickerMode::service() when there was no room. Never on the fetch path: a fetch
+// needs the heap for its TLS handshake. g_count is 0 whenever there is no block,
+// and every reader is bounded by it.
+static StockData* g_stocks = nullptr;
+static uint8_t    g_count = 0;
+static bool       g_noMemory = false;   // in use, but the block could not be taken
 
 static bool     g_refreshing = false;
 static uint8_t  g_fetchIdx = 0;
 
+// The ticker is in use when it is the mode, or ticked in the carousel. A saved
+// mode that is not compiled in counts too: main.cpp's activeMode() runs the
+// first compiled mode, the ticker, for it. So does a carousel with no page
+// ticked: carouselNext() then stays on the first page, the ticker, and
+// activeMode() returns it.
+static bool stocksWanted(const Settings& s) {
+  if (s.mode == MODE_STOCKS) return true;
+  if (s.mode == MODE_CAROUSEL) return s.carouselTicker || !appCarouselHasPage(s);
+  return !appModeCompiled(s.mode);
+}
+
+// Takes the block when there is none. False when it does not fit.
+static bool stocksTake() {
+  if (!g_stocks) g_stocks = new (std::nothrow) StockData[MAX_SYMBOLS];
+  return g_stocks != nullptr;
+}
+
+const char* stocksProblem() { return g_noMemory ? "ticker: no memory" : nullptr; }
+
 // ---------------------------------------------------------------------------
 void stocksInit(const Settings& s) {
+  g_refreshing = false;
+  g_noMemory = false;
+  g_count = 0;
+  if (!stocksWanted(s)) {
+    delete[] g_stocks;
+    g_stocks = nullptr;
+    return;
+  }
+  if (!stocksTake()) { g_noMemory = true; return; }   // no room: the next service tick tries again
   g_count = s.ticker.symbolCount;
   for (uint8_t i = 0; i < g_count; i++) {
     g_stocks[i].clear();
@@ -26,7 +69,6 @@ void stocksInit(const Settings& s) {
             MAX_NAME_LEN);
     g_stocks[i].nextTryMs = millis();     // every symbol is due right away
   }
-  g_refreshing = false;
 }
 
 void stocksForceRefresh() {

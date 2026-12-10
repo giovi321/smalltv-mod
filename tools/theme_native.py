@@ -29,11 +29,12 @@ def dependency(variable, folder, header):
 
 
 def max_layers():
-    """The layer limit of the firmware the theme is for: 32, the release images',
-    unless SMALLTV_THEME_MAX_LAYERS names a build's -DTHEME_MAX_LAYERS (1 to 255)."""
-    value = os.environ.get('SMALLTV_THEME_MAX_LAYERS', '32')
-    if not re.fullmatch(r'[0-9]{1,4}', value) or not 1 <= int(value) <= 255:
-        raise ValueError('SMALLTV_THEME_MAX_LAYERS must be a number from 1 to 255')
+    """The layer limit of the firmware the theme is for: 40, the release images',
+    unless SMALLTV_THEME_MAX_LAYERS names a build's -DTHEME_MAX_LAYERS (1 to 255, a plain
+    decimal: a leading zero is refused, as the firmware build refuses it)."""
+    value = os.environ.get('SMALLTV_THEME_MAX_LAYERS', '40')
+    if not re.fullmatch(r'[1-9][0-9]{0,2}', value) or int(value) > 255:
+        raise ValueError('SMALLTV_THEME_MAX_LAYERS must be a plain decimal number from 1 to 255 (no leading zero)')
     return int(value)
 
 

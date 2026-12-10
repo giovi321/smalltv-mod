@@ -7,12 +7,25 @@
 // passed explicitly to the display bus. CS is hardwired to GND on the panel.
 #pragma once
 
+// SMALLTV_C2_SDC2 (env:smalltv_c2_sdc2) is the other ESP8684 board, called
+// "SDC2" after the file names its stock updater takes: a bare ESP8684H with
+// no USB-serial chip, and the panel on other GPIOs (#173). Pins from the
+// CAW Clock driver for that board, confirmed on an ESP8684H rev v2.0. The
+// panel, colour order and backlight polarity are the same as below.
+#if defined(SMALLTV_C2_SDC2)
+#define TFT_SCLK    1
+#define TFT_MOSI    2
+#define TFT_DC      0
+#define TFT_RST     3
+#define TFT_BL      5   // backlight (PWM, active-low)
+#else
 #define TFT_SCLK    4
 #define TFT_MOSI    6
 #define TFT_DC      5
 #define TFT_RST     1
-#define TFT_CS     -1   // CS tied to GND on the panel -> GFX_NOT_DEFINED
 #define TFT_BL     18   // backlight (PWM, active-low)
+#endif
+#define TFT_CS     -1   // CS tied to GND on the panel -> GFX_NOT_DEFINED
 
 // Panel colour order: verified on-device as RGB. Setting the MADCTL BGR bit
 // swaps red/blue on this panel (yellow renders as cyan), so leave it at 0.

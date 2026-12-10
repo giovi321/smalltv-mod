@@ -187,6 +187,21 @@ static void testALightThemeRuns() {
   CHECK(cfg.themeId == Light && saves == 0);
 }
 
+// ThemeMode::runs() is what the delete asks (UP26): true for the loaded theme
+// only, false for another id, false after the package is freed, and false
+// before anything is loaded.
+static void testRunsIsTrueOnlyForTheLoadedTheme() {
+  reset(MODE_THEME, Light);
+  CHECK(!g_themeMode.runs(Light));   // nothing loaded yet
+  frames(500);
+  CHECK(g_themeMode.error().length() == 0);
+  CHECK(g_themeMode.runs(Light));
+  CHECK(!g_themeMode.runs(Heavy));
+  CHECK(!g_themeMode.runs(""));
+  g_themeMode.release(UINT32_MAX);
+  CHECK(!g_themeMode.runs(Light));   // freed
+}
+
 static void testAFirstLoadRefusalClearsTheSetting() {
   reset(MODE_THEME, Heavy);
   noRoomFor(Heavy);
@@ -943,6 +958,7 @@ int main() {
   CHECK(bytesFor(Heavy) + WifiReserveFreeHeap - 1 >= ThemeMode::ParseFreeHeap);   // a load starts, then is refused
   CHECK(bytesFor(Light) + WifiReserveFreeHeap < 60000);
   testALightThemeRuns();
+  testRunsIsTrueOnlyForTheLoadedTheme();
   testAFirstLoadRefusalClearsTheSetting();
   testRefusalBeforeBuildDrawsTheReason();
   testARefusedReloadWaitsAndIsTriedAgain();

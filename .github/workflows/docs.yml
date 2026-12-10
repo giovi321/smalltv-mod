@@ -6,6 +6,8 @@ on:
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
+      - "tools/check_doc_anchors.py"
+      - "tests/docs/**"
   # A pull request that touches the docs builds the site without deploying it,
   # so a broken page or a docs dependency bump fails on the PR, not on main.
   pull_request:
@@ -13,6 +15,8 @@ on:
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
+      - "tools/check_doc_anchors.py"
+      - "tests/docs/**"
   workflow_dispatch:
 
 permissions:
@@ -39,6 +43,16 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+
+      # A link such as [text](#some-heading) to a heading that does not exist
+      # builds without an error and lands at the top of the page. This reads the
+      # .md and .mdx pages (no Node, a second or less), so it runs before the
+      # install. Its own tests run first. The job's default folder is docs.
+      - name: Check anchor links
+        working-directory: .
+        run: |
+          python3 -m unittest discover -s tests/docs -p 'test_check_doc_anchors.py'
+          python3 tools/check_doc_anchors.py docs/src/content/docs
 
       # npm ci installs exactly what package-lock.json lists and never
       # rewrites it.

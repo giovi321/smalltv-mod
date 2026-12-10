@@ -24,6 +24,8 @@ static bool        g_hadFile = false;
 // A multipart request around the file: the boundaries and the part's headers.
 static const size_t FORM_SLACK = 2048;
 
+// Before every handleClient() (WebPortal): a latch never outlives its request.
+void rainMapWebCloseLatch() { g_latch.abort(); }
 void rainMapWebBegin(const Settings& s, const RainMapWebHooks& hooks) {
   S = &s;
   H = hooks;

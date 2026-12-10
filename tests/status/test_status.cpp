@@ -79,6 +79,7 @@ static std::string reference(const Case& c) {
   o["ip"] = std::string(d.ip);
   o["rssi"] = d.rssi;
   if (d.wifiFail[0]) o["wifiFail"] = d.wifiFail;
+  if (d.wifiDrop[0]) o["wifiDrop"] = d.wifiDrop;
   o["heap"] = d.heap;
   o["maxblk"] = d.maxblk;
   o["contstk"] = d.contstk;
@@ -94,6 +95,7 @@ static std::string reference(const Case& c) {
   o["bl"] = d.bl;
   if (d.ha[0]) o["ha"] = d.ha;
   if (d.themeError[0]) o["themeError"] = d.themeError;   // after "ha", left out when empty
+  if (d.tickerError[0]) o["tickerError"] = d.tickerError; // after "themeError", left out when empty (#204)
   fillWg(o["wg"].to<JsonObject>(), d.wg);
   if (c.tickersCompiled) {
     JsonArray arr = o["tickers"].to<JsonArray>();
@@ -191,6 +193,7 @@ static std::vector<Case> cases() {
   Case full("full", true, true);
   full.d.updateMsg = "update failed: HTTP \"404\"";
   full.d.wifiFail = "wrong password\n(try again)";
+  full.d.wifiDrop = "2 since boot; last 117 s, 12 tries, signal lost (200)";
   full.d.ssid = "caf\xc3\xa9 \"WiFi\" \\ 5G";
   full.d.rssi = -91;
   full.d.heap = 4294967295u;
@@ -208,6 +211,7 @@ static std::vector<Case> cases() {
   full.d.bl = 255;
   full.d.ha = "memory";
   full.d.themeError = "not enough memory to run this theme";
+  full.d.tickerError = "ticker: no memory";
   full.d.wg.compiledIn = true;
   full.d.wg.enabled = full.d.wg.up = true;
   full.d.wg.stage = 3;
@@ -296,8 +300,8 @@ int main() {
     }
     // Where the sun fields sit is fixed: after clockFresh, before wg. themeError comes after ha.
     if (std::string(c.name) == "full" &&
-        want.find("\"clockFresh\":false,\"sun\":\"06:58-16:42\",\"bl\":255,\"ha\":\"memory\",\"themeError\":\"not enough memory to run this theme\",\"wg\":{") == std::string::npos) {
-      std::fprintf(stderr, "sun, bl, ha and themeError are not between clockFresh and wg:\n%s\n", want.c_str());
+        want.find("\"clockFresh\":false,\"sun\":\"06:58-16:42\",\"bl\":255,\"ha\":\"memory\",\"themeError\":\"not enough memory to run this theme\",\"tickerError\":\"ticker: no memory\",\"wg\":{") == std::string::npos) {
+      std::fprintf(stderr, "sun, bl, ha, themeError and tickerError are not between clockFresh and wg:\n%s\n", want.c_str());
       return 1;
     }
     if (std::string(c.name) == "no-sun-lit" && (want.find("\"sun\"") != std::string::npos ||
@@ -563,9 +567,13 @@ int main() {
     const size_t rel = fin.find("g_themeMode.release();");
     const size_t heapAt = fin.find("ESP.getFreeHeap()");
     const size_t blkAt = fin.find("platformMaxFreeBlock()");
-    const size_t load = fin.find("package.load(");
+    // The parse runs in validateStaged(), called from finishUpload() (#205, item 5).
+    const size_t load = fin.find("validateStaged(entry, error)");
     assert(rel != std::string::npos && heapAt != std::string::npos && blkAt != std::string::npos && load != std::string::npos);
     assert(rel < heapAt && heapAt < blkAt && blkAt < load);
+    assert(fin.find("package.load(") == std::string::npos);   // not inlined back into finishUpload()
+    assert(theme.find("__attribute__((noinline)) bool validateStaged(") != std::string::npos);
+    assert(body(theme, "__attribute__((noinline)) bool validateStaged(").find("package.load(theme, error)") != std::string::npos);
     assert(fin.find("ESP.getFreeHeap()", heapAt + 1) == std::string::npos);   // one reading per install
     // Each value from its own source, held in 16 bits (the clamp keeps a large value from wrapping), ESP8266 only.
     assert(fin.find("#if defined(SMALLTV_ESP8266)\n  // The reading asked for on #130") != std::string::npos);
