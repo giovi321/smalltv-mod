@@ -399,6 +399,100 @@ static void testEditedValues() {
   assert(!engine.update(11, nullptr).empty() && engine.states()[0].text == "--" && engine.states()[2].resolved.width == 10);
   std::cout << "engine edited values tests passed\n";
 }
+// dropValues() raises the engine's flag only when the list had a value to lose. An empty list that is
+// dropped (a theme with no data, or one whose fetches all failed, then a switch) changes no text, so the
+// next update() must not resolve and expand every layer again. The block is given back in every case,
+// also when the list is empty but still holds slots (a reserve that no value followed). A flag that was
+// already raised stays raised. The last part measures the sequence the firmware runs (ThemeMode::unload):
+// drop, empty theme, the next theme, its first update; that update is a full one anyway.
+static size_t updateCost(Engine& engine, uint32_t now, bool* drawn = nullptr) {
+  const size_t before = g_news.load();
+  const bool any = !engine.update(now, nullptr).empty();
+  if (drawn) *drawn = any;
+  return g_news.load() - before;
+}
+static void testDropValuesWhenEmpty() {
+  const char* json = R"({"spec":1,"theme":{"id":"drop","name":"Drop","author":"Me","version":"1"},"display":{"width":240,"height":240,"background":"#000000"},)"
+    R"("data":[{"id":"w","url":"http://example.test/w.json","interval":60,"fields":[{"id":"t","path":"t"}]}],"layers":[)"
+    R"({"id":"label","type":"text","x":4,"y":4,"value":"{w.t}","size":12,"color":"#ffffff"},)"
+    R"({"id":"long","type":"text","x":4,"y":30,"value":"{w.t} 0123456789 0123456789","size":12,"color":"#ffffff"}]})";
+  Theme theme;
+  std::string error;
+  assert(parseTheme(json, theme, error));
+  // An empty list with no block: the drop is no change. The next update() allocates nothing and draws nothing.
+  {
+    Engine engine;
+    engine.setTheme(theme, 0);
+    engine.update(0, nullptr);
+    assert(updateCost(engine, 1) == 0);                       // an idle frame costs nothing (the reference)
+    engine.dropValues();
+    bool drawn = true;
+    const size_t cost = updateCost(engine, 2, &drawn);
+    if (cost != 0 || drawn) fprintf(stderr, "dropValues() on an empty list: next update() %zu allocations, drawn %d\n", cost, int(drawn));
+    assert(cost == 0 && !drawn);
+    assert(engine.values().empty() && engine.values().capacity() == 0);
+  }
+  // An empty list that still holds slots (reserved, nothing followed): the block is given back, and still no pass.
+  {
+    Engine engine;
+    engine.setTheme(theme, 0);
+    engine.update(0, nullptr);
+    engine.editValues().reserve(16);
+    assert(engine.values().empty() && engine.values().capacity() >= 16);
+    engine.dropValues();
+    const size_t slots = engine.values().capacity();
+    if (slots != 0) fprintf(stderr, "dropValues() on an empty list with a block: %zu slots left\n", slots);
+    assert(slots == 0);
+    const size_t cost = updateCost(engine, 1);
+    if (cost != 0) fprintf(stderr, "dropValues() on an empty list with a block: next update() %zu allocations\n", cost);
+    assert(cost == 0);
+  }
+  // A list with a value: the drop is a change (the texts go back to "--").
+  {
+    Engine engine;
+    engine.setTheme(theme, 0);
+    engine.update(0, nullptr);
+    engine.editValues().push_back({"w.t", "25"});
+    engine.valuesEdited();
+    assert(!engine.update(1, nullptr).empty() && engine.states()[0].text == "25");
+    engine.dropValues();
+    assert(engine.values().empty() && engine.values().capacity() == 0);
+    assert(!engine.update(2, nullptr).empty() && engine.states()[0].text == "--");
+  }
+  // A flag that was already raised (an edit announced, the list empty again) stays raised by an empty drop.
+  {
+    Engine engine;
+    engine.setTheme(theme, 0);
+    engine.update(0, nullptr);
+    engine.valuesEdited();
+    engine.dropValues();
+    const size_t cost = updateCost(engine, 1);
+    if (cost == 0) fprintf(stderr, "a raised flag was lowered by dropValues() on an empty list\n");
+    assert(cost > 0);
+    assert(updateCost(engine, 2) == 0);                       // and it is used up by that one pass
+  }
+  // The firmware's order (ThemeMode::unload, then the next load): drop, the empty theme, the next theme, its first update.
+  // Measured: the allocations of that first update, with an empty drop before it and without. They are the same,
+  // because setTheme() makes the first update a full one and that one lowers the flag. So the empty drop never cost
+  // a pass at the next theme's first update; the saving of the change is for an update() with no setTheme() between.
+  {
+    Engine plain, dropped;
+    plain.setTheme(Theme{}, 0);
+    plain.update(0, nullptr);
+    dropped.setTheme(Theme{}, 0);
+    dropped.update(0, nullptr);
+    dropped.dropValues();
+    dropped.setTheme(Theme{}, 1);
+    plain.setTheme(theme, 2);
+    dropped.setTheme(theme, 2);
+    const size_t plainFirst = updateCost(plain, 3), droppedFirst = updateCost(dropped, 3);
+    const size_t plainSecond = updateCost(plain, 4), droppedSecond = updateCost(dropped, 4);
+    std::cout << "measured: first update of the next theme " << plainFirst << " allocations without an empty drop before, "
+              << droppedFirst << " with one; the update after it " << plainSecond << " and " << droppedSecond << "\n";
+    assert(plainFirst == droppedFirst && plainSecond == 0 && droppedSecond == 0);
+  }
+  std::cout << "drop values when empty tests passed\n";
+}
 // A released theme keeps the engine's list (ThemeMode::dropPackage), and the reload sets the theme again
 // with those values in place. Nothing announces them (no valuesEdited()): the first update() after
 // setTheme() is a full one, so it draws every layer from them, whatever it was told. Without that full
@@ -1211,6 +1305,7 @@ int main(int argc, char** argv) {
   testDataAgeSpec1();
   testDataAgePublishAllocations();
   testEditedValues();
+  testDropValuesWhenEmpty();
   testSetThemeShowsTheKeptValues();
   testFetchedValueSlots();
   testDataAges(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");
