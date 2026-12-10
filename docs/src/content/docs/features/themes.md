@@ -1397,9 +1397,18 @@ Invalid uploads return 400; duplicate IDs and valid active-theme deletion return
 themes return 404. `POST /api/themes/select` answers a package that fails to load
 with 400 and the loader's own text (as an install does), a package whose ID is not
 its file name with 400 and "the package's ID does not match its file name", and a
-load that ran out of memory with 503 and "Not enough memory to load this theme now;
+check that ran out of memory with 503 and "Not enough memory to load this theme now;
 nothing was changed. Try again, or restart the device first." In all three the
-selection and the saved settings stay as they were. The normal settings JSON also exposes `mode: "theme"` and
+selection and the saved settings stay as they were. The check is the same one an
+install and the theme list make (`Package::validate()`): it gives the verdict and
+the error text of the load that runs the theme, but reads the package one layer at
+a time, so its peak stays at 2 to 4 KB in the test series (on the host model) where
+the load of 32 layers of 65 characters needs 8 KB and the load of 40 layers of 128
+characters 12 KB. A select can therefore answer 200 for a package that the load then
+cannot run for lack of memory. The loop waits for heap ("Waiting for free memory") when a load cannot
+start, and refuses a theme the engine would leave too little heap for ("not enough
+memory to run this theme", in `GET /api/themes` and `GET /api/status`): the
+previous selection comes back and is saved. The normal settings JSON also exposes `mode: "theme"` and
 `themeId`. Prefer the selection endpoint because it validates the installed file
 before saving. An unavailable selected package displays an error while the web UI
 remains available for recovery.
