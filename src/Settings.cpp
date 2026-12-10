@@ -173,6 +173,7 @@ void ClockSettings::setDefaults() {
   nightStartMin = DEFAULT_NIGHT_START_MIN;
   nightEndMin   = DEFAULT_NIGHT_END_MIN;
   nightLevel    = DEFAULT_NIGHT_LEVEL;
+  nightWarm     = false;
   lat = lon     = 0;
   sunEnabled    = false;
   sunLow        = 5;
@@ -188,6 +189,7 @@ void ClockSettings::toJson(JsonObject o) const {
   o["nightStart"]   = minToHhmm(nightStartMin);
   o["nightEnd"]     = minToHhmm(nightEndMin);
   o["nightLevel"]   = nightLevel;
+  o["nightWarm"]    = nightWarm;
   o["lat"]          = lat;
   o["lon"]          = lon;
   o["sunEnabled"]   = sunEnabled;
@@ -208,6 +210,7 @@ void ClockSettings::fromJson(JsonObjectConst o) {
   if (o["nightStart"].is<const char*>())  nightStartMin = hhmmToMin(o["nightStart"], nightStartMin);
   if (o["nightEnd"].is<const char*>())    nightEndMin   = hhmmToMin(o["nightEnd"], nightEndMin);
   if (o["nightLevel"].is<int>())          nightLevel = constrain((int)o["nightLevel"], 0, 100);
+  if (o["nightWarm"].is<bool>())          nightWarm = o["nightWarm"];
   if (o["lat"].is<float>() || o["lat"].is<int>()) lat = constrain(o["lat"].as<float>(), -90.0f, 90.0f);
   if (o["lon"].is<float>() || o["lon"].is<int>()) lon = constrain(o["lon"].as<float>(), -180.0f, 180.0f);
   if (o["sunEnabled"].is<bool>())         sunEnabled = o["sunEnabled"];

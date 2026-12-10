@@ -20,6 +20,7 @@
 #include "Mode.h"
 #include "Clock.h"
 #include "SunTimes.h"
+#include "WarmGamma.h"
 #include "WgClient.h"
 #ifdef BTN_PIN
 #include "ButtonDebounce.h"
@@ -495,6 +496,9 @@ void loop() {
 #endif
 
   if (webPortalRebootDue()) {
+    // A restart does not pulse the panel's reset line, and the loader or
+    // another firmware never writes the digital gamma: switch the tint off.
+    gfxSetWarm(false);
     delay(120);
     ESP.restart();
   }
@@ -541,6 +545,9 @@ void loop() {
   // (night override / auto-brightness / manual level).
   clockService(g_settings);
   appApplyBrightness();
+  // Warm tint while night mode is active, if the setting is on (WarmGamma.h).
+  // Written only when it changes.
+  gfxSetWarm(smalltv::warmWanted(g_settings.clock.nightWarm, clockNightActive()));
 
 #if WITH_THEME
   // The settings saves that ThemeMode::service() only asks for, made here at

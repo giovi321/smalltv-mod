@@ -296,6 +296,13 @@ jobs:
       - name: Test wrapping of screen messages
         run: sh tests/message/run.sh
 
+      # The warm night tint in the panel's digital gamma: both tables byte for
+      # byte, what reaches the panel across night start, settings saves, a
+      # panel init and night end, where main.cpp and Gfx.cpp switch it (off
+      # before a restart), and its setting. ArduinoJson from .pio/libdeps.
+      - name: Test warm night tint
+        run: sh tests/warm/run.sh
+
       # One app image per target (web-UI OTA + GitHub self-update), the merged
       # factory images for first-time USB flashing of the ESP32 boards, and the
       # minimal loader used to install onto a SmallTV-ultra. Two boards get a

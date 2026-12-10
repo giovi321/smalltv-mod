@@ -2,6 +2,7 @@
 #include "Platform.h"
 #include "SunTimes.h"
 #include "BacklightPlan.h"
+#include "WarmGamma.h"
 #include "MessageWrap.h"
 #include <Arduino_GFX_Library.h>
 #include <SPI.h>
@@ -125,6 +126,32 @@ static void backlightSet(uint8_t steps, bool inverted) {
 #endif
 
 // ---------------------------------------------------------------------------
+// Warm night tint (WarmGamma.h). Compiled only for the panels it was run on
+// (HAS_WARM_GAMMA in the board header); elsewhere gfxSetWarm() does nothing.
+#if HAS_WARM_GAMMA
+static smalltv::WarmGamma s_warm;
+
+// WarmGamma's bus: a command byte, then its parameters as data.
+struct WarmBus {
+  Arduino_DataBus* b;
+  void cmd(uint8_t c)  { b->writeCommand(c); }
+  void data(uint8_t d) { b->write(d); }
+};
+
+void gfxSetWarm(bool on) {
+  if (!bus || !s_warm.changes(on)) return;
+  WarmBus wb = { bus };
+  bus->beginWrite();
+  s_warm.set(wb, on);
+  bus->endWrite();
+}
+static void warmForget() { s_warm.forget(); }
+#else
+void gfxSetWarm(bool) {}
+static void warmForget() {}
+#endif
+
+// ---------------------------------------------------------------------------
 void gfxBegin(const Settings& s) {
 #ifdef TFT_PWR_PIN
   // Boards with a switched panel power rail (NM-TV-154): energize the display
@@ -163,6 +190,10 @@ void gfxBegin(const Settings& s) {
   // already corrected instead of flashing an uncorrected boot screen. This also
   // writes MADCTL for the configured rotation.
   gfxApplyColors(s);
+  // The warm tint starts off on every panel init, whatever the panel kept
+  // through a reset. The loop turns it back on if the night wants it.
+  warmForget();
+  gfxSetWarm(false);
   // Nothing in this UI ever wants wrapped text: overflowing labels used to
   // wrap around to x=0 on the next line (stray characters at the left edge).
   gfx->setTextWrap(false);
