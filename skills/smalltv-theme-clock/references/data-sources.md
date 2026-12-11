@@ -31,6 +31,18 @@ Use only when the clock shows live values. The TV polls each URL itself.
   number rounded to that many places, half away from zero (`13.5` → `14`, `7` with 1 → `7.0`,
   never `-0`). A JSON string holding a number (`"12.5"`) is rounded too. Bindings still get the
   exact value. Words and exponent forms (`1e-6`) show as fetched.
+- A source may set `"location": true` (spec 2 only, needs the first firmware release after
+  v3.17.0) and write `{lat}` and `{lon}` in its `url`: each fetch fills in the device's own
+  location with 2 decimals (`51.50`, `-33.75`: about 1 km, enough for weather, and the location is
+  personal data), so the theme works anywhere. No other `{...}`
+  in that URL; the URL with `{lat}` counted at 6 bytes and `{lon}` at 7 must still fit 200. With no
+  location set on the device no request is made (`/api/status` `fetchLast` is `nolocation`).
+  Older firmware refuses such a theme (unknown key), it does not send `{lat}` as text.
+  **The location is personal data, so the user must allow it, per theme.** The theme list shows
+  "sends the device location to <host>" with a switch that is off after every install; until the
+  user ticks it no request is made (`fetchLast` is `noconsent`) and the old values stay. Say this
+  in the hand-over: name the host, and tell the user to tick the box. The host of such a source
+  is at most 96 bytes and holds only letters, digits, `-`, `.`, `_` (or an IPv6 address in `[ ]`).
 - Text uses them as `{weather.temp}`; bindings use the same name as `source`. A missing or
   non-numeric value keeps the layer's static value; a failed fetch keeps the last value.
 - Installing the theme makes the TV poll these URLs, LAN addresses included. Tell the user.

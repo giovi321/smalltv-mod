@@ -747,6 +747,37 @@ static void testFetchRetry(const char* wiringFile) {
     fetchStarted(tries);
     assert(fetchFailures(tries) == 2);
   }
+  // A due source that is skipped (the user has not allowed the location, or there is none) made no
+  // request: nothing failed, so the count of failures does not move, and it is looked at again soon.
+  {
+    uint8_t tries = 0;
+    assert(fetchSkipped(tries) == 5000 && SkipRecheckMs == 5000);
+    assert(tries == 1 && fetchFailures(tries) == 0);   // no longer "never started", no failure
+    uint8_t failed = 0;
+    fetchWaitMs(900, false, failed);
+    fetchWaitMs(900, false, failed);
+    assert(fetchFailures(failed) == 2);
+    assert(fetchSkipped(failed) == 5000 && fetchFailures(failed) == 2);   // the count stays
+    assert(fetchWaitMs(900, false, failed) == 240000);                    // the next failure goes on from it
+    uint8_t worked = 0;
+    fetchWaitMs(900, true, worked);
+    fetchSkipped(worked);
+    assert(fetchFailures(worked) == 0 && fetchWaitMs(900, true, worked) == 900000);
+    uint8_t last = 255;
+    fetchSkipped(last);
+    assert(last == 255);
+    // a skip is 5 s later, the interval of the source does not shorten it or lengthen it
+    assert(fetchDue(tries, 1000, 1000) && !fetchDue(tries, 1000, 999));
+  }
+  // The device has a location unless both coordinates are 0 (0 / 0 is "not set"); one zero is a place.
+  {
+    assert(!hasLocation(0.0f, 0.0f) && !hasLocation(-0.0f, 0.0f));
+    assert(hasLocation(0.0f, 30.5f) && hasLocation(51.5f, 0.0f) && hasLocation(-0.0001f, 0.0f));
+    // the same rule as the fill: with no location the URL is left as it was
+    std::string url = "http://a.test/f?lat={lat}&lon={lon}";
+    assert(fillLocationUrl(url, 0.0f, 0.0f) == UrlFill::NoLocation);
+    assert(fillLocationUrl(url, 0.0f, 30.5f) == UrlFill::Ok);
+  }
   // The schedule works across the wrap of millis(): the next time is now plus
   // the wait, the due test is the signed difference, for every interval.
   {
@@ -789,6 +820,20 @@ static void testFetchRetry(const char* wiringFile) {
     const size_t started = code.find("smalltv::fetchStarted(dataTries_[i]);");
     assert(due != std::string::npos && start != std::string::npos && started != std::string::npos);
     assert(due < start && start < started);
+    // A skipped "location" source (no consent, no location) is decided before the request is made (and
+    // its copy of the source): the consent first, then the location, then the short wait. It has no
+    // request to finish and no failure to count, and the scan goes on to the next source.
+    const size_t consent = code.find("locationConsent_.allowed(loadedId_.c_str())");
+    const size_t place = code.find("smalltv::hasLocation(s.clock.lat, s.clock.lon)");
+    const std::string skipText = "dataNextMs_[i] = millis() + smalltv::fetchSkipped(dataTries_[i]);";
+    const size_t skipped = code.find(skipText);
+    assert(consent != std::string::npos && place != std::string::npos && skipped != std::string::npos);
+    const size_t note = code.find("themeFetchNote(noConsent ? 4 : 3);");
+    assert(note != std::string::npos);
+    assert(due < consent && consent < place && place < note && note < skipped && skipped < start);
+    assert(code.find("smalltv::fetchSkipped(", skipped + skipText.size()) == std::string::npos);   // one place only
+    assert(code.find("noConsent", start) == std::string::npos);   // the request code asks nothing of the consent
+    assert(code.find("continue;", skipped) < start);              // the next source is looked at in the same call
     // A refused fetch is a failure: finish(false) is collected by the same take().
     assert(code.find("if (!startThemeDataFetch(request)) request->finish(false);") != std::string::npos);
     // The Wi-Fi check comes before any start, so no fetch (and no count) while it is down.
@@ -1273,6 +1318,8 @@ static void testFetchWiring(const char* clientFile) {
   // No copy of the reply, and no document of everything in it.
   assert(code.find("readDataBody") == std::string::npos && code.find("std::string body") == std::string::npos);
   assert(code.find("deserializeJson") == std::string::npos);
+  // ThemeMode tells the status why it made no request (no location, a URL that cannot be filled).
+  assert(code.find("void themeFetchNote(int outcome) { g_fetchStats.note(outcome); }") != std::string::npos);
   // A fetch dropped by a theme change is not noted; every other outcome is.
   assert(code.find("if (!request.cancelled()) noteFetch(outcome);") != std::string::npos);
   assert(code.find("return outcome == Outcome::Ok;") != std::string::npos);
@@ -1289,9 +1336,13 @@ static void testFetchStats() {
   assert(stats.last == 2 && stats.refused == 2);
   stats.note(2);
   assert(stats.last == 3 && stats.refused == 2);
-  stats.note(3);
+  stats.note(5);
   stats.note(-1);
-  assert(stats.last == 3 && stats.refused == 2);              // unknown outcomes are ignored
+  assert(stats.last == 3 && stats.refused == 2);              // unknown outcomes are ignored (3 is "no location", 4 "no consent")
+  stats.note(3);
+  assert(stats.last == 4 && stats.refused == 2);
+  stats.note(4);
+  assert(stats.last == 5 && stats.refused == 2);              // "no consent" is no refusal for memory
   stats.refused = 65535;
   stats.note(1);
   assert(stats.refused == 65535 && stats.last == 2);          // stops at the top, never wraps

@@ -278,8 +278,72 @@ struct ThemeDataSource {
   bool insecureTls = false;
   // Spec 2 only: a number in a field path picks a list element.
   bool listIndexes = false;
+  // Spec 2 only: `url` holds {lat} and/or {lon}, which each fetch fills in with
+  // the device location (fillLocationUrl, ThemeData.h).
+  bool location = false;
   std::vector<ThemeDataField> fields;
 };
+// A data URL is at most 200 bytes, also after {lat} and {lon} are filled in.
+constexpr size_t MaxDataUrl = 200;
+// The longest text of a place: -90.00 for {lat} (6 bytes) and -180.00 for {lon} (7), 2 decimals. The
+// width rule counts each span at that (the manifest at install, the skill's validator, the fill).
+// LocationTextBytes is the room of the text of one value (the most that locationText writes: -999.00,
+// for a value that is out of range).
+constexpr size_t LocationLatBytes = 6;
+constexpr size_t LocationLonBytes = 7;
+constexpr size_t LocationTextBytes = 7;
+// Counts the {lat} and {lon} spans of a data URL. False when something else is
+// in it: another {...} span, a `{` that is not closed, or a lone `}`.
+inline bool urlPlaceholders(const std::string& url, size_t& lats, size_t& lons) {
+  bool clean = true;
+  lats = lons = 0;
+  for (size_t i = 0; i < url.size(); ++i) {
+    if (url[i] == '}') clean = false;
+    if (url[i] != '{') continue;
+    if (url.compare(i, 5, "{lat}") == 0) ++lats;
+    else if (url.compare(i, 5, "{lon}") == 0) ++lons;
+    else { clean = false; continue; }
+    i += 4;
+  }
+  return clean;
+}
+// The host of a data URL, as the theme list shows it to the user: no scheme, no user info, no port,
+// lower case. The user info is the text before the last `@` of the authority (the part up to the
+// first `/`, `?` or `#`), so `https://api.good.example@evil.example/` has the host `evil.example`.
+// An IPv6 literal keeps its brackets. "" for a URL that is not http:// or https://, or has no host.
+inline std::string urlHost(const std::string& url) {
+  const size_t start = url.rfind("https://", 0) == 0 ? 8 : url.rfind("http://", 0) == 0 ? 7 : std::string::npos;
+  if (start == std::string::npos) return std::string();
+  size_t end = url.find_first_of("/?#", start);
+  if (end == std::string::npos) end = url.size();
+  size_t from = start;
+  for (size_t i = start; i < end; ++i) if (url[i] == '@') from = i + 1;
+  size_t to = end;
+  if (from < end && url[from] == '[') {
+    const size_t close = url.find(']', from);
+    if (close != std::string::npos && close < end) to = close + 1;
+  } else {
+    const size_t colon = url.find(':', from);
+    if (colon != std::string::npos && colon < end) to = colon;
+  }
+  std::string host = url.substr(from, to - from);
+  for (char& c : host) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+  return host;
+}
+// What a host of a "location" source may hold, and how long it may be (the theme list shows it, the
+// theme index keeps it in a string of at most 96 bytes): letters, digits, `-` `.` `_`, the braces of
+// a placeholder, or an IPv6 literal in brackets.
+constexpr size_t MaxLocationHost = 96;
+inline bool locationHostChars(const std::string& host) {
+  const bool literal = !host.empty() && host[0] == '[';
+  for (size_t i = 0; i < host.size(); ++i) {
+    const char c = host[i];
+    const bool name = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '{' || c == '}';
+    if (name || (literal && ((c == '[' && i == 0) || (c == ']' && i + 1 == host.size()) || c == ':'))) continue;
+    return false;
+  }
+  return !literal || host.back() == ']';
+}
 // One `<source>.<field>` value as fetched, always a string; the engine parses
 // it back to a number only where a binding or clock token needs one.
 struct ThemeValue {
@@ -319,6 +383,30 @@ struct Theme {
   std::vector<ThemeFont> fonts;
   BlockList<ShowRule> show;
 };
+// The hosts a theme sends the device location to: the host of each "location" source's URL, in the
+// order of the sources, each once, joined by `,` (a host cannot hold one, see locationHostChars).
+// "" for a theme with no such source.
+inline std::string locationHosts(const Theme& theme) {
+  std::string out;
+  for (const ThemeDataSource& source : theme.data) {
+    if (!source.location) continue;
+    const std::string host = urlHost(source.url);
+    // Is it one of the hosts already in `out`? (An empty `out` is one empty host, as ",,"
+    // held it before.) Walks the list in place: no copy of it.
+    bool seen = false;
+    for (size_t at = 0; !seen;) {
+      size_t end = out.find(',', at);
+      if (end == std::string::npos) end = out.size();
+      seen = out.compare(at, end - at, host) == 0;
+      if (end == out.size()) break;
+      at = end + 1;
+    }
+    if (seen) continue;
+    if (!out.empty()) out += ',';
+    out += host;
+  }
+  return out;
+}
 // Random-access bytes of a manifest. parseTheme() reads it forward in small
 // pieces, several times, so a package's manifest never has to be copied into
 // RAM as a whole; on the ESP8266 that copy alone could exceed free heap.

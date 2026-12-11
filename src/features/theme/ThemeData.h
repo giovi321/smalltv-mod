@@ -147,17 +147,78 @@ bool readDataValues(Stream& stream, int length, const ThemeDataSource& source, s
 
 // How the theme data fetches ended since boot: how many were refused for lack
 // of memory, and how the last one ended. 4 bytes of RAM. `outcome` is
-// 0 ok, 1 refused, 2 failed (anything else is ignored).
+// 0 ok, 1 refused, 2 failed, 3 no location (a "location" source, and the device
+// has none set), 4 no consent (a "location" source of a theme the user has not
+// allowed to send the location); anything else is ignored.
 struct FetchStats {
   uint16_t refused = 0;
   uint8_t last = 0;   // 0 none yet, else outcome + 1
   void note(int outcome) {
-    if (outcome < 0 || outcome > 2) return;
+    if (outcome < 0 || outcome > 4) return;
     if (outcome == 1 && refused < 65535) ++refused;
     last = uint8_t(outcome + 1);
   }
   bool any() const { return last != 0; }
 };
+
+// ---- the device location in a data URL --------------------------------------
+// A source with `"location": true` has {lat} and {lon} in its URL. Each fetch
+// fills them in with the device location (Settings clock.lat / clock.lon), 2
+// decimals (about 1 km: a weather source needs no more, and the location is
+// personal data on a link that is often plain http), so one theme works
+// anywhere. The saved setting is not rounded: only the text of the URL is. 0,0
+// is "not set" (as for the sun and the radars): no request is made with it.
+enum class UrlFill : uint8_t {
+  Ok,
+  NoLocation,        // the device has no location
+  TooLong,           // the filled URL would be over MaxDataUrl bytes
+  BadPlaceholder,    // a {...} span that is not {lat} or {lon}, or a lone }
+};
+// `v` with 2 decimals into `out` (7 bytes, no NUL): "-90.00". Integer
+// arithmetic, half away from zero, so a host and a chip print the same text and
+// no float formatting code is linked. Returns the length. A value that rounds
+// to zero has no sign.
+inline size_t locationText(float v, char* out) {
+  if (!(v > -999.0f)) v = -999.0f;   // never true for a stored location; also catches NaN
+  if (v > 999.0f) v = 999.0f;
+  const int32_t scaled = static_cast<int32_t>(v * 100.0f + (v < 0 ? -0.5f : 0.5f));
+  const uint32_t u = scaled < 0 ? uint32_t(-scaled) : uint32_t(scaled);
+  const uint32_t whole = u / 100, frac = u % 100;
+  size_t n = 0;
+  if (scaled < 0) out[n++] = '-';
+  if (whole >= 100) out[n++] = char('0' + whole / 100);
+  if (whole >= 10) out[n++] = char('0' + whole / 10 % 10);
+  out[n++] = char('0' + whole % 10);
+  out[n++] = '.';
+  out[n++] = char('0' + frac / 10);
+  out[n++] = char('0' + frac % 10);
+  return n;
+}
+// The device has a location unless both coordinates are 0 ("not set"); one 0 is a place (the equator,
+// the prime meridian). The mode asks this before it makes a request, with no copy of the source.
+inline bool hasLocation(float lat, float lon) { return !(lat == 0.0f && lon == 0.0f); }
+// Replaces every {lat} and {lon} in `url`. On anything but Ok `url` is left as
+// it was.
+inline UrlFill fillLocationUrl(std::string& url, float lat, float lon) {
+  size_t lats, lons;
+  if (!urlPlaceholders(url, lats, lons)) return UrlFill::BadPlaceholder;
+  if (!hasLocation(lat, lon)) return UrlFill::NoLocation;
+  char latText[LocationTextBytes], lonText[LocationTextBytes];
+  const size_t latLen = locationText(lat, latText), lonLen = locationText(lon, lonText);
+  if (url.size() - 5 * (lats + lons) + latLen * lats + lonLen * lons > MaxDataUrl) return UrlFill::TooLong;
+  std::string out;
+  out.reserve(url.size() + (LocationLatBytes - 5) * lats + (LocationLonBytes - 5) * lons);
+  for (size_t i = 0; i < url.size(); ++i) {
+    if (url[i] != '{') out += url[i];
+    else {
+      if (url[i + 1] == 'l' && url[i + 2] == 'a') out.append(latText, latLen);
+      else out.append(lonText, lonLen);
+      i += 4;
+    }
+  }
+  url.swap(out);
+  return UrlFill::Ok;
+}
 
 // One in-flight (or just-completed) fetch, shared between the display loop
 // and whatever actually performs the request -- a FreeRTOS task on ESP32, or
@@ -340,6 +401,17 @@ inline bool fetchDue(uint8_t tries, uint32_t nextMs, uint32_t nowMs) {
 // failures stays.
 inline void fetchStarted(uint8_t& tries) {
   if (tries == 0) tries = 1;
+}
+// A due source is skipped: no request is made (a "location" source whose theme the user has not
+// allowed to send the location, or a device with no location). Nothing failed, so there is nothing to
+// back off from: the count of failures stays where it was (a real failure's 1, 2, 4 and 8 minute steps
+// go on from there), and the source is looked at again after SkipRecheckMs. So the request goes out
+// within seconds of the user's tick or of the location, not after the source's interval. The source
+// counts as started (never "never started" again). Returns the wait in milliseconds.
+constexpr uint32_t SkipRecheckMs = 5000;
+inline uint32_t fetchSkipped(uint8_t& tries) {
+  fetchStarted(tries);
+  return SkipRecheckMs;
 }
 // Failures in a row so far.
 inline uint8_t fetchFailures(uint8_t tries) { return tries == 0 ? 0 : tries - 1; }

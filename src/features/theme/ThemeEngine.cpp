@@ -807,6 +807,12 @@ static const char everyTimeOnly[] PROGMEM = "only for a time.* source";
 static const char showSourceKind[] PROGMEM = "expected a declared data field or a time.* source";
 static const char reservedId[] PROGMEM = "time and device are the names of built-in sources";
 static const char fontNeedsSpec2[] PROGMEM = "needs \"spec\": 2";
+static const char urlOnlyLatLon[] PROGMEM = "only {lat} and {lon} may be used in the URL";
+static const char urlNeedsPlaceholder[] PROGMEM = "\"location\" needs {lat} or {lon} in the URL";
+static const char urlNeedsLocation[] PROGMEM = "add \"location\": true to use {lat} or {lon}";
+static const char urlTooLong[] PROGMEM = "too long once {lat} and {lon} are filled in (at most 200 bytes)";
+static const char urlHostTooLong[] PROGMEM = "the host of a \"location\" source is at most 96 bytes";
+static const char urlHostChars[] PROGMEM = "the host of a \"location\" source has a character that is not allowed in a host name";
 static const char sizeWithFont[] PROGMEM = "not allowed with a font, which sets the size";
 static const char tooManyFonts[] PROGMEM = "expected at most 4 fonts per theme";
 static const char pauseNeedsLoop[] PROGMEM = "only for looping animations";
@@ -1181,7 +1187,8 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
       ThemeDataSource data;
       Fields sf(source, "data[" + std::to_string(t.data.size()) + "]", error);
       int interval = 0;
-      if (!sf.keys("|id|url|interval|insecureTls|fields|") || !sf.text("id", data.id, 32) || !sf.text("url", data.url, 200) || !sf.number("interval", 10, 86400, interval) || !sf.boolean("insecureTls", data.insecureTls, false)) return false;
+      if (!sf.keys("|id|url|interval|insecureTls|location|fields|") || !sf.text("id", data.id, 32) || !sf.text("url", data.url, MaxDataUrl) || !sf.number("interval", 10, 86400, interval) || !sf.boolean("insecureTls", data.insecureTls, false) || !sf.boolean("location", data.location, false)) return false;
+      if (data.location && t.spec < 2) return sf.fail("location", fromFlash(fontNeedsSpec2));
       if (!validId(data.id) || data.id.find('.') != std::string::npos) return sf.fail("id", "use ASCII letters, digits, '-' or '_'");
       if (t.spec >= 2 && (data.id == "time" || data.id == "device")) return sf.fail("id", fromFlash(reservedId));
       // The embedded TLS client cannot validate a server certificate, so an
@@ -1192,6 +1199,21 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
       if (hostStart == 8 && !data.insecureTls) return sf.fail("insecureTls", "set true to acknowledge that HTTPS certificate validation is unavailable");
       size_t hostEnd = data.url.find('/', hostStart);
       if (hostStart == data.url.size() || (hostEnd == hostStart) || (data.url[hostStart] == '?' || data.url[hostStart] == '#')) return sf.fail("url", "URL must include a host");
+      // {lat} and {lon} (the device location, filled in at each fetch) belong to a
+      // source that says so; the width counts each one at its longest value
+      // (-90.00 is 6 bytes, -180.00 is 7). Without the key the URL is read as it always was,
+      // except for the two names that only a "location" source may use.
+      size_t lats, lons;
+      const bool clean = urlPlaceholders(data.url, lats, lons);
+      if (data.location) {
+        if (!clean) return sf.fail("url", fromFlash(urlOnlyLatLon));
+        if (lats + lons == 0) return sf.fail("url", fromFlash(urlNeedsPlaceholder));
+        if (data.url.size() + (LocationLatBytes - 5) * lats + (LocationLonBytes - 5) * lons > MaxDataUrl) return sf.fail("url", fromFlash(urlTooLong));
+        // The theme list shows the host to the user, who decides whether the location may go there.
+        const std::string host = urlHost(data.url);
+        if (host.size() > MaxLocationHost) return sf.fail("url", fromFlash(urlHostTooLong));
+        if (!locationHostChars(host)) return sf.fail("url", fromFlash(urlHostChars));
+      } else if (lats + lons != 0) return sf.fail("url", fromFlash(urlNeedsLocation));
       data.interval = static_cast<uint32_t>(interval);
       data.listIndexes = t.spec >= 2;
       auto fields = source["fields"].as<JsonArrayConst>();

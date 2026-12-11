@@ -23,8 +23,10 @@ struct WiFiClass {
   void hostname(const char*) {}
   int encryptionType(int) { return 0; }
   // Never connected, unless a test sets `connected` (a theme's data fetch
-  // starts only while the Wi-Fi is up).
+  // starts only while the Wi-Fi is up). `up` is the same flag under the name
+  // the location tests use.
   bool connected = false;
+  bool& up = connected;
   int status() { return connected ? WL_CONNECTED : WL_DISCONNECTED; }
 };
 extern WiFiClass WiFi;

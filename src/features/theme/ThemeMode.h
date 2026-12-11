@@ -2,6 +2,7 @@
 #include "config.h"
 #if WITH_THEME
 #include "Mode.h"
+#include "ThemeConsent.h"
 #include "ThemePackage.h"
 #include "ThemeData.h"
 #include "ThemeMargin.h"
@@ -81,11 +82,19 @@ class ThemeMode : public DisplayMode {
   // An install or delete of the theme `id` lets it try again: its pass is
   // forgotten, and the refusal is cleared if it was that theme's. Any other
   // theme's refusal and pass stay (installing an unrelated theme must not turn
-  // the running theme's next reload into a first load).
+  // the running theme's next reload into a first load). The user's switch for the
+  // device location is that theme's too: a package that is installed or removed
+  // is a new one, and asks again.
   void forgetRefusal(const char* id) {
     passedTheme_.forget(id);
     if (refusedId_ == id) { refusal_ = ""; refusedId_ = ""; }
+    locationConsent_.set(id, false);
   }
+  // The theme IDs the user has allowed to send the device location (ThemeConsent.h). A
+  // "location" data source is fetched only for a theme in this set; refreshData() asks it each time
+  // such a source is due, and looks again every 5 s at one it skipped, so a change counts within
+  // seconds.
+  smalltv::LocationConsent& locationConsent() { return locationConsent_; }
   // A new select of `id`: whatever refusal is shown goes (the selection moved
   // on), and the picked theme's next load is a first load.
   void clearRefusal(const char* id) {
@@ -123,7 +132,7 @@ class ThemeMode : public DisplayMode {
 #endif
  private:
   void unload();
-  void refreshData();
+  void refreshData(const Settings& s);
   void acceptSelection(const Settings& s);
   void dropPackage();   // what release() frees: the package, the file and the engine's theme
 #if defined(SMALLTV_FAMILY_ESP8266)
@@ -134,6 +143,7 @@ class ThemeMode : public DisplayMode {
   bool fetchWatched_ = false;   // the first fetched values of this load restarted the watch
   bool refusalPending_ = false;   // a refusal waits for applyRefusal()
 #endif
+  smalltv::LocationConsent locationConsent_;
   smalltv::PendingSelection pending_;
   // Which theme passed its memory check since the boot: a refusal of its
   // reload leaves the settings alone (ThemeRefusal.h). Survives unload().
