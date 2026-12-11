@@ -171,6 +171,66 @@ class C2Rv32imcTest(unittest.TestCase):
         self.assertIn("run: python3 tests/buildflags/check_c2_isa.py .pio/build/smalltv_c2_sdc2/firmware.elf", text)
 
 
+ASSERT_LINE = "CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y"
+
+
+def sdkconfig_lines(section):
+    """The lines of a section's custom_sdkconfig list, comments removed."""
+    lines = uncommented(section).splitlines()
+    out = []
+    inside = False
+    for line in lines:
+        if re.match(r"^custom_sdkconfig\s*=", line):
+            inside = True
+            continue
+        if inside and not line.strip():
+            continue  # a comment line or a blank line inside the list
+        if inside and re.match(r"^\s+\S", line):
+            out.append(line.strip())
+        elif inside:
+            inside = False
+    return out
+
+
+class AssertSilentTest(unittest.TestCase):
+    """A failed assert() in the IDF libraries aborts without its text.
+
+    The two envs with their own custom_sdkconfig set the option; the two that
+    extend them inherit it, so the four ESP32-family images cannot drift."""
+
+    OWN = ("smalltv_c2", "smalltv_esp32")
+    CHILDREN = ("smalltv_c2_sdc2", "smalltv_esp32_wg")
+
+    def test_the_envs_with_their_own_list_set_the_option(self):
+        for name in self.OWN:
+            lines = sdkconfig_lines(envs()[name])
+            self.assertEqual(lines.count(ASSERT_LINE), 1, name)
+
+    def test_the_option_is_not_switched_off_anywhere(self):
+        for name, section in envs().items():
+            lines = sdkconfig_lines(section)
+            self.assertNotIn("CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=n", lines, name)
+            self.assertNotIn("CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE=y", lines, name)
+
+    def test_the_other_envs_do_not_set_it(self):
+        for name, section in envs().items():
+            if name in self.OWN:
+                continue
+            self.assertNotIn("ASSERTIONS_SILENT", uncommented(section), name)
+
+    def test_the_child_envs_inherit_the_list(self):
+        for name in self.CHILDREN:
+            section = envs()[name]
+            self.assertEqual(sdkconfig_lines(section), [], name)
+            self.assertNotRegex(uncommented(section), r"(?m)^custom_sdkconfig\s*=", name)
+        self.assertRegex(envs()["smalltv_c2_sdc2"], r"(?m)^extends\s*=\s*env:smalltv_c2\s*$")
+        self.assertRegex(envs()["smalltv_esp32_wg"], r"(?m)^extends\s*=\s*env:smalltv_esp32\s*$")
+
+    def test_the_helper_reads_a_list_and_ignores_comments(self):
+        section = "custom_sdkconfig =\n\tCONFIG_A=y\n\t; CONFIG_B=y\n\tCONFIG_C=n ; note\n\nother = 1\n"
+        self.assertEqual(sdkconfig_lines(section), ["CONFIG_A=y", "CONFIG_C=n"])
+
+
 class CheckImagesTest(unittest.TestCase):
     def build_dir(self, tmp, standard, noupdate):
         for name, content in (("smalltv", standard), ("smalltv_noupdate", noupdate)):
