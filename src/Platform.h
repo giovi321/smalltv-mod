@@ -63,6 +63,10 @@ static inline PlatformReset platformResetInfo() {
 // extra args exist only so the shared ESP8266 call sites compile here too.
 struct DummySession {};
 using TlsSession = DummySession;
+// The longest a TLS handshake may take before the connect gives up. The core's
+// default is 120 s, all of it on the loop (#223). The ESP8266's BearSSL client
+// is bounded by the HTTP timeout and has no such setting.
+static const unsigned long TLS_HANDSHAKE_TIMEOUT_S = 15;
 static inline SecureClient* platformMakeSecureClient(uint16_t rxBuf,
                                                      TlsSession* session = nullptr,
                                                      uint16_t txBuf = 512,
@@ -70,6 +74,11 @@ static inline SecureClient* platformMakeSecureClient(uint16_t rxBuf,
   (void)rxBuf; (void)session; (void)txBuf; (void)cheapCiphers;
   SecureClient* sc = new SecureClient();
   sc->setInsecure();
+  // The core waits up to 120 s for a handshake by default, and the fetches run
+  // on the loop: a server reply lost during the handshake held the screen and
+  // the web server for two minutes (#223). A full ECDHE handshake takes a few
+  // seconds at most, also on the ESP32-C2.
+  sc->setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
   return sc;
 }
 static inline uint32_t platformMaxFreeBlock() { return ESP.getMaxAllocHeap(); }
