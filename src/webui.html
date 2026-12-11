@@ -143,6 +143,8 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <div style="margin-top:12px"><button class="btn" id="themeUseBtn" onclick="selectTheme()">Use theme</button>
     <button class="btn" onclick="deleteTheme()">Remove</button></div>
    <small class="hint" id="themeDetails"></small>
+   <div id="themeLocationRow" style="display:none;margin-top:8px"><div class="chk"><input id="themeLocation" type="checkbox" onchange="themeLocationChanged()"><label id="themeLocationLabel"></label></div>
+    <small class="hint">The location is personal data. It is sent only after you tick this, and only for this theme; installing the theme again asks again.</small></div>
    <label>Install a theme</label><input id="themeFile" type="file" accept=".stheme">
    <button class="btn" id="themeUploadBtn" onclick="installTheme()">Install .stheme</button>
    <small class="hint" id="themeStatus">Loading themes…</small>
@@ -1139,7 +1141,14 @@ function themeChoiceChanged(){var select=$('themeSelect');if(!select)return;
  var theme=themeEntries.find(function(t){return t.id===select.value});
  $('themeUseBtn').disabled=!theme||theme.valid===false;
  $('themeDetails').textContent=!theme?'No theme selected':(theme.valid===false?'Invalid package: '+(theme.error||'Could not read theme')+' — remove it and install a corrected package.':theme.name+(theme.version?' · '+theme.version:'')+' · '+Math.ceil(theme.bytes/1024)+' KiB');
+ // A theme that sends the device location to a host its author chose: say where, and let the user decide.
+ var hosts=theme&&theme.valid!==false&&theme.locationHosts;
+ $('themeLocationRow').style.display=hosts?'':'none';
+ if(hosts){$('themeLocationLabel').textContent='Send the device location to '+hosts.split(',').join(', ');$('themeLocation').checked=!!theme.locationConsent;$('themeLocation').disabled=false}
 }
+function themeLocationChanged(){var id=$('themeSelect').value;var box=$('themeLocation');var on=box.checked;box.disabled=true;
+ return themeRequest('/api/themes/location',{id:id,allow:on}).then(function(){toast(on?'Location allowed for this theme':'Location switched off for this theme')}).catch(function(e){toast(e.message)})
+  .then(function(){return loadThemes()}).then(function(){$('themeSelect').value=id;themeChoiceChanged()})}
 function loadThemes(){return j('/api/themes').then(function(d){
  var select=$('themeSelect');if(!select)return;select.textContent='';themeEntries=d.themes||[];
  themeEntries.forEach(function(t){var o=document.createElement('option');o.value=t.id;o.textContent=t.valid===false?t.id+' — invalid package':t.name+' — '+t.version;select.appendChild(o)});

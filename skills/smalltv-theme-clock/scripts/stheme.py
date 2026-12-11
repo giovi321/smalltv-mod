@@ -207,6 +207,67 @@ def text_values(layer):
     return list(v.values()) if isinstance(v, dict) else [v]
 
 
+_LOWER = {ord(c): ord(c) + 32 for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'}
+# What the firmware allows in the host of a "location" source: letters, digits, - . _ and the braces of a
+# placeholder, or an IPv6 address in brackets (ThemeEngine.h, locationHostChars).
+LOCATION_HOST_RE = re.compile(r'^(?:[a-z0-9._{}-]*|\[[a-z0-9._{}:-]*\])$')
+
+
+def url_host(url):
+    """The host of a data URL as the TV's theme list shows it: no scheme, user info or port, ASCII
+    lower case. User info is the text before the last `@` of the authority (up to the first `/`,
+    `?` or `#`). An IPv6 address keeps its brackets. '' if the URL is not http(s):// (firmware: urlHost)."""
+    m = re.match(r'https?://', url)
+    if not m:
+        return ''
+    start = m.end()
+    end = next((i for i in range(start, len(url)) if url[i] in '/?#'), len(url))
+    frm = url.rfind('@', start, end) + 1 or start
+    if frm < end and url[frm] == '[':
+        close = url.find(']', frm, end)
+        to = close + 1 if close >= 0 else end
+    else:
+        colon = url.find(':', frm, end)
+        to = colon if colon >= 0 else end
+    return url[frm:to].translate(_LOWER)
+
+
+def location_hosts(theme):
+    """The hosts a theme sends the device location to: the host of each "location" source, in the
+    order of the sources, each once. The TV's theme list shows them and asks the user."""
+    out = []
+    data = theme.get('data') if isinstance(theme, dict) else None
+    for s in data if isinstance(data, list) else []:
+        if isinstance(s, dict) and s.get('location') is True and isinstance(s.get('url'), str):
+            host = url_host(s['url'])
+            if host not in out:
+                out.append(host)
+    return out
+
+
+def url_placeholders(url):
+    """(number of {lat}, number of {lon}, clean) for a data URL. `clean` is False when
+    anything else is in it: another {...} span, an open `{`, or a lone `}`."""
+    lats = lons = 0
+    clean = True
+    i = 0
+    while i < len(url):
+        if url[i] == '}':
+            clean = False
+        elif url[i] == '{':
+            if url.startswith('{lat}', i):
+                lats += 1
+                i += 5
+                continue
+            if url.startswith('{lon}', i):
+                lons += 1
+                i += 5
+                continue
+            clean = False
+        i += 1
+    return lats, lons, clean
+
+
 # --------------------------------------------------------------------------
 # Spec detection
 # --------------------------------------------------------------------------
@@ -215,6 +276,8 @@ def spec2_reasons(theme):
     reasons = []
     own_device = any(isinstance(s, dict) and s.get('id') == 'device' for s in theme.get('data') or [])
     for i, s in enumerate(theme.get('data') if isinstance(theme.get('data'), list) else []):
+        if isinstance(s, dict) and s.get('location') is True:
+            reasons.append(f'data[{i}].location: location')
         for j, f in enumerate(s.get('fields') if isinstance(s, dict) and isinstance(s.get('fields'), list) else []):
             if isinstance(f, dict) and 'decimals' in f:
                 reasons.append(f'data[{i}].fields[{j}].decimals: decimals')
@@ -356,7 +419,7 @@ def validate(theme, assets=None):
             where, what = r.split(': ', 1)
             if what == 'show rules':   # the firmware's own text: layers[N].show: needs "spec": 2
                 fail(f'{where}.show', 'needs "spec": 2')
-            elif what == 'decimals':   # the firmware's own text: data[N].fields[M].decimals: needs "spec": 2
+            elif what in ('decimals', 'location'):   # the firmware's own text: data[N].fields[M].decimals: needs "spec": 2
                 fail(where, 'needs "spec": 2')
             else:
                 fail(where, what + ' needs "spec": 2 (or "spec": "auto")')
@@ -386,7 +449,7 @@ def validate(theme, assets=None):
                 if spec >= 2 and s['id'] in ('time', 'device'):
                     fail(f'{p}.id', 'time and device are the names of built-in sources')
                 own_device = own_device or s['id'] == 'device'
-            if not obj(s, p, ['id', 'url', 'interval', 'insecureTls', 'fields']):
+            if not obj(s, p, ['id', 'url', 'interval', 'insecureTls', 'location', 'fields']):
                 continue
             string(s, 'id', p, 32)
             string(s, 'url', p, 200)
@@ -395,12 +458,31 @@ def validate(theme, assets=None):
                 fail(f'{p}.id', 'use letters, digits, - or _')
             if s.get('insecureTls') is not None and not isinstance(s['insecureTls'], bool):
                 fail(f'{p}.insecureTls', 'expected true or false')
+            if s.get('location') is not None and not isinstance(s['location'], bool):
+                fail(f'{p}.location', 'expected true or false')
             url = s.get('url')
             if isinstance(url, str):
                 if not re.match(r'^https?://[^/?#]', url):
                     fail(f'{p}.url', 'expected an http:// or https:// URL that includes a host')
                 elif url.startswith('https:') and s.get('insecureTls') is not True:
                     fail(f'{p}.insecureTls', 'set to true: HTTPS certificates cannot be verified on the device')
+                # {lat} and {lon}: the device location, filled in at each fetch (firmware: ThemeEngine.cpp)
+                lats, lons, clean = url_placeholders(url)
+                if s.get('location') is True:
+                    if not clean:
+                        fail(f'{p}.url', 'only {lat} and {lon} may be used in the URL')
+                    elif lats + lons == 0:
+                        fail(f'{p}.url', '"location" needs {lat} or {lon} in the URL')
+                    elif nbytes(url) + lats + 2*lons > 200:   # -90.00 (6 bytes) and -180.00 (7) are the longest values, 2 decimals
+                        fail(f'{p}.url', 'too long once {lat} and {lon} are filled in (at most 200 bytes)')
+                    else:   # the theme list shows the host: the user decides whether the location may go there
+                        host = url_host(url)
+                        if nbytes(host) > 96:
+                            fail(f'{p}.url', 'the host of a "location" source is at most 96 bytes')
+                        elif not LOCATION_HOST_RE.match(host):
+                            fail(f'{p}.url', 'the host of a "location" source has a character that is not allowed in a host name')
+                elif lats + lons:
+                    fail(f'{p}.url', 'add "location": true to use {lat} or {lon}')
             fl = s.get('fields')
             if not isinstance(fl, list) or not 1 <= len(fl) <= 8:
                 fail(f'{p}.fields', 'expected 1 to 8 fields')
@@ -1656,6 +1738,10 @@ def cmd_scaffold(a):
 def print_warnings(theme):
     for text in warnings(theme):
         print(f'warning: {text}', file=sys.stderr)
+    hosts = location_hosts(theme)
+    if hosts:   # the TV asks the user, per theme, before it sends the location (ThemeCatalog.h)
+        print(f'note: this theme sends the device location to {", ".join(hosts)}; '
+              'the TV sends nothing until the user switches that on for the theme', file=sys.stderr)
 
 
 def cmd_validate(a):

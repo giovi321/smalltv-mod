@@ -147,6 +147,7 @@ void runFetch(void* parameter) {
 }
 
 const smalltv::FetchStats& themeFetchStats() { return g_fetchStats; }
+void themeFetchNote(int outcome) { g_fetchStats.note(outcome); }
 
 #if defined(SMALLTV_ESP8266)
 // No FreeRTOS on this chip: run the bounded fetch synchronously on the

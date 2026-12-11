@@ -238,11 +238,13 @@ template <class Out> void writeStatusCrash(Out& out, const CrashSnapshot& k) {
 // `,"fetchRefused":N,"fetchLast":"ok|refused|failed"`: how the theme data
 // fetches ended since boot (ThemeData.h, FetchStats). `last` is 0 until the
 // first fetch has ended, and then nothing is written; else 1 ok, 2 refused for
-// memory, 3 failed. Added after the 3.2.1 keys.
+// memory, 3 failed, 4 no location (a "location" source and no device location),
+// 5 no consent (a "location" source of a theme the user has not allowed to send
+// the location). Added after the 3.2.1 keys.
 template <class Out> void writeStatusFetch(Out& out, uint16_t refused, uint8_t last) {
   if (!last) return;
   statusout::member(out, PSTR(",\"fetchRefused\":"), refused);
-  jsonout::raw(out, last == 1 ? PSTR(",\"fetchLast\":\"ok\"") : last == 2 ? PSTR(",\"fetchLast\":\"refused\"") : PSTR(",\"fetchLast\":\"failed\""));
+  jsonout::raw(out, last == 1 ? PSTR(",\"fetchLast\":\"ok\"") : last == 2 ? PSTR(",\"fetchLast\":\"refused\"") : last == 3 ? PSTR(",\"fetchLast\":\"failed\"") : last == 4 ? PSTR(",\"fetchLast\":\"nolocation\"") : PSTR(",\"fetchLast\":\"noconsent\""));
 }
 
 // `,"tlsGate":{"free":N,"block":N,"skipped":N}`: what the TLS heap check

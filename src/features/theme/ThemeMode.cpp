@@ -105,7 +105,16 @@ void ThemeMode::release(uint32_t needFree, uint32_t needLargestBlock) {
 // Collects a finished fetch (if any) and, with at most one request in flight
 // at a time, starts the next source whose interval has elapsed, round-robin
 // over sources so no single slow/failing one starves the others.
-void ThemeMode::refreshData() {
+// A "location" source gets the device location in its URL for this fetch
+// ({lat}, {lon}): written into the request's own copy of the source, which
+// lives until the fetch is collected, so the theme's template stays as it was
+// and no heap outlives the fetch. A sibling of refreshData, with its buffers
+// off the loop stack when it returns (T12/T13). Not Ok: the fetch is not made.
+__attribute__((noinline)) static smalltv::UrlFill fillRequestUrl(smalltv::DataFetch& request, const Settings& s) {
+  if (!request.source.location) return smalltv::UrlFill::Ok;
+  return smalltv::fillLocationUrl(request.source.url, s.clock.lat, s.clock.lon);
+}
+void ThemeMode::refreshData(const Settings& s) {
   const auto& sources = engine_.theme().data;
   // The "<source>.age" values (DataAges): move the ages on, and a fetch that
   // just ended sets or leaves its source's age. millis() only; no wall clock.
@@ -151,10 +160,31 @@ void ThemeMode::refreshData() {
   for (size_t offset = 0; offset < sources.size(); ++offset) {
     size_t i = (dataCursor_ + offset) % sources.size();
     if (!smalltv::fetchDue(dataTries_[i], dataNextMs_[i], millis())) continue;
+    // A "location" source that cannot be fetched now is skipped here, before the request exists
+    // (no copy of the source, no heap): the user has not allowed the theme to send the device
+    // location, or the device has none. The consent is asked first, and the location is not
+    // read without it. No request is made and the old values stay. It is no failed fetch (no
+    // 1, 2, 4, 8 minute steps, the count of failures is not touched): the source is looked at
+    // again soon, so the request goes out within seconds of the tick or of the location. The
+    // status says "noconsent" or "nolocation". The scan goes on to the next source.
+    if (sources[i].location) {
+      const bool noConsent = !locationConsent_.allowed(loadedId_.c_str());
+      if (noConsent || !smalltv::hasLocation(s.clock.lat, s.clock.lon)) {
+        themeFetchNote(noConsent ? 4 : 3);
+        dataNextMs_[i] = millis() + smalltv::fetchSkipped(dataTries_[i]);
+        continue;
+      }
+    }
     auto request = dataRequests_.start(sources[i], i);
     // A fetch refused for lack of memory counts as a failure: it ends here and
     // the take() above collects it on the next call.
-    if (!startThemeDataFetch(request)) request->finish(false);
+    // A URL that cannot be filled (too long, a bad placeholder) is a failed fetch too: the
+    // status says "failed", the retry steps apply.
+    const smalltv::UrlFill fill = fillRequestUrl(*request, s);
+    if (fill != smalltv::UrlFill::Ok) {
+      themeFetchNote(2);
+      request->finish(false);
+    } else if (!startThemeDataFetch(request)) request->finish(false);
     smalltv::fetchStarted(dataTries_[i]);
     dataCursor_ = (i + 1) % sources.size();
     break;
@@ -373,7 +403,7 @@ void ThemeMode::service(const Settings& s) {
     }
     return;
   }
-  refreshData();
+  refreshData(s);
   tm t{};
   bool valid = clockNow(t);
   Panel panel;
