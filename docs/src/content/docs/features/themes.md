@@ -241,7 +241,7 @@ that names a long string or a list. The reply's root must be a JSON object or
 a list: anything else (`"x"`, `42`, an error page) is refused and the source
 keeps its old values. Firmware before v3.8.0 accepted such a reply, with every field showing `--`.
 `/api/status` reports `fetchRefused` (fetches refused for memory since boot,
-on every board) and `fetchLast` (`ok`, `refused` or `failed`) once a fetch has
+on every board) and `fetchLast` (`ok`, `refused`, `failed`, `nolocation` or `noconsent`) once a fetch has
 ended.
 When a value changes, only text whose rendered content changed is repainted,
 including the area needed to erase its previous contents.
@@ -297,6 +297,79 @@ object, so a digit part in a spec 2 theme keeps the whole parent in the parse,
 and a path such as `stats.3` into a large object keyed `"0"` to `"40"` can pass
 the parse limit and refuse the fetch. List indexes need firmware v3.10.0 or later; firmware up to v3.9.0
 shows `--` for such a field.
+
+#### The device location in a URL (spec 2)
+
+A source with `"location": true` may use `{lat}` and `{lon}` in its `url`. At each
+fetch the firmware puts the device location there (the one set under **Clock & night
+mode**, which the sun dimming and the radars use too), as a decimal number with 2
+places, a `-` for south or west: `51.50`, `-33.75`. So one theme works anywhere
+without being repacked:
+
+```json
+{"id": "weather", "interval": 900, "insecureTls": true, "location": true,
+ "url": "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m&timezone=auto",
+ "fields": [{"id": "temp", "path": "current.temperature_2m"}]}
+```
+
+- Only `{lat}` and `{lon}` exist. Any other `{...}`, a `{` that is not closed or a lone
+  `}` in the URL of such a source is refused. There is no `{tz}`; Open-Meteo's
+  `timezone=auto` does the same job.
+- `location` needs `"spec": 2` and at least one placeholder in the URL. Without
+  `"location": true`, `{lat}` and `{lon}` in a URL are refused (a URL without the
+  key is read as before, apart from these two names).
+- The URL is at most 200 bytes after it is filled in. The package check counts
+  `{lat}` as 6 bytes and `{lon}` as 7 (`-90.00`, `-180.00`), so a URL that is
+  accepted fits for every place.
+- The location goes out with 2 decimals (about 1 km). A weather source needs no more, and 4
+  decimals (about 10 m) can name a house, in a link that is often plain `http://`. The
+  rounding is half away from zero, and a place never prints as `-0.00`. Only the URL text is
+  rounded: the saved setting keeps its decimals. A place near 0, 0 still counts as set (`0.00`).
+- A changed location is used by the next fetch of the source; the theme is not reloaded.
+- With no location set (latitude and longitude both 0) no request is made and the
+  old values stay. This is not a failed fetch, so it has no 1, 2, 4 and 8 minute
+  steps: the source is looked at again every 5 seconds, and the request goes out
+  within seconds of the location being set. `/api/status` shows
+  `"fetchLast":"nolocation"`.
+- A firmware without this feature refuses the whole theme (`data[0]` has an
+  unknown key `location`) rather than sending `{lat}` as text. The feature
+  needs the first release after v3.17.0.
+- The host of such a source (the part of the URL after the scheme, without user info and port)
+  is at most 96 bytes and holds only letters, digits, `-`, `.`, `_` (or an IPv6 address in `[ ]`).
+  The device shows the host to the user, see below.
+
+**The user decides, per theme.** The location is personal data, and the author of a theme
+picks the server it goes to. So a theme with a `"location": true` source sends nothing until
+the user has switched that on for that theme:
+
+- In the web page, the theme list says **"Send the device location to `<host>`"** with a box,
+  off by default. `GET /api/themes` has `locationHosts` (the hosts of the location sources,
+  separated by a comma, each once) and `locationConsent` (`true` or `false`) for such a theme,
+  and neither key for any other.
+- Switch it on or off with `POST /api/themes/location`, JSON `{ "id": "...", "allow": true }`.
+  The same login and Host/Origin check as the other theme routes. Switching on reads the
+  package (`404` if it is not installed, `400` if it is invalid or has no location source,
+  `503` when there is not enough memory to read it: try again); switching off needs no
+  memory and always works.
+- Without the switch the fetch is skipped as with no location set: no request is made, the old
+  values stay, and `/api/status` shows `"fetchLast":"noconsent"`. This is checked before the
+  location is read, so a device with no location set says `noconsent` too. A skip is not a
+  failed fetch (no 1, 2, 4 and 8 minute steps, and the count of a source that really failed
+  is not touched): the source is looked at again every 5 seconds, so switching it on brings
+  the request within seconds, not after the source's interval.
+- `fetchLast` is how the last fetch or skip of any source of the theme ended. While one source
+  is skipped it says `noconsent` or `nolocation`, except for the moment after another source
+  of the theme has fetched.
+- A change counts at the next look, within 5 seconds. A fetch that is already running when the
+  switch goes off is not cut; it ends by itself.
+- **A new install asks again**: installing a theme (an ID can only be installed again after
+  it was removed), and removing it, clear its switch. Switching on is never copied from a
+  settings export or import (`/api/export`, `/api/import`): it is not part of the settings.
+- The switch is kept with the list of installed themes. If that list is lost and written
+  again from the packages, the switches are off; it can be lost, it cannot turn itself on.
+  A factory reset does not remove installed themes, and so not their switches (the
+  location is gone with it, so nothing is sent).
+- The list shows the hosts of the URLs in the package, as the author wrote them.
 
 URLs must use `http://` or `https://`. Because
 this path cannot validate server certificates, an HTTPS source must explicitly
@@ -1392,6 +1465,7 @@ upload callbacks. Responses are JSON; failures contain `error`.
 | `POST /api/themes/install` | One multipart file; returns `201` and `{ "id": "..." }` |
 | `POST /api/themes/select` | JSON `{ "id": "..." }`; validates, saves, activates, starts NTP |
 | `POST /api/themes/delete` | JSON `{ "id": "..." }`; rejects deletion of a valid active theme; permits removal of a corrupt selected package |
+| `POST /api/themes/location` | JSON `{ "id": "...", "allow": true }` or `false`; the user's switch for a theme that sends the device location (see [the device location](#the-device-location-in-a-url-spec-2)); `GET /api/themes` shows it as `locationHosts` and `locationConsent` |
 
 Invalid uploads return 400; duplicate IDs and valid active-theme deletion return 409; missing
 themes return 404. `POST /api/themes/select` answers a package that fails to load
