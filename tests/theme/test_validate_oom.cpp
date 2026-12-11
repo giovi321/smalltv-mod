@@ -5,8 +5,17 @@
 // What the firmware does with a failed allocation: ArduinoJson takes malloc()'s null and reports "NoMemory", a
 // text that isMemoryError() knows (so the select answers 503 and the list marks the theme unchecked); a failed
 // operator new aborts and the device restarts (the ESP8266 core, and every board with -fno-exceptions). A test
-// build makes the same split: a failed operator new ends the child with code 77. So for every allocation k:
-//   - the child must not die any other way (no signal, no other exit code);
+// build makes the same split: a failed operator new ends the child with code 77.
+//
+// What a failure point is: a malloc, or a realloc that needs a bigger block. A realloc to a size that fits the old block
+// (a shrink) never fails here: it goes to the real realloc, which does it in place. That is what a real allocator does
+// (it practically never fails a shrink), and ArduinoJson 7.4.3 relies on it: StringBuilder::save() asserts "realloc to
+// smaller can't fail" and, with asserts off, writes through the null pointer a failed shrink gives it (StringPool::add()).
+// An earlier version of this test failed every call, shrinks too, and 976 of its 2,805 failure points ended in that
+// crash; its comment blamed the failed allocation of a string. The measurement (cloud-results/ajson-shrink) is: a failed
+// string allocation (malloc or growing realloc) answers NoMemory, only a failed shrink crashes, and with no shrink
+// failing no child dies by a signal. Reported to ArduinoJson as issue #2236. So for every failure point k:
+//   - the child must not die any other way (no signal, no other exit code), for validate() and for load() alike;
 //   - if it gets an answer, the answer is the right one (Ok), or a memory error: never "invalid package", never
 //     "ID does not match", for a package that is valid;
 //   - and the number of allocations that end in an abort is counted for validate() and for load(), over the same
@@ -30,7 +39,7 @@
 #include <unistd.h>
 using namespace smalltv;
 
-static size_t allocations = 0, failAt = 0;   // calls of malloc/realloc counted since `counting`; the one that fails
+static size_t allocations = 0, failAt = 0;   // failure points counted since `counting`; the one that fails
 static bool counting = false;
 extern "C" {
 void* __real_malloc(size_t);
@@ -41,8 +50,12 @@ void* __wrap_malloc(size_t n) {
   return __real_malloc(n);
 }
 void __wrap_free(void* p) { __real_free(p); }
+// A realloc to a size that fits the old block (a shrink, or no change) is not a failure point: it is passed on to the real
+// realloc, which does it in place and cannot fail it. A realloc that grows the block can fail, and when it does the old
+// block stays valid, as with a real realloc. Why shrinks are left out: see the header.
 void* __wrap_realloc(void* p, size_t n) {
-  if (counting && ++allocations == failAt) return nullptr;   // the old block stays valid, as with a real realloc
+  const bool shrink = p && n <= malloc_usable_size(p);
+  if (counting && !shrink && ++allocations == failAt) return nullptr;
   return __real_realloc(p, n);
 }
 }
@@ -163,15 +176,17 @@ int main(int argc, char** argv) {
     // The outcomes are all there is: nothing was called invalid, no wrong ID (checked above, as they happen).
     for (Which which : {Select, Inspect, Load})
       CHECK(memory[which] + aborted[which] + accepted[which] + died[which] == calls[which], "%s: the outcomes do not add up", argv[i]);
-    // A failed allocation that ends the process is not new: ArduinoJson 7.4.3 dereferences a null node in
-    // StringPool::add() when the allocation of a string fails, in the first pass over the manifest, which load()
-    // and validate() share (run with TRACE=1 to see where each one dies). The check keeps to what it can promise:
-    // it is no worse a place to run out of memory than the load it stands for. It makes no more allocations, and
-    // not more of them end in a restart (an operator new that fails) or in that crash.
+    // The check is no worse a place to run out of memory than the load it stands for: it makes no more allocations,
+    // and not more of them end in a restart (an operator new that fails). No allocation ends in a signal, for any of
+    // the three (checked below; run with TRACE=1 to see where a child dies, if one ever does).
     CHECK(calls[Select] <= calls[Load], "%s: validate makes %zu allocations, load %zu", argv[i], calls[Select], calls[Load]);
     CHECK(aborted[Select] <= aborted[Load], "%s: %zu allocations of validate abort when they fail, %zu of load", argv[i], aborted[Select], aborted[Load]);
     CHECK(died[Select] <= died[Load], "%s: %zu allocations of validate end in a crash when they fail, %zu of load", argv[i], died[Select], died[Load]);
     CHECK(died[Inspect] <= died[Load] && aborted[Inspect] <= aborted[Load], "%s: the list check is worse than load", argv[i]);
+    // No failure point of any of the three ends in a signal (a real bug if one does: stop and trace it).
+    for (Which which : {Select, Inspect, Load})
+      CHECK(died[which] == 0, "%s, %s: %zu of %zu failing allocations end in a signal", argv[i],
+            which == Select ? "validate (select)" : which == Inspect ? "validate (list)" : "load", died[which], calls[which]);
     // And every other failed allocation of the check is a memory error that isMemoryError() knows (select answers 503,
     // the list marks the theme unchecked), or leaves the answer right: memory[] counts exactly those.
     CHECK(memory[Select] > 0 && memory[Inspect] > 0, "%s: no allocation gave a memory error", argv[i]);

@@ -46,6 +46,7 @@ static size_t charge(void* p) { return p ? (malloc_usable_size(p) + 4 + 7) / 8 *
 extern "C" {
 void* __real_malloc(size_t);
 void __real_free(void*);
+void* __real_realloc(void*, size_t);
 void* __wrap_malloc(size_t n) {
   if (!counting) return __real_malloc(n);
   void* p = __real_malloc(n);
@@ -72,8 +73,18 @@ void* __wrap_realloc(void* p, size_t n) {
     return q;
   }
   if (!p) return __wrap_malloc(n);
+  // A shrink (a size that fits the old block) never fails: it goes to the real realloc, which does it in place, as a real
+  // allocator does. ArduinoJson 7.4.3 relies on that (StringBuilder::save(): "realloc to smaller can't fail") and writes
+  // through a null pointer when it does fail (StringPool::add(); ArduinoJson issue #2236). With the shrink as a second
+  // block under the cap, 90 of 565 children were killed by a signal (SIGSEGV).
+  if (n <= malloc_usable_size(p)) {
+    const size_t before = charge(p);
+    void* q = __real_realloc(p, n);
+    if (q) live = live - before + charge(q);
+    return q;
+  }
   // The device's realloc may grow in place; this one always allocates the new
-  // block while the old one is still held, which is the stricter reading.
+  // block while the old one is still held, which is the stricter reading (for a grow).
   void* q = __real_malloc(n);
   if (q && live + charge(q) > cap) {
     __real_free(q);
@@ -216,6 +227,18 @@ static void onSegv(int) {
   _exit(139);
 }
 
+// The children that were started, and how many of them were killed by a signal (the handler above gives 139 for a SIGSEGV).
+// The first few are printed with the stack the child wrote.
+static size_t children = 0, deaths = 0;
+static int noteChild(int code, const char* what, const char* path, size_t limit, const std::string& out) {
+  ++children;
+  if (code > 128) {
+    ++deaths;
+    if (deaths <= 3) printf("child killed by signal %d: %s, %s, cap %zu B:\n%s\n", code - 128, what, path, limit, out.c_str());
+  }
+  return code;
+}
+
 static int runChild(const char* self, const char* path, bool running, size_t limit, std::string& out) {
   char capText[32];
   snprintf(capText, sizeof capText, "%zu", limit);
@@ -237,7 +260,7 @@ static int runChild(const char* self, const char* path, bool running, size_t lim
   close(pipefd[0]);
   int status = 0;
   waitpid(pid, &status, 0);
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  return noteChild(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), "verdict", path, limit, out);
 }
 
 // One selectCase() in a child. The answer is in `out`; the exit code is the
@@ -263,7 +286,7 @@ static int runSelect(const char* self, const char* path, const char* id, size_t 
   close(pipefd[0]);
   int status = 0;
   waitpid(pid, &status, 0);
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  return noteChild(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), "select", path, limit, out);
 }
 
 static int failures = 0;
@@ -522,6 +545,9 @@ int main(int argc, char** argv) {
   testCouldNotCheck(argv[0]);
   testSelect(argv[0]);
   testWiring();
+  // No child, at any cap, ends in a signal (the sweeps above let an abort, exit code 77, pass: that is the device's restart).
+  printf("children: %zu, killed by a signal: %zu\n", children, deaths);
+  CHECK(deaths == 0, "%zu of %zu children were killed by a signal", deaths, children);
   if (failures) { printf("test_load_oom: %d FAILED\n", failures); return 1; }
   printf("test_load_oom: all checks passed\n");
   return 0;
