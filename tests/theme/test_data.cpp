@@ -202,6 +202,52 @@ static void testDataAges(const char* wiringFile) {
     assert(collectFetch(update, a, all) && all.size() == 2 && all[0].value == "23" && a.minutes(0) == 0);
   }
 
+  // collectFetch also says whether a text differs: a new key, or a known key with another text. The
+  // engine is told about the values only then (ThemeMode::refreshData); what collectFetch returns,
+  // true after any success, is what the margin watch looks at, and it does not change. The out
+  // parameter is set either way (a caller's old value does not leak through), and is optional.
+  {
+    const std::vector<ThemeDataSource> one = {sourceNamed("w")};
+    std::vector<ThemeValue> all;
+    DataAges a;
+    a.reset(1);
+    a.tick(0);
+    // One fetch of the source with the given values; the result and `differs`, started from `initial`.
+    struct Outcome { bool returned, differs; };
+    const auto fetch = [&](const std::vector<ThemeValue>& values, bool ok, bool initial) {
+      DataFetch f(one[0], 0);
+      f.values = values;
+      f.finish(ok);
+      Outcome o{false, initial};
+      o.returned = collectFetch(f, a, all, &o.differs);
+      return o;
+    };
+    const auto expect = [&](const char* what, Outcome got, bool returned, bool differs) {
+      if (got.returned != returned || got.differs != differs)
+        fprintf(stderr, "collectFetch (%s): returned %d, differs %d; expected %d, %d\n", what, got.returned, got.differs, returned, differs);
+      assert(got.returned == returned && got.differs == differs);
+    };
+    for (bool initial : {false, true}) {
+      all.clear();
+      expect("a new key", fetch({{"w.t", "21"}}, true, initial), true, true);
+      expect("the same text", fetch({{"w.t", "21"}}, true, initial), true, false);       // a success, and no text differs
+      expect("another text", fetch({{"w.t", "22"}}, true, initial), true, true);
+      assert(all.size() == 1 && all[0].value == "22");
+      expect("a reply with no value", fetch({}, true, initial), true, false);
+      expect("a failure with values", fetch({{"w.t", "99"}, {"w.u", "1"}}, false, initial), false, false);
+      assert(all.size() == 1 && all[0].value == "22");
+      expect("one known and one new key", fetch({{"w.t", "22"}, {"w.u", "5"}}, true, initial), true, true);
+      expect("two known keys, the same texts",fetch({{"w.t", "22"}, {"w.u", "5"}}, true, initial), true, false);
+      expect("the text with a trailing space", fetch({{"w.t", "22 "}}, true, initial), true, true);
+      assert(all.size() == 2 && all[0].value == "22 " && all[1].value == "5");
+    }
+    // The optional parameter: the same merge without it.
+    DataFetch plain(one[0], 0);
+    plain.values.push_back({"w.t", "23"});
+    plain.finish(true);
+    assert(collectFetch(plain, a, all) && all[0].value == "23");
+  }
+
   // The device-only part (ThemeMode.cpp) cannot run here, so check that it is
   // wired as above: the ages move on first, a finished fetch goes through
   // collectFetch, the values are published after it, and a new theme (or an
@@ -213,9 +259,11 @@ static void testDataAges(const char* wiringFile) {
     text << in.rdbuf();
     const std::string code = text.str();
     const size_t tick = code.find("dataAges_.tick(millis());");
-    const size_t collect = code.find("changed = smalltv::collectFetch(*result, dataAges_, dataValues_);");
-    const size_t publish = code.find("if (dataAges_.publish(sources, dataValues_)) changed = true;");
-    const size_t set = code.find("if (changed) engine_.setValues(dataValues_);");
+    // The merge goes straight into the engine's own list (the one copy of the values), and `differs`
+    // says whether a text is new or changed.
+    const size_t collect = code.find("changed = smalltv::collectFetch(*result, dataAges_, engine_.editValues(), &differs);");
+    const size_t publish = code.find("if (dataAges_.publish(sources, engine_.editValues())) changed = differs = true;");
+    const size_t set = code.find("if (differs) engine_.valuesEdited();");
     assert(tick != std::string::npos && collect != std::string::npos && publish != std::string::npos && set != std::string::npos);
     assert(tick < collect && collect < publish && publish < set);
     assert(code.find("dataAges_.tick(") == tick && code.find("dataAges_.tick(", tick + 1) == std::string::npos);
@@ -223,12 +271,29 @@ static void testDataAges(const char* wiringFile) {
     assert(code.find("dataAges_.reset(theme.data.size(), theme.spec >= 2);") != std::string::npos);
     assert(code.find("dataAges_.reset(0);") != std::string::npos);
     // The reset for a new theme sits with the other data state that a new theme clears.
-    const size_t clearValues = code.find("dataValues_.clear();\n        // Only a spec 2 theme can use \"<source>.age\"; a spec 1 theme gets none.\n        dataAges_.reset(");
+    const size_t clearValues = code.find("engine_.dropValues();\n        // Only a spec 2 theme can use \"<source>.age\"; a spec 1 theme gets none.\n        dataAges_.reset(");
     assert(clearValues != std::string::npos);
-    // The values are not handed over every frame, only when they changed.
-    const std::string guarded = "if (changed) engine_.setValues(dataValues_);";
-    assert(code.find("engine_.setValues(dataValues_);", set + guarded.size()) != std::string::npos);   // the load's own call
-    assert(code.find("engine_.setValues(dataValues_);") == set + 13);                      // none before the guarded one
+    // The engine is told only when a text changed, not every frame and not after any success: the call
+    // behind `differs` is the one call there is. The load does not tell it again of the values a released
+    // theme kept: Engine::setTheme() makes the first update() a full one, which reads every value
+    // (testSetThemeShowsTheKeptValues, and testAReloadDrawsTheKeptValuesInItsFirstFrame of the mode-flow test).
+    assert(code.find("engine_.valuesEdited();") == set + 13);                 // the guarded call is the first there is
+    assert(code.find("engine_.valuesEdited();", set + 14) == std::string::npos);   // and there is no second
+    assert(code.find("if (changed) engine_") == std::string::npos);
+    // One list: ThemeMode holds none of its own, and hands the engine no copy of any.
+    assert(code.find("dataValues_") == std::string::npos);
+    assert(code.find("setValues(") == std::string::npos);
+    // The exact reserve is made once: where a fetch is taken in, for a success that brings values, and
+    // with the slots the theme can fill. Not at load time (a block made then is held from the first
+    // frame on), not for a fetch that failed, and nowhere else.
+    const size_t reserve = code.find(".reserve(");
+    assert(reserve != std::string::npos && code.find(".reserve(", reserve + 1) == std::string::npos);
+    assert(code.find("list.reserve(slots);") != std::string::npos && code.find("list.reserve(slots);") == reserve - 4);
+    assert(code.find("if (list.capacity() < slots) list.reserve(slots);") == reserve - 4 - std::string("if (list.capacity() < slots) ").size());
+    const size_t gate = code.find("if (result->success && !result->values.empty()) {");
+    const size_t slotCount = code.find("smalltv::fetchedValueSlots(sources, engine_.theme().spec >= 2)");
+    assert(gate != std::string::npos && slotCount != std::string::npos && gate < slotCount && slotCount < reserve && reserve - gate < 400);
+    assert(code.find("dataRequests_.take()") < gate && gate < collect);
   }
 
   // Out of range indexes are ignored (a stale result of an older theme).
@@ -265,6 +330,251 @@ static size_t newsDuringIdlePublish(const char* id, int calls) {
   const size_t used = g_news.load() - before;
   assert(valueOf(values, (std::string(id) + ".age").c_str()) && ages.minutes(0) == 0);
   return used;
+}
+// The engine holds the one list of fetched values. The firmware edits it in place
+// (Engine::editValues(): ThemeMode::refreshData merges a fetch and the ages into it) and
+// then says so (valuesEdited()); update() resolves the bindings and expands the texts again
+// only after that. Without it nothing is looked at, which is also why a fetch that brings
+// the same texts does no work (no allocation).
+static void testEditedValues() {
+  const char* json = R"({"spec":1,"theme":{"id":"edit","name":"Edit","author":"Me","version":"1"},"display":{"width":240,"height":240,"background":"#000000"},)"
+    R"("data":[{"id":"w","url":"http://example.test/w.json","interval":60,"fields":[{"id":"t","path":"t"}]}],"layers":[)"
+    R"({"id":"label","type":"text","x":4,"y":4,"value":"{w.t}","size":12,"color":"#ffffff"},)"
+    R"({"id":"long","type":"text","x":4,"y":30,"value":"{w.t} 0123456789 0123456789","size":12,"color":"#ffffff"},)"
+    R"({"id":"bar","type":"shape","shape":"rectangle","x":20,"y":120,"width":10,"height":18,"fill":"#00ff00","bind":{"width":{"source":"w.t","input":[0,50],"output":[0,100]}}}]})";
+  Theme theme;
+  std::string error;
+  assert(parseTheme(json, theme, error));
+  Engine engine;
+  engine.setTheme(theme, 0);
+  engine.update(0, nullptr);
+  assert(engine.values().empty() && engine.states()[0].text == "--");
+  // A value added in place and announced: the texts and the bar show it.
+  engine.editValues().push_back({"w.t", "25"});
+  engine.valuesEdited();
+  assert(!engine.update(1, nullptr).empty());
+  assert(engine.states()[0].text == "25" && engine.states()[1].text == "25 0123456789 0123456789" && engine.states()[2].resolved.width == 50);
+  // A text changed in place and announced: the same.
+  engine.editValues()[0].value = "10";
+  engine.valuesEdited();
+  assert(!engine.update(2, nullptr).empty());
+  assert(engine.states()[0].text == "10" && engine.states()[2].resolved.width == 20);
+  // Announced with the same texts, or not announced at all: nothing is drawn, and a frame that
+  // was not announced allocates nothing (the long text would be built again if it were looked at).
+  engine.valuesEdited();
+  assert(engine.update(3, nullptr).empty());
+  size_t before = g_news.load();
+  engine.valuesEdited();
+  engine.update(4, nullptr);
+  const size_t announced = g_news.load() - before;
+  before = g_news.load();
+  assert(engine.update(5, nullptr).empty());
+  const size_t quiet = g_news.load() - before;
+  if (announced == 0 || quiet != 0) fprintf(stderr, "update after valuesEdited(): %zu allocations; with nothing announced: %zu\n", announced, quiet);
+  assert(announced > 0 && quiet == 0);
+  // An edit that is not announced is not looked at: the text stays until the engine is told.
+  engine.editValues()[0].value = "40";
+  assert(engine.update(6, nullptr).empty() && engine.states()[0].text == "10");
+  engine.valuesEdited();
+  assert(!engine.update(7, nullptr).empty() && engine.states()[0].text == "40" && engine.states()[2].resolved.width == 80);
+  // setValues() still gives a whole set, and the engine's list is that set.
+  engine.setValues({{"w.t", "7"}});
+  assert(engine.values().size() == 1 && engine.values()[0].value == "7");
+  assert(!engine.update(8, nullptr).empty() && engine.states()[0].text == "7");
+  // An identical whole set is a no-op (the base's rule for setValues, which stays): nothing is looked
+  // at, so the long text is not built again (no allocation) and nothing is drawn.
+  std::vector<ThemeValue> identical = engine.values();
+  before = g_news.load();
+  engine.setValues(std::move(identical));
+  const bool drawnAgain = !engine.update(10, nullptr).empty();
+  const size_t identicalAllocations = g_news.load() - before;
+  if (drawnAgain || identicalAllocations != 0) fprintf(stderr, "an identical setValues(): drawn %d, %zu allocations\n", int(drawnAgain), identicalAllocations);
+  assert(!drawnAgain && identicalAllocations == 0);
+  // dropValues() empties the list and gives its block back (clear() keeps it), and tells the engine:
+  // the texts go back to "--" and the bar to its own width.
+  engine.editValues().reserve(16);
+  assert(engine.values().capacity() >= 16);
+  engine.dropValues();
+  assert(engine.values().empty() && engine.values().capacity() == 0);
+  assert(!engine.update(11, nullptr).empty() && engine.states()[0].text == "--" && engine.states()[2].resolved.width == 10);
+  std::cout << "engine edited values tests passed\n";
+}
+// dropValues() raises the engine's flag only when the list had a value to lose. An empty list that is
+// dropped (a theme with no data, or one whose fetches all failed, then a switch) changes no text, so the
+// next update() must not resolve and expand every layer again. The block is given back in every case,
+// also when the list is empty but still holds slots (a reserve that no value followed). A flag that was
+// already raised stays raised. The last part measures the sequence the firmware runs (ThemeMode::unload):
+// drop, empty theme, the next theme, its first update; that update is a full one anyway.
+static size_t updateCost(Engine& engine, uint32_t now, bool* drawn = nullptr) {
+  const size_t before = g_news.load();
+  const bool any = !engine.update(now, nullptr).empty();
+  if (drawn) *drawn = any;
+  return g_news.load() - before;
+}
+static void testDropValuesWhenEmpty() {
+  const char* json = R"({"spec":1,"theme":{"id":"drop","name":"Drop","author":"Me","version":"1"},"display":{"width":240,"height":240,"background":"#000000"},)"
+    R"("data":[{"id":"w","url":"http://example.test/w.json","interval":60,"fields":[{"id":"t","path":"t"}]}],"layers":[)"
+    R"({"id":"label","type":"text","x":4,"y":4,"value":"{w.t}","size":12,"color":"#ffffff"},)"
+    R"({"id":"long","type":"text","x":4,"y":30,"value":"{w.t} 0123456789 0123456789","size":12,"color":"#ffffff"}]})";
+  Theme theme;
+  std::string error;
+  assert(parseTheme(json, theme, error));
+  // An empty list with no block: the drop is no change. The next update() allocates nothing and draws nothing.
+  {
+    Engine engine;
+    engine.setTheme(theme, 0);
+    engine.update(0, nullptr);
+    assert(updateCost(engine, 1) == 0);                       // an idle frame costs nothing (the reference)
+    engine.dropValues();
+    bool drawn = true;
+    const size_t cost = updateCost(engine, 2, &drawn);
+    if (cost != 0 || drawn) fprintf(stderr, "dropValues() on an empty list: next update() %zu allocations, drawn %d\n", cost, int(drawn));
+    assert(cost == 0 && !drawn);
+    assert(engine.values().empty() && engine.values().capacity() == 0);
+  }
+  // An empty list that still holds slots (reserved, nothing followed): the block is given back, and still no pass.
+  {
+    Engine engine;
+    engine.setTheme(theme, 0);
+    engine.update(0, nullptr);
+    engine.editValues().reserve(16);
+    assert(engine.values().empty() && engine.values().capacity() >= 16);
+    engine.dropValues();
+    const size_t slots = engine.values().capacity();
+    if (slots != 0) fprintf(stderr, "dropValues() on an empty list with a block: %zu slots left\n", slots);
+    assert(slots == 0);
+    const size_t cost = updateCost(engine, 1);
+    if (cost != 0) fprintf(stderr, "dropValues() on an empty list with a block: next update() %zu allocations\n", cost);
+    assert(cost == 0);
+  }
+  // A list with a value: the drop is a change (the texts go back to "--").
+  {
+    Engine engine;
+    engine.setTheme(theme, 0);
+    engine.update(0, nullptr);
+    engine.editValues().push_back({"w.t", "25"});
+    engine.valuesEdited();
+    assert(!engine.update(1, nullptr).empty() && engine.states()[0].text == "25");
+    engine.dropValues();
+    assert(engine.values().empty() && engine.values().capacity() == 0);
+    assert(!engine.update(2, nullptr).empty() && engine.states()[0].text == "--");
+  }
+  // A flag that was already raised (an edit announced, the list empty again) stays raised by an empty drop.
+  {
+    Engine engine;
+    engine.setTheme(theme, 0);
+    engine.update(0, nullptr);
+    engine.valuesEdited();
+    engine.dropValues();
+    const size_t cost = updateCost(engine, 1);
+    if (cost == 0) fprintf(stderr, "a raised flag was lowered by dropValues() on an empty list\n");
+    assert(cost > 0);
+    assert(updateCost(engine, 2) == 0);                       // and it is used up by that one pass
+  }
+  // The firmware's order (ThemeMode::unload, then the next load): drop, the empty theme, the next theme, its first update.
+  // Measured: the allocations of that first update, with an empty drop before it and without. They are the same,
+  // because setTheme() makes the first update a full one and that one lowers the flag. So the empty drop never cost
+  // a pass at the next theme's first update; the saving of the change is for an update() with no setTheme() between.
+  {
+    Engine plain, dropped;
+    plain.setTheme(Theme{}, 0);
+    plain.update(0, nullptr);
+    dropped.setTheme(Theme{}, 0);
+    dropped.update(0, nullptr);
+    dropped.dropValues();
+    dropped.setTheme(Theme{}, 1);
+    plain.setTheme(theme, 2);
+    dropped.setTheme(theme, 2);
+    const size_t plainFirst = updateCost(plain, 3), droppedFirst = updateCost(dropped, 3);
+    const size_t plainSecond = updateCost(plain, 4), droppedSecond = updateCost(dropped, 4);
+    std::cout << "measured: first update of the next theme " << plainFirst << " allocations without an empty drop before, "
+              << droppedFirst << " with one; the update after it " << plainSecond << " and " << droppedSecond << "\n";
+    assert(plainFirst == droppedFirst && plainSecond == 0 && droppedSecond == 0);
+  }
+  std::cout << "drop values when empty tests passed\n";
+}
+// A released theme keeps the engine's list (ThemeMode::dropPackage), and the reload sets the theme again
+// with those values in place. Nothing announces them (no valuesEdited()): the first update() after
+// setTheme() is a full one, so it draws every layer from them, whatever it was told. Without that full
+// update the reload would show the placeholders until the next fetch changed a text.
+static void testSetThemeShowsTheKeptValues() {
+  const char* json = R"({"spec":1,"theme":{"id":"kept","name":"Kept","author":"Me","version":"1"},"display":{"width":240,"height":240,"background":"#000000"},)"
+    R"("data":[{"id":"w","url":"http://example.test/w.json","interval":60,"fields":[{"id":"t","path":"t"}]}],"layers":[)"
+    R"({"id":"label","type":"text","x":4,"y":4,"value":"{w.t}","size":12,"color":"#ffffff"},)"
+    R"({"id":"long","type":"text","x":4,"y":30,"value":"{w.t} 0123456789 0123456789","size":12,"color":"#ffffff"},)"
+    R"({"id":"bar","type":"shape","shape":"rectangle","x":20,"y":120,"width":10,"height":18,"fill":"#00ff00","bind":{"width":{"source":"w.t","input":[0,50],"output":[0,100]}}}]})";
+  Theme theme;
+  std::string error;
+  assert(parseTheme(json, theme, error));
+  Engine engine;
+  engine.setTheme(theme, 0);
+  engine.update(0, nullptr);
+  engine.editValues().push_back({"w.t", "25"});
+  engine.valuesEdited();
+  assert(!engine.update(1, nullptr).empty() && engine.states()[0].text == "25" && engine.states()[2].resolved.width == 50);
+  // The release: no layer is left, the values stay.
+  engine.setTheme(Theme{}, 2);
+  assert(engine.values().size() == 1 && engine.values()[0].value == "25");
+  // The reload: the same theme, the kept values, no valuesEdited().
+  engine.setTheme(theme, 3);
+  const std::vector<Rect> first = engine.update(4, nullptr);
+  assert(first.size() == 1 && first[0].x == 0 && first[0].y == 0 && first[0].w == 240 && first[0].h == 240);   // the whole canvas
+  assert(engine.states()[0].text == "25" && engine.states()[1].text == "25 0123456789 0123456789");
+  assert(engine.states()[2].resolved.width == 50);                                                          // the bar, bound to the value
+  assert(engine.update(5, nullptr).empty());                                                                // and nothing more to draw
+  // A first load has no values: the same steps show the placeholders and the bar's own width.
+  Engine fresh;
+  fresh.setTheme(theme, 0);
+  assert(fresh.update(1, nullptr).size() == 1 && fresh.states()[0].text == "--" && fresh.states()[2].resolved.width == 10);
+  std::cout << "kept values at a reload tests passed\n";
+}
+// How many values a theme's fetches hold at most: the fields of every source, and in a spec 2
+// theme the "<source>.age" of every source that does not declare a field called "age" itself
+// (DataAges::publish adds none for that source). ThemeMode reserves exactly that many slots in
+// the engine's list when the first values of a load arrive, so the list is one block of the size
+// it needs and not the next power of two push_back would stop at.
+static ThemeDataSource sourceWithFields(const std::string& id, int count, const char* firstField = "f1") {
+  ThemeDataSource s;
+  s.id = id;
+  for (int i = 1; i <= count; ++i) {
+    ThemeDataField f;
+    f.id = i == 1 ? firstField : "f" + std::to_string(i);
+    f.path = f.id;
+    s.fields.push_back(f);
+  }
+  return s;
+}
+static void testFetchedValueSlots() {
+  const std::vector<ThemeDataSource> two = {sourceWithFields("w", 5), sourceWithFields("s", 4)};
+  assert(fetchedValueSlots(two, false) == 9);    // a spec 1 theme has no ages
+  assert(fetchedValueSlots(two, true) == 11);    // a spec 2 theme: one for each source
+  assert(fetchedValueSlots({}, true) == 0 && fetchedValueSlots({}, false) == 0);
+  const std::vector<ThemeDataSource> own = {sourceWithFields("p", 1, "age"), sourceWithFields("q", 3)};
+  assert(fetchedValueSlots(own, false) == 4);
+  assert(fetchedValueSlots(own, true) == 1 + 3 + 1);   // p declares its own "age": nothing is added for it
+  const std::vector<ThemeDataSource> ownLater = {sourceWithFields("p", 3), sourceWithFields("q", 2)};
+  std::vector<ThemeDataSource> withAge = ownLater;
+  withAge[1].fields[1].id = "age";   // the declared field need not be the first
+  assert(fetchedValueSlots(withAge, true) == 3 + 1 + 2);
+  // The count is what merge and publish really produce, for these shapes, every source delivering every field.
+  for (const auto& sources : {two, own, withAge}) {
+    for (bool spec2 : {false, true}) {
+      std::vector<ThemeValue> all;
+      DataAges ages;
+      ages.reset(sources.size(), spec2);
+      ages.tick(0);
+      for (size_t i = 0; i < sources.size(); ++i) {
+        DataFetch fetch(sources[i], i);
+        for (const auto& field : sources[i].fields) fetch.values.push_back({sources[i].id + "." + field.id, "1"});
+        fetch.finish(true);
+        collectFetch(fetch, ages, all);
+        ages.publish(sources, all);
+      }
+      if (all.size() != fetchedValueSlots(sources, spec2)) fprintf(stderr, "merge and publish made %zu values, the count says %zu\n", all.size(), fetchedValueSlots(sources, spec2));
+      assert(all.size() == fetchedValueSlots(sources, spec2));
+    }
+  }
+  std::cout << "fetched value slot tests passed\n";
 }
 static void testDataAgePublishAllocations() {
   const size_t longId = newsDuringIdlePublish("weather_forecast_today", 1000);
@@ -994,6 +1304,10 @@ int main(int argc, char** argv) {
   testFetchWiring(argc > 2 ? argv[2] : "src/features/theme/ThemeDataClient.cpp");
   testDataAgeSpec1();
   testDataAgePublishAllocations();
+  testEditedValues();
+  testDropValuesWhenEmpty();
+  testSetThemeShowsTheKeptValues();
+  testFetchedValueSlots();
   testDataAges(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");
   testFetchRetry(argc > 1 ? argv[1] : "src/features/theme/ThemeMode.cpp");
   testFilter();
