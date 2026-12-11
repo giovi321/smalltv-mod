@@ -32,6 +32,12 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 /tmp/smalltv-theme-number-guard-tests
 c++ -std=c++11 -Wall -Wextra -Werror -g -pthread -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_data.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-data-tests
 /tmp/smalltv-theme-data-tests
+# The device location in a data URL: the fill, the manifest rules, the status outcome.
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_location.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-location-tests
+/tmp/smalltv-theme-location-tests
+# The consent for the device location, per theme: the set of IDs, the hosts of a URL, the index line, the listing.
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_consent.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-consent-tests
+/tmp/smalltv-theme-consent-tests
 # The allocator that holds a data reply's parse to a ceiling.
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_budget_allocator.cpp -o /tmp/smalltv-budget-allocator-tests
 /tmp/smalltv-budget-allocator-tests

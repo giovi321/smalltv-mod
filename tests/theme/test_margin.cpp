@@ -974,7 +974,7 @@ static void testModeWiring() {
   CHECK(count(service, "memoryShort(") == 0);   // the numbers are compared in the sibling
   // The watch starts when a load ends, and again when fetched values changed the texts.
   CHECK(before(service, "engine_.setTheme(std::move(theme), millis());", "marginWatch_.resume("));
-  const std::string refresh = body(mode, "void ThemeMode::refreshData()");
+  const std::string refresh = body(mode, "void ThemeMode::refreshData(");
   CHECK(before(refresh, "if (differs) engine_.valuesEdited();", "marginWatch_.restart("));
   // The watch restarts on `changed` (any applied result or age), as before; the engine's own notification is
   // `differs` (a text is new or changed). The two are not the same, and neither stands for the other.

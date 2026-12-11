@@ -14,7 +14,16 @@
 //   -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/modeshim
 //   -Itests/fuzz/shim -Isrc -Isrc/features/theme -I<ArduinoJson> tests/theme/test_mode_flow.cpp
 //   src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp
+// The consent tests read what a fetch left in the mode (the fetched values). The standard
+// headers ThemeMode.h includes come first, so that only the mode's own members are opened.
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+#define private public
 #include "ThemeMode.h"
+#undef private
 #include "Clock.h"
 #include "Gfx.h"
 #include "Platform.h"
@@ -89,21 +98,46 @@ bool clockNow(struct tm&) {
   return false;
 }
 // A theme's data fetch, as the test wants it (ThemeDataClient.cpp is not built
-// here). It ends at once, with the reply that the test set for the source
-// (replies[], see nineValues()), so the frame after it collects the result. It
-// needs the Wi-Fi up: a test sets WiFi.connected.
+// here). It ends at once, so the frame after it collects the result. It needs
+// the Wi-Fi up: a test sets WiFi.connected (WiFi.up is the same flag). The
+// reply is, in this order: `clientAnswer` (a success with this value for the
+// first field), or else the reply that the test set for the source (replies[],
+// see nineValues()). The location tests set replies[] to fail (startOnline).
+// It records the URL it is asked to fetch and the time of each request.
 struct Reply {
   std::vector<smalltv::ThemeValue> values;
   bool ok = true;
 };
 static Reply replies[4];
-static unsigned fetchesStarted = 0;
+static unsigned fetchesStarted = 0;             // the requests the client took
+static std::vector<std::string> fetchedUrls;   // the URL of every request that reached the client
+static std::vector<int> notedOutcomes;         // what the mode told the status (themeFetchNote)
+static bool clientTakesFetch = true;           // false: the client refuses (a short heap)
+static std::string clientAnswer;               // not empty: the request ends as a success with this value for the first field
+static std::vector<uint32_t> fetchedAt;        // the time (g_millis) of every request that reached the client
+static bool clientRecords = false;             // true: the client records the URL and the time of each request (the location tests)
+static bool clientNotes = false;              // true: the client notes how a request ended, as ThemeDataClient.cpp does (0 ok, 2 failed)
 bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
+  if (clientRecords) {   // not by default: the heap tests count every byte (g_live)
+    fetchedUrls.push_back(request->source.url);
+    fetchedAt.push_back(g_millis);
+  }
+  if (!clientTakesFetch) return false;
   ++fetchesStarted;
+  if (!clientAnswer.empty()) {
+    request->values.push_back({request->source.id + "." + request->source.fields[0].id, clientAnswer});
+    request->finish(true);
+    if (clientNotes) notedOutcomes.push_back(0);
+    return true;
+  }
   const Reply& reply = replies[request->index & 3];
   request->values = reply.values;
   request->finish(reply.ok);
+  if (clientNotes) notedOutcomes.push_back(reply.ok ? 0 : 2);
   return true;
+}
+void themeFetchNote(int outcome) {
+  if (clientRecords) notedOutcomes.push_back(outcome);
 }
 
 static Settings cfg;       // the live settings (g_settings in main.cpp)
@@ -177,6 +211,7 @@ static void plenty() { ESP.freeHeap = 60000; ESP.maxBlock = 30000; }
 
 // A new device: no theme, ample heap, nothing saved.
 static void reset(uint8_t mode, const char* themeId) {
+  WiFi.up = false;            // offline: no data fetch starts (a test of the data path sets it)
   g_themeMode.~ThemeMode();   // a device that has just booted
   new (&g_themeMode) ThemeMode();
   screen.clear();
@@ -1507,6 +1542,8 @@ static void testAnIdenticalFetchAllocatesNothingMore() {
   CHECK_EQUAL(identical, idleFrameAllocations());   // a frame that is told of nothing builds nothing
 }
 
+#include "test_mode_flow_location.h"
+
 int main() {
   install(Heavy, 32, 128);
   install(Light, 1, 5);
@@ -1594,6 +1631,43 @@ int main() {
   testTheBlockIsGivenBackWhenTheThemeLeavesTheScreen();
   testAFailedFetchMakesNoBlock();
   testAChangedPackageStartsWithNoValues();
+  testALocationSourceFetchesTheFilledUrl();
+  testAChangedLocationIsUsedByTheNextFetch();
+  testNoLocationMakesNoRequest();
+  testAPlainSourceIsNeverFilled();
+  testALocationFetchRefusedByTheClientIsNotNoted();
+  testNoConsentMakesNoRequest();
+  testNoConsentIsSaidBeforeNoLocation();
+  testTheConsentOfAnotherThemeIsNotThisThemes();
+  testRevokedWhileRunningSkipsTheNextFetch();
+  testTheLoadedThemeDecides();
+  testAReinstallAsksAgain();
+  testAnotherInstallKeepsTheSwitch();
+  testADeleteClearsTheSwitch();
+  testAPlainThemeIsUnaffectedByTheConsent();
+  testATickIsFetchedWithinSeconds();
+  testTwoLocationSourcesAreFetchedOneAfterTheOther();
+  testALocationIsFetchedWithinSeconds();
+  testOneZeroCoordinateIsALocation();
+  testTheSavedLocationIsNotRounded();
+  testASkippedSourceKeepsItsValuesAndItsAge();
+  testAPlainSourceIsNotHeldUpBySkippedOneFirst();
+  testAPlainSourceIsNotHeldUpBySkippedOneSecond();
+  testAPlainSourceKeepsItsScheduleAfterTheTick();
+  testAFailureAfterATickKeepsItsSteps();
+  testASkipIsNoFailureAndKeepsTheCount();
+  testATickLoopDoesNotHammerAServerThatIsDown();
+  testATickLoopAtTheDueMomentMakesOneRequest();
+  testASuccessKeepsItsIntervalAfterUntickAndTick();
+  testASuccessOffAcrossItsDueMomentIsFetchedAtTheTick();
+  testTheWrapOfMillisKeepsTheseRules();
+  testASkippedSourceAllocatesNothingPerLook();
+  testTheStatusWordWithASkippedAndAPlainSource();
+  testAnUrlThatCannotBeFilledIsAFailedFetch();
+  testASkippedSourceKeepsTheValuesOnTheScreenAndAllocatesNothing();
+  testTheFirstValuesAfterTheTickAreOneExactBlock();
+  testTheKeptValuesOfASkippedSourceAreOnTheFirstFrameOfAReload();
+  testTheBlockIsGivenBackWhenASkippedThemeIsSwitched();
   if (failures) {
     std::printf("mode flow tests: %d failure(s)\n", failures);
     return 1;

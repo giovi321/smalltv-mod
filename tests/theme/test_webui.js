@@ -6,12 +6,12 @@ const html=fs.readFileSync('src/webui.html','utf8');
 const code=html.slice(html.indexOf('function themeRequest('),html.indexOf('function upload(){'));
 const jsonHelper=html.slice(html.indexOf('function j('),html.indexOf('// tabs'));
 const nodes={};
-for(const id of ['themeSelect','themeUseBtn','themeDetails','themeStatus','mode'])nodes[id]={value:'',textContent:'',disabled:false,children:[],appendChild(child){this.children.push(child)}};
-let response,requests=[],toast='';
+for(const id of ['themeSelect','themeUseBtn','themeDetails','themeStatus','mode','themeLocationRow','themeLocation','themeLocationLabel'])nodes[id]={value:'',textContent:'',disabled:false,checked:false,style:{display:'none'},children:[],appendChild(child){this.children.push(child)}};
+let response,requests=[],toast='',requestFails=false;
 const context={
  $:id=>nodes[id],C:{},Promise,JSON,Math,FormData:class {},
  document:{createElement:()=>({})},j:async()=>response,
- fetch:async(path,options)=>{requests.push([path,JSON.parse(options.body)]);return {ok:true,json:async()=>({id:'broken'})}},
+ fetch:async(path,options)=>{requests.push([path,JSON.parse(options.body)]);return requestFails?{ok:false,json:async()=>({error:'Theme not installed'})}:{ok:true,json:async()=>({id:'broken'})}},
  toast:message=>toast=message,sv:(id,value)=>nodes[id].value=value,modeChanged:()=>{}
 };
 vm.createContext(context);vm.runInContext(code,context);
@@ -32,6 +32,57 @@ vm.createContext(context);vm.runInContext(code,context);
  assert.equal(requests[0][0],'/api/themes/delete');assert.equal(requests[0][1].id,'broken');
  nodes.themeSelect.value='healthy';context.themeChoiceChanged();assert.equal(nodes.themeUseBtn.disabled,false);
  response={selected:'',freeBytes:65536,themes:[]};await context.loadThemes();assert.equal(nodes.themeUseBtn.disabled,true);
+ // A theme that sends the device location: the list says to which hosts and offers the switch
+ // (cloud-results/loc-consent/design.md). The switch is the device's answer, never the page's guess.
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ const listed=[
+  {id:'healthy',name:'Clock',version:'1',bytes:100,valid:true},
+  {id:'wx',name:'Weather',version:'2',bytes:2048,valid:true,locationHosts:'a.example,b.example',locationConsent:false},
+  {id:'wx-on',name:'Weather on',version:'1',bytes:2048,valid:true,locationHosts:'c.example',locationConsent:true},
+  {id:'bad',name:'bad',bytes:9,valid:false,error:'Invalid or truncated package',locationHosts:'x.example',locationConsent:true},
+  {id:'evil',name:'Evil',version:'1',bytes:1,valid:true,locationHosts:'<img src=x onerror=alert(1)>',locationConsent:false}];
+ response={selected:'healthy',freeBytes:65536,themes:listed};await context.loadThemes();
+ assert.equal(nodes.themeSelect.value,'healthy');
+ assert.equal(nodes.themeLocationRow.style.display,'none');                       // no location source: no switch
+ nodes.themeSelect.value='wx';context.themeChoiceChanged();
+ assert.equal(nodes.themeLocationRow.style.display,'');
+ assert.match(nodes.themeLocationLabel.textContent,/device location to a\.example, b\.example/);
+ assert.equal(nodes.themeLocation.checked,false);
+ nodes.themeSelect.value='wx-on';context.themeChoiceChanged();
+ assert.equal(nodes.themeLocationRow.style.display,'');
+ assert.match(nodes.themeLocationLabel.textContent,/c\.example/);
+ assert.equal(nodes.themeLocation.checked,true);
+ nodes.themeSelect.value='bad';context.themeChoiceChanged();
+ assert.equal(nodes.themeLocationRow.style.display,'none');                       // an invalid package sends nothing
+ nodes.themeSelect.value='healthy';context.themeChoiceChanged();
+ assert.equal(nodes.themeLocationRow.style.display,'none');                       // and the switch goes when another theme is picked
+ // the hosts come from the theme's author: they are put in as text, never as markup
+ nodes.themeSelect.value='evil';context.themeChoiceChanged();
+ assert.ok(nodes.themeLocationLabel.textContent.includes('<img src=x onerror=alert(1)>'));
+ assert.ok(!/innerHTML|insertAdjacentHTML|document\.write/.test(code));
+ // ticking the box asks the device, then the list is read again and the theme stays picked
+ requests.length=0;
+ response={selected:'healthy',freeBytes:65536,themes:listed.map(t=>t.id==='wx'?{...t,locationConsent:true}:t)};
+ nodes.themeSelect.value='wx';context.themeChoiceChanged();
+ nodes.themeLocation.checked=true;context.themeLocationChanged();await tick();await tick();await tick();
+ assert.equal(requests.length,1);assert.equal(requests[0][0],'/api/themes/location');
+ assert.deepEqual(requests[0][1],{id:'wx',allow:true});
+ assert.equal(nodes.themeSelect.value,'wx');assert.equal(nodes.themeLocation.checked,true);assert.equal(nodes.themeLocation.disabled,false);
+ // unticking it asks to revoke
+ requests.length=0;
+ response={selected:'healthy',freeBytes:65536,themes:listed};
+ nodes.themeLocation.checked=false;context.themeLocationChanged();await tick();await tick();await tick();
+ assert.deepEqual(requests[0],['/api/themes/location',{id:'wx',allow:false}]);
+ assert.equal(nodes.themeLocation.checked,false);
+ // a refusal of the device shows its text, and the box shows what the device holds, not what was clicked
+ requests.length=0;requestFails=true;toast='';
+ response={selected:'healthy',freeBytes:65536,themes:listed};
+ nodes.themeLocation.checked=true;context.themeLocationChanged();await tick();await tick();await tick();
+ requestFails=false;
+ assert.equal(toast,'Theme not installed');
+ assert.equal(nodes.themeLocation.checked,false);assert.equal(nodes.themeSelect.value,'wx');
+ response={selected:'',freeBytes:65536,themes:[]};await context.loadThemes();
+ assert.equal(nodes.themeLocationRow.style.display,'none');                       // no theme, no switch
  // A save the device refuses (or never answers) must say so: the Save
  // buttons used to show nothing when the request failed.
  const saveCode=html.slice(html.indexOf('function saveAll('),html.indexOf('// wifi networks'));
