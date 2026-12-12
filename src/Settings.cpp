@@ -561,7 +561,7 @@ void RainSettings::fromJson(JsonObjectConst o) {
     useDevice = false;
   if (o["rangeKm"].is<int>())    rangeKm = constrain((int)o["rangeKm"], 10, 100);
   if (o["pollSec"].is<int>())    pollSec = constrain((int)o["pollSec"], 600, 3600);   // a full fetch takes ~5-6 min
-  if (o[F("animSec")].is<int>())    animSec = constrain((int)o[F("animSec")], 3, 30);
+  if (o[F("animSec")].is<int>())    animSec = constrain((int)o[F("animSec")], 1, 30);
   if (o["unitsMi"].is<bool>())   unitsMi = o["unitsMi"];
   if (o[F("showCities")].is<bool>()) showCities = o[F("showCities")];
   if (o[F("showMap")].is<bool>())    showMap = o[F("showMap")];

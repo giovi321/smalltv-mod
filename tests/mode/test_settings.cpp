@@ -107,6 +107,15 @@ static void testRainSlice() {
   apply(s, "{\"rain\":{\"pollSec\":1}}");
   CHECK(s.rain.pollSec == 600, "poll clamped to 600 (a full fetch takes ~5-6 min)");
 
+  // Animation: 1 to 30 s a frame. A frame is drawn from the decoded set, so
+  // 1 s costs only the draw (~130 ms on the Pro), not a tile decode.
+  apply(s, "{\"rain\":{\"animSec\":1}}");
+  CHECK(s.rain.animSec == 1, "animation of 1 s a frame kept");
+  apply(s, "{\"rain\":{\"animSec\":0}}");
+  CHECK(s.rain.animSec == 1, "animation clamped to 1 s");
+  apply(s, "{\"rain\":{\"animSec\":99}}");
+  CHECK(s.rain.animSec == 30, "animation clamped to 30 s");
+
   // lat/lon survive a save that does not carry them.
   CHECK(fabsf(s.rain.lat - 52.3676f) < 0.0001f, "lat kept");
   CHECK(fabsf(s.rain.lon - 4.9041f) < 0.0001f, "lon kept");
