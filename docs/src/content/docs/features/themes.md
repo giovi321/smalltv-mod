@@ -371,8 +371,9 @@ the user has switched that on for that theme:
 - `fetchLast` is how the last fetch or skip of any source of the theme ended. While one source
   is skipped it says `noconsent` or `nolocation`, except for the moment after another source
   of the theme has fetched.
-- A change counts at the next look, within 5 seconds. A fetch that is already running when the
-  switch goes off is not cut; it ends by itself.
+- A change counts at the next look, within 5 seconds. A request that is already running when
+  the user unticks the box still completes, with the location in it: it is not cut. The box
+  stops the next ones.
 - **A new install asks again**: installing a theme (an ID can only be installed again after
   it was removed), and removing it, clear its switch. Switching on is never copied from a
   settings export or import (`/api/export`, `/api/import`): it is not part of the settings.
