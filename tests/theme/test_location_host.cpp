@@ -87,6 +87,7 @@ static const Case cases[] = {
   {"@ after the path", "http://wx.example/f?x=a@b.example&q={lat}", "wx.example", true},
   {"# after the path", "http://wx.example/f?q={lat}#a@b", "wx.example", true},
   {"? after the path", "http://wx.example/f?q={lat}?x=1", "wx.example", true},
+  {": after the path", "http://wx.example/f?t=12:30&q={lat}", "wx.example", true},
   {"[ ] after the path", "http://wx.example/f?q={lat}&x[0]=1", "wx.example", true},
   {"a port and no name", "http://:80/f?q={lat}", "", true},
 };
@@ -114,7 +115,9 @@ static void testMessages() {
   std::string error;
   for (const char* url : {"http://good.example?@evil.example/w?lat={lat}&lon={lon}", "http://good.example#@evil.example/w?lat={lat}&lon={lon}",
                           "http://a@evil.example:80@good.example/?q={lat}", "https://x.{lat}.{lon}.com/", "http://wx.example\\evil.example/f?q={lat}",
-                          "http://u:p@wx.example/f?q={lat}", "http://wx.example?q={lat}", "http://[2001:db8::1]:8080/f?q={lat}",
+                          "http://u:p@wx.example/f?q={lat}", "http://wx.example?q={lat}", "http://wx.example#{lat}", "http://[2001:db8::1]:8080/f?q={lat}",
+                          // a ? or a # alone before the first / (nothing else is in the way: the placeholder is after the /)
+                          "http://wx.example?x=1/f?q={lat}", "http://wx.example#x=1/f?q={lat}",
                           "http://a[b.example/f?q={lat}", "http://a]b.example/f?q={lat}"}) {
     CHECKF(!parseUrl(url, true, theme, error), "%s is accepted", url);
     CHECKF(error == Authority, "%s: the message is \"%s\"", url, error.c_str());
@@ -127,6 +130,10 @@ static void testMessages() {
   }
   // a name is letters, digits, - . _ and nothing else (no braces, no brackets: those never come here)
   CHECKF(locationHostChars("wx.example") && locationHostChars("a_b-c.example") && locationHostChars("198.51.100.7") && locationHostChars(""), "a plain name");
+  CHECKF(locationHostChars("abcdefghijklmnopqrstuvwxyz0123456789-._"), "every character of a name");   // a, z, 0, 9 and the three signs are the ends of the ranges
+  CHECKF(!locationHostChars("`") && !locationHostChars("{") && !locationHostChars("/") && !locationHostChars(":") && !locationHostChars("@") &&
+         !locationHostChars("A") && !locationHostChars("Z"),
+         "the characters next to the ranges are not names");   // ` { / : @ are next to a, z, 0 and 9; A and Z are upper case
   CHECKF(!locationHostChars("{lat}.example") && !locationHostChars("[2001:db8::1]") && !locationHostChars("a:b") && !locationHostChars("A.example") &&
          !locationHostChars("a b") && !locationHostChars("a@b") && !locationHostChars("a?b") && !locationHostChars("a#b") && !locationHostChars("a\\b"),
          "a name with a character that is not one");
@@ -143,6 +150,12 @@ static void testClientHost() {
   CHECKF(urlHost("http://a@@c/f") == "@c", "the host is what follows the first @");
   CHECKF(urlHost("http://wx.example:/f") == "wx.example", "an empty port");
   CHECKF(urlHost("https://WX.example/f") == "wx.example", "lower case");
+  CHECKF(urlHost("http://AZ.Za/f") == "az.za", "lower case, A and Z");
+  CHECKF(urlHost("http://@A.example/f") == "a.example" && urlHost("http://a@b.example/f?x=@c") == "b.example", "user info ends at the first @, the text after the / is not read");
+  CHECKF(!locationAuthorityChars("ftp://wx.example/f?q={lat}") && !locationAuthorityChars("wx.example/f") && !locationAuthorityChars(""),
+         "a URL that is not http:// or https:// has no authority that can be accepted");
+  CHECKF(locationAuthorityChars("http://wx.example/") && locationAuthorityChars("https://wx.example:81/f@?#\\{}[]") && locationAuthorityChars("http://wx.example"),
+         "what follows the first / is not looked at");
   CHECKF(urlHost("ftp://wx.example/f").empty() && urlHost("wx.example/f").empty() && urlHost("").empty() && urlHost("http://").empty() && urlHost("http:///f").empty(),
          "not a URL of the two schemes, or no host");
 }

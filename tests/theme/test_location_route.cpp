@@ -27,8 +27,10 @@
 #include "WifiReserve.h"
 #include <Arduino_GFX_Library.h>
 #include <ArduinoJson.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <new>
 #include <string>
@@ -254,9 +256,23 @@ static void testTheBodyHoldsFourLongHosts() {
   // a body over 512 bytes is refused as before
   const Answer big = location("loc-04", true, (hosts + hosts).c_str());
   CHECKF(big.code == 400, "a body of %u bytes answered %d: %s", unsigned(hosts.size() * 2 + 40), big.code, big.body.c_str());
-  // the other routes still stop at 128 bytes
+  // the limit is 512 bytes for this route: a body of 512 is read (its hosts are not the package's: 409), one of 513 is not
+  const std::string head = "{\"id\":\"loc-04\",\"allow\":true,\"hosts\":\"", tail = "\"}";
+  const Answer at512 = post("/api/themes/location", head + std::string(512 - head.size() - tail.size(), 'h') + tail);
+  CHECKF(at512.code == 409, "a body of 512 bytes answered %d: %s", at512.code, at512.body.c_str());
+  const Answer at513 = post("/api/themes/location", head + std::string(513 - head.size() - tail.size(), 'h') + tail);
+  CHECKF(at513.code == 400 && at513.body == "{\"error\":\"Expected JSON with id\"}", "a body of 513 bytes answered %d: %s", at513.code, at513.body.c_str());
+  // the other routes still stop at 128 bytes: 128 is read (the ID is then judged), 129 is not
+  const std::string selectHead = "{\"id\":\"", selectTail = "\"}";
+  const Answer s128 = post("/api/themes/select", selectHead + std::string(128 - selectHead.size() - selectTail.size(), 'x') + selectTail);
+  CHECKF(s128.code == 400 && s128.body == "{\"error\":\"Invalid theme ID\"}", "a select body of 128 bytes answered %d: %s", s128.code, s128.body.c_str());
+  const Answer s129 = post("/api/themes/select", selectHead + std::string(129 - selectHead.size() - selectTail.size(), 'x') + selectTail);
+  CHECKF(s129.code == 400 && s129.body == "{\"error\":\"Expected JSON with id\"}", "a select body of 129 bytes answered %d: %s", s129.code, s129.body.c_str());
   const Answer select = post("/api/themes/select", "{\"id\":\"" + std::string(140, 'x') + "\"}");
-  CHECKF(select.code == 400, "select with a body over 128 bytes answered %d: %s", select.code, select.body.c_str());
+  CHECKF(select.code == 400 && select.body == "{\"error\":\"Expected JSON with id\"}", "select with a body over 128 bytes answered %d: %s", select.code, select.body.c_str());
+  // and a body of 128 bytes is read by them (a long ID is then refused for what it is)
+  const Answer atLimit = post("/api/themes/select", "{\"id\":\"" + std::string(100, 'x') + "\"}");
+  CHECKF(atLimit.code == 400 && atLimit.body == "{\"error\":\"Invalid theme ID\"}", "select with a body under 128 bytes answered %d: %s", atLimit.code, atLimit.body.c_str());
 }
 
 // A revoke takes no hosts and needs no memory or package.
@@ -272,6 +288,49 @@ static void testRevokeNeedsNoHosts() {
   // for a package that is gone, too
   LittleFS.files.erase("/themes/loc-01.stheme");
   CHECK(location("loc-01", false, "a.example").code == 200);
+}
+
+// ---- the install route and the URLs of the review ---------------------------------------------------------
+// The upload stream (start, 1 KB pieces, end) and the handler that runs once the body is in, as test_install_scope.cpp drives them.
+static Answer installPackage(const std::string& pkg) {
+  Answer a;
+  web.onSend = [&a](int code, const std::string& body) { a.code = code; a.body = body; };
+  auto receive = web.onUpload["/api/themes/install"];
+  auto finish = web.done["/api/themes/install"];
+  web.up.status = UPLOAD_FILE_START;
+  web.up.filename = "test.stheme";
+  web.up.totalSize = pkg.size();
+  receive();
+  web.up.status = UPLOAD_FILE_WRITE;
+  for (size_t at = 0; at < pkg.size(); at += HTTP_UPLOAD_BUFLEN) {
+    web.up.currentSize = std::min<size_t>(HTTP_UPLOAD_BUFLEN, pkg.size() - at);
+    std::memcpy(web.up.buf, pkg.data() + at, web.up.currentSize);
+    receive();
+  }
+  web.up.status = UPLOAD_FILE_END;
+  web.up.currentSize = 0;
+  receive();
+  finish();
+  web.onSend = nullptr;
+  return a;
+}
+// What the device answers when a theme with one of the URLs of the review is installed: 400 with the rule's text,
+// nothing installed, and no line in the index. The same theme with a plain host is installed, without the switch.
+static void testTheUrlsOfTheReviewAreRefusedAtInstall() {
+  freshDevice();
+  for (const char* url : {"http://good.example?@evil.example/w?lat={lat}&lon={lon}", "http://good.example#@evil.example/w?lat={lat}&lon={lon}",
+                          "http://a@evil.example:80@good.example/?q={lat}", "http://x.{lat}.{lon}.com/"}) {
+    const Answer a = installPackage(package("rev-01", {{"w", url, true}}));
+    CHECKF(a.code == 400, "%s: the install answered %d: %s", url, a.code, a.body.c_str());
+    CHECKF(a.body == "{\"error\":\"data[0].url: the host of a \\\"location\\\" source is the text before the first /, and it has none of @ ? # \\\\ { } [ ]\"}",
+           "%s: the answer was: %s", url, a.body.c_str());
+    CHECKF(LittleFS.files.count("/themes/rev-01.stheme") == 0 && LittleFS.files.count("/themes/.upload") == 0, "%s: something was left", url);
+    CHECKF(lineOf("rev-01").empty(), "%s: the index has a line", url);
+  }
+  const Answer ok = installPackage(package("rev-01", {{"w", "http://good.example/w?lat={lat}&lon={lon}", true}}));
+  CHECKF(ok.code == 201, "the plain host answered %d: %s", ok.code, ok.body.c_str());
+  CHECK(lineOf("rev-01").find("\"loc\":[\"good.example\"]") != std::string::npos && !lineHasSwitch("rev-01"));
+  CHECK(!g_themeMode.locationConsent().allowed("rev-01"));
 }
 
 // ---- a revoke whose index write fails ---------------------------------------------------------
@@ -362,6 +421,7 @@ int main() {
   testGrantForAThemeWithNoLocationIs400();
   testTheBodyHoldsFourLongHosts();
   testRevokeNeedsNoHosts();
+  testTheUrlsOfTheReviewAreRefusedAtInstall();
   testRevokeThatCannotBeSavedIs500();
   testFactoryResetSwitchesEveryConsentOff();
   testFactoryResetWithNothingOn();

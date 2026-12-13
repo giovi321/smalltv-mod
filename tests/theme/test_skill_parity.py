@@ -834,7 +834,7 @@ class LocationTests(unittest.TestCase):
 
     def test_the_host_the_user_approves_is_the_host_the_client_connects_to(self):
         rows = self.table()
-        self.assertEqual(len(rows), 35)   # the rows of the C++ table were all read
+        self.assertEqual(len(rows), 36)   # the rows of the C++ table were all read
         for label, url, host, accepted in rows:
             theme = self.source(url=url, insecureTls=True)
             with self.subTest(case=label, url=url):
@@ -846,6 +846,25 @@ class LocationTests(unittest.TestCase):
                 else:   # the same URL is fine for a source that sends nothing
                     plain = url.replace('{lat}', '0').replace('{lon}', '0')
                     self.assertEqual(stheme.validate(manifest(data=[dict(SOURCE, url=plain, insecureTls=True)])), [])
+
+    def test_each_character_of_the_authority_rule_is_told_with_its_own_message(self):
+        # one URL for each of @ ? # \ { } [ ], with nothing else wrong with it: the message is the rule's
+        for char, url in (('@', 'http://u@wx.example/f?q={lat}'), ('?', 'http://wx.example?q={lat}'), ('#', 'http://wx.example#{lat}'),
+                          ('? alone', 'http://wx.example?x=1/f?q={lat}'), ('# alone', 'http://wx.example#x=1/f?q={lat}'),
+                          ('\\', 'http://wx.example\\evil.example/f?q={lat}'), ('{ }', 'http://wx.{lat}.example/f'),
+                          ('[', 'http://a[b.example/f?q={lat}'), (']', 'http://a]b.example/f?q={lat}')):
+            with self.subTest(char=char, url=url):
+                self.assertEqual(stheme.validate(self.source(url=url)), [self.AUTHORITY])
+        # a URL of another scheme is told once, by the rule about the scheme
+        self.assertEqual(len(stheme.validate(self.source(url='ftp://wx.example/f?q={lat}'))), 1)
+
+    def test_a_host_name_is_letters_digits_and_three_signs(self):
+        self.assertEqual(stheme.validate(self.source(url='http://abcdefghijklmnopqrstuvwxyz0123456789-._.example/f?q={lat}')), [])
+        for url in ('http://a`b.example/f?q={lat}', 'http://a|b.example/f?q={lat}', 'http://a/b.example/f?q={lat}x', 'http://A.example/f?q={lat}x'):
+            if '/b.example' in url or 'A.example' in url:   # these two are fine: a path, and a host that is lower-cased
+                self.assertEqual(stheme.validate(self.source(url=url)), [])
+            else:
+                self.assertEqual(stheme.validate(self.source(url=url)), [self.HOST_CHARS], url)
 
     def test_the_two_urls_of_the_review(self):
         for url in ('http://good.example?@evil.example/w?lat={lat}&lon={lon}', 'http://good.example#@evil.example/w?lat={lat}&lon={lon}',
