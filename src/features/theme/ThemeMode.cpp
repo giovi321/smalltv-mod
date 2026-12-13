@@ -110,8 +110,13 @@ void ThemeMode::release(uint32_t needFree, uint32_t needLargestBlock) {
 // lives until the fetch is collected, so the theme's template stays as it was
 // and no heap outlives the fetch. A sibling of refreshData, with its buffers
 // off the loop stack when it returns (T12/T13). Not Ok: the fetch is not made.
+// The fill holds the template and the filled URL together for a moment (UrlFillRoom bytes more), and the
+// heap gate of startThemeDataFetch runs only after it. So the gate is asked first, with that room: a heap
+// that would not pass the gate with the fill's bytes taken refuses the fetch before the URL is built (and
+// the fill is checked against UrlFillRoom in test_mode_flow.cpp). A plain source fills nothing and asks nothing.
 __attribute__((noinline)) static smalltv::UrlFill fillRequestUrl(smalltv::DataFetch& request, const Settings& s) {
   if (!request.source.location) return smalltv::UrlFill::Ok;
+  if (!themeFetchRoom(smalltv::UrlFillRoom)) return smalltv::UrlFill::NoRoom;
   return smalltv::fillLocationUrl(request.source.url, s.clock.lat, s.clock.lon);
 }
 void ThemeMode::refreshData(const Settings& s) {
@@ -179,10 +184,11 @@ void ThemeMode::refreshData(const Settings& s) {
     // A fetch refused for lack of memory counts as a failure: it ends here and
     // the take() above collects it on the next call.
     // A URL that cannot be filled (too long, a bad placeholder) is a failed fetch too: the
-    // status says "failed", the retry steps apply.
+    // status says "failed", the retry steps apply. No room for the fill is a refusal for memory,
+    // as the gate's own ("refused"), with the same retry steps.
     const smalltv::UrlFill fill = fillRequestUrl(*request, s);
     if (fill != smalltv::UrlFill::Ok) {
-      themeFetchNote(2);
+      themeFetchNote(fill == smalltv::UrlFill::NoRoom ? 1 : 2);
       request->finish(false);
     } else if (!startThemeDataFetch(request)) request->finish(false);
     smalltv::fetchStarted(dataTries_[i]);

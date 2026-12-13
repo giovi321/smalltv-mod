@@ -50,6 +50,11 @@ constexpr size_t DataParseBudget = DataParseBudgetEsp8266;
 constexpr uint32_t FetchFreeHeap = 4096;
 constexpr uint32_t FetchLargestBlock = 1536;
 constexpr uint32_t FetchParseHeap = 2048;
+// What the fill of a "location" URL holds for a moment, above the request: the filled URL, at most
+// MaxDataUrl bytes and its end 0 (a second copy of the URL, while the template is still there), and
+// what the allocator keeps with a block (16 bytes on the ESP8266). The gate is asked for it before the
+// fill (themeFetchRoom), so the fill stays inside what the gate checks. Measured in test_mode_flow.cpp.
+constexpr uint32_t UrlFillRoom = MaxDataUrl + 1 + 16;
 
 // A reply as the parse takes it: bytes in the order they arrive, read from the
 // network only as the parser asks, so no copy of the reply is ever held.
@@ -173,6 +178,7 @@ enum class UrlFill : uint8_t {
   NoLocation,        // the device has no location
   TooLong,           // the filled URL would be over MaxDataUrl bytes
   BadPlaceholder,    // a {...} span that is not {lat} or {lon}, or a lone }
+  NoRoom,            // not made by fillLocationUrl: the heap gate had no room for the fill (ThemeMode)
 };
 // `v` with 2 decimals into `out` (7 bytes, no NUL): "-90.00". Integer
 // arithmetic, half away from zero, so a host and a chip print the same text and

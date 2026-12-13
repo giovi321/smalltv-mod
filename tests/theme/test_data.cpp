@@ -1305,6 +1305,11 @@ static void testFetchWiring(const char* clientFile) {
   assert(esp32Start != std::string::npos);
   const std::string esp32 = code.substr(esp32Start);
   assert(esp32.find("if (ESP.getFreeHeap() < StackBytes + 18000) {\n    noteFetch(Outcome::Refused);\n    return false;\n  }") != std::string::npos);
+  // themeFetchRoom(extra) is the same gate with `extra` bytes taken, built from the same limits, on both chips:
+  // ThemeMode asks it before the fill of a "location" URL, which the gate above would not see.
+  assert(code.find("bool themeFetchRoom(uint32_t extra) {\n  return ESP.getFreeHeap() >= smalltv::FetchFreeHeap + extra && platformMaxFreeBlock() >= smalltv::FetchLargestBlock + extra;\n}") != std::string::npos);
+  assert(code.find("bool themeFetchRoom(uint32_t extra) { return ESP.getFreeHeap() >= StackBytes + 18000 + extra; }") != std::string::npos);
+  assert(code.find("constexpr uint32_t StackBytes = 8192;") != std::string::npos && code.find("constexpr uint32_t StackBytes", code.find("constexpr uint32_t StackBytes") + 1) == std::string::npos);
   assert(esp32.find("if (!context) {\n    noteFetch(Outcome::Refused);\n    return false;\n  }") != std::string::npos);
   assert(esp32.find("    delete context;\n    noteFetch(Outcome::Refused);\n    return false;\n") != std::string::npos);
   // After GET() and before the reply is read: the heap for the parse.

@@ -853,3 +853,102 @@ static void testTheBlockIsGivenBackWhenASkippedThemeIsSwitched() {
   CHECK_EQUAL(g_live, never);
   WiFi.up = false;
 }
+
+// ---- the heap gate and the fill of the URL (the review of #230, "small", item 3) ----
+// fillLocationUrl() holds the template and the filled URL together for a moment. The fetch's heap gate
+// (startThemeDataFetch) runs after the fill, so it would not see that. So a "location" source asks the gate
+// first, with the room of the fill (UrlFillRoom): themeFetchRoom(extra) is true when the gate would still pass
+// with that many bytes taken. A plain source fills nothing and asks nothing.
+
+// The room is asked once, for the fill, before the URL is built; the fetch then goes as before.
+static void testALocationSourceAsksTheGateForTheRoomOfTheFill() {
+  LittleFS.files["/themes/loc.stheme"] = makeDataPackage("loc", WeatherUrl, true);
+  startOnline("loc", 51.5f, 10.25f);
+  roomAsked.clear();
+  clientHasRoom = true;
+  frames(500);
+  CHECK(roomAsked.size() == 1);
+  CHECK(!roomAsked.empty() && roomAsked[0] == smalltv::UrlFillRoom);
+  CHECK(fetchedUrls.size() == 1 && fetchedUrls[0] == "http://a.test/f?latitude=51.50&longitude=10.25&timezone=auto");
+  WiFi.up = false;
+}
+static void testAPlainSourceAsksNoRoom() {
+  LittleFS.files["/themes/plain.stheme"] = makeDataPackage("plain", "http://a.test/f?x=1", false);
+  startOnline("plain", 51.5f, 10.25f, false);
+  roomAsked.clear();
+  frames(500);
+  CHECK(fetchedUrls.size() == 1);
+  CHECK(roomAsked.empty());
+  WiFi.up = false;
+}
+// A skipped source (no consent, no location) makes no request, so it asks no room either.
+static void testASkippedSourceAsksNoRoom() {
+  LittleFS.files["/themes/loc.stheme"] = makeDataPackage("loc", WeatherUrl, true);
+  startOnline("loc", 51.5f, 10.25f, false);
+  roomAsked.clear();
+  frames(500);
+  CHECK(fetchedUrls.empty() && allNotes(4));
+  CHECK(roomAsked.empty());
+  WiFi.up = false;
+}
+// No room: the fetch is refused like the gate refuses one (the status says "refused", the failure steps apply),
+// and the filled URL is never built: not a byte more than the plain refusal holds (the same run, the room refused
+// and then given).
+// The bytes live at the most, above the start, while the first fetch of the theme is decided (the theme is loaded
+// first, with the network down: its own peak is not part of it).
+static long peakOfTheFirstFetch(bool room) {
+  LittleFS.files["/themes/loc.stheme"] = makeDataPackage("loc", WeatherUrl, true);
+  startOnline("loc", 51.5f, 10.25f);
+  clientHasRoom = room;
+  clientRecords = false;   // the vectors of the records would be part of the peak
+  WiFi.up = false;
+  frames(500);
+  WiFi.up = true;
+  g_peak = g_live;
+  const long start = g_live;
+  frames(100);
+  const long peak = g_peak - start;
+  WiFi.up = false;
+  return peak;
+}
+static void testNoRoomForTheFillRefusesTheFetchAndBuildsNoUrl() {
+  LittleFS.files["/themes/loc.stheme"] = makeDataPackage("loc", WeatherUrl, true);
+  startOnline("loc", 51.5f, 10.25f);
+  clientHasRoom = false;
+  frames(500);
+  CHECK(g_themeMode.error().length() == 0);
+  CHECK(fetchedUrls.empty());   // no request reached the client
+  CHECK(allNotes(1));           // "refused"
+  CHECK(countNotes(1) == 1);
+  // it is a failed fetch: tried again after 60 s, not within seconds
+  frames(30000);
+  CHECK(fetchedUrls.empty() && countNotes(1) == 1);
+  clientHasRoom = true;
+  frames(31000);
+  CHECK(fetchedUrls.size() == 1 && fetchedUrls[0] == "http://a.test/f?latitude=51.50&longitude=10.25&timezone=auto");
+  WiFi.up = false;
+  // the filled URL (60 bytes) is not in the peak of a run that had no room
+  const long withRoom = peakOfTheFirstFetch(true), without = peakOfTheFirstFetch(false);
+  std::printf("peak of the first fetch: %ld B with room for the fill, %ld B without\n", withRoom, without);
+  CHECK(withRoom - without >= long(std::string(WeatherUrl).size()));
+  clientHasRoom = true;
+}
+// The room that is asked for covers what the fill holds above what the request holds: the longest URL (200 bytes),
+// measured, plus what the allocator keeps for a block (16 bytes at most on the ESP8266).
+static void testTheRoomCoversThePeakOfTheFill() {
+  std::string url = "http://a.test/" + std::string(197 - 14 - 10, 'p') + "{lat}{lon}";   // 197 bytes: 200 once -90.00 and -180.00 are in
+  CHECK(url.size() == 197);
+  long worst = 0;
+  for (float lat : {-89.995f, 0.005f, 51.5f}) {
+    std::string work = url;
+    g_peak = g_live;
+    const long before = g_live;
+    CHECK(smalltv::fillLocationUrl(work, lat, -179.995f) == smalltv::UrlFill::Ok);
+    const long peak = g_peak - before;
+    if (peak > worst) worst = peak;
+    CHECK(work.size() <= smalltv::MaxDataUrl);
+  }
+  std::printf("the fill holds at most %ld B above the template; UrlFillRoom is %u B\n", worst, unsigned(smalltv::UrlFillRoom));
+  CHECK(worst >= long(url.size()));                                // it did hold a second copy (the measure sees it)
+  CHECK_AT_MOST(worst + 16, smalltv::UrlFillRoom);                 // and the room asked for covers it, with the allocator's share
+}

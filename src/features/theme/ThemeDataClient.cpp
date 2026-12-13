@@ -150,6 +150,11 @@ const smalltv::FetchStats& themeFetchStats() { return g_fetchStats; }
 void themeFetchNote(int outcome) { g_fetchStats.note(outcome); }
 
 #if defined(SMALLTV_ESP8266)
+// The gate of startThemeDataFetch below, with `extra` more bytes taken: free heap and the largest block
+// both that much higher (the same two limits, so the two never drift apart).
+bool themeFetchRoom(uint32_t extra) {
+  return ESP.getFreeHeap() >= smalltv::FetchFreeHeap + extra && platformMaxFreeBlock() >= smalltv::FetchLargestBlock + extra;
+}
 // No FreeRTOS on this chip: run the bounded fetch synchronously on the
 // caller's own stack, the same "one blocking call per main-loop tick"
 // pattern the ticker and radar clients already use here. Deadline (inside
@@ -167,10 +172,12 @@ bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
   return true;
 }
 #else
+constexpr uint32_t StackBytes = 8192;   // the stack of the fetch task
+// The gate of startThemeDataFetch below, with `extra` more bytes taken.
+bool themeFetchRoom(uint32_t extra) { return ESP.getFreeHeap() >= StackBytes + 18000 + extra; }
 bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
   // Short of heap, or of what the task needs, the fetch is refused and
   // counted, like on the ESP8266 (fetchRefused in /api/status).
-  constexpr uint32_t StackBytes = 8192;
   if (ESP.getFreeHeap() < StackBytes + 18000) {
     noteFetch(Outcome::Refused);
     return false;

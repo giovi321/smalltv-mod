@@ -51,12 +51,14 @@ static int failures = 0;
 // host's pointers and strings are twice the device's, so they are never
 // compared with the device's figures. The other tests do not look at them.
 static long g_live = 0;
+static long g_peak = 0;   // the most g_live has been since a test last set it to g_live
 static unsigned long g_news = 0;
 void* operator new(size_t n) {
   void* block = std::malloc(n + 16);
   if (!block) throw std::bad_alloc();
   *static_cast<size_t*>(block) = n;
   g_live += long(n);
+  if (g_live > g_peak) g_peak = g_live;
   ++g_news;
   return static_cast<char*>(block) + 16;
 }
@@ -138,6 +140,13 @@ bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
 }
 void themeFetchNote(int outcome) {
   if (clientRecords) notedOutcomes.push_back(outcome);
+}
+// The heap gate's room for `extra` more bytes (ThemeDataClient.h): the extra bytes the mode asked for, each time.
+static std::vector<uint32_t> roomAsked;
+static bool clientHasRoom = true;               // false: the gate has no room for the fill of a URL
+bool themeFetchRoom(uint32_t extra) {
+  roomAsked.push_back(extra);
+  return clientHasRoom;
 }
 
 static Settings cfg;       // the live settings (g_settings in main.cpp)
@@ -1663,6 +1672,11 @@ int main() {
   testTheWrapOfMillisKeepsTheseRules();
   testASkippedSourceAllocatesNothingPerLook();
   testTheStatusWordWithASkippedAndAPlainSource();
+  testALocationSourceAsksTheGateForTheRoomOfTheFill();
+  testAPlainSourceAsksNoRoom();
+  testASkippedSourceAsksNoRoom();
+  testNoRoomForTheFillRefusesTheFetchAndBuildsNoUrl();
+  testTheRoomCoversThePeakOfTheFill();
   testAnUrlThatCannotBeFilledIsAFailedFetch();
   testASkippedSourceKeepsTheValuesOnTheScreenAndAllocatesNothing();
   testTheFirstValuesAfterTheTickAreOneExactBlock();
