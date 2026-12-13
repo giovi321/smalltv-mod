@@ -318,8 +318,10 @@ void finishUpload() {
 // well-formed theme ID before either route touches the filesystem.
 // `id.length() != strlen(id.c_str())` catches an embedded NUL byte ArduinoJson
 // would otherwise pass through silently.
-bool requestId(String& id, int* allow = nullptr) {
-  if (!server->hasArg("plain") || server->arg("plain").length() > 128) {
+// The location route (`allow`) also holds the hosts the page showed, up to 4 of 96 bytes: its body is read up to
+// 512 bytes, the others' up to 128.
+bool requestId(String& id, int* allow = nullptr, String* hosts = nullptr) {
+  if (!server->hasArg("plain") || server->arg("plain").length() > (allow ? 512u : 128u)) {
     reply(400, "Expected JSON with id");
     return false;
   }
@@ -339,6 +341,13 @@ bool requestId(String& id, int* allow = nullptr) {
       return false;
     }
     *allow = doc["allow"].as<bool>();
+    if (*allow && hosts) {   // a grant says which hosts the user was shown (a revoke has no use for them)
+      if (!doc["hosts"].is<const char*>()) {
+        reply(400, F("Expected JSON with id, allow and hosts"));
+        return false;
+      }
+      *hosts = doc["hosts"].as<String>();
+    }
   }
   return true;
 }
@@ -572,20 +581,28 @@ void selectTheme() {
   reply(200, id);
 }
 // POST /api/themes/location: the user's switch for a theme that sends the device
-// location (a data source with "location": true). JSON `{"id":...,"allow":true|false}`.
+// location (a data source with "location": true). JSON `{"id":...,"allow":true|false}`, and
+// with `true` also `"hosts":"<the hosts the list showed, as it showed them>"`.
 // A revoke needs no memory and always works: the switch goes off at once, so the next
-// fetch is skipped, and then the index line is written. A grant reads the package (the
-// running theme is freed first, as for the list), so the hosts are those of the package
-// as it is, and a theme that sends nothing has nothing to switch on. The package itself
-// is not changed and the theme is not reloaded.
+// fetch is skipped, and then the index line is written; if that write fails the reply is 500
+// (the switch is off all the same, and no index is left that a boot could read it from). A
+// request already running when the user unticks still completes. A grant reads the package
+// (the running theme is freed first, as for the list), so the hosts are those of the package
+// as it is, and a theme that sends nothing has nothing to switch on. The user agreed to the
+// hosts the page showed: if the package has other ones now (the same ID installed again from
+// another tab), the answer is 409 and nothing is switched on. The package itself is not
+// changed and the theme is not reloaded.
 void setLocationConsent() {
   if (!auth()) return;
-  String id;
+  String id, shown;
   int allow;
-  if (!requestId(id, &allow)) return;
+  if (!requestId(id, &allow, &shown)) return;
   if (!allow) {
     g_themeMode.locationConsent().set(id.c_str(), false);
-    updateIndex("", nullptr, id.c_str(), false);   // no line is dropped; this one is written without the switch
+    if (!updateIndex("", nullptr, id.c_str(), false)) {   // no line is dropped; this one is written without the switch
+      reply(500, F("The switch is off, but it could not be saved"));
+      return;
+    }
     reply(200, id);
     return;
   }
@@ -611,6 +628,10 @@ void setLocationConsent() {
   }
   if (info.hosts.empty()) {
     reply(400, F("This theme does not use the device location"));
+    return;
+  }
+  if (shown != info.hosts.c_str()) {
+    reply(409, F("The hosts of this theme have changed since the list was loaded; check them in the new list"));
     return;
   }
   info.consent = true;

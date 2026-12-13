@@ -11,7 +11,7 @@ let response,requests=[],toast='',requestFails=false;
 const context={
  $:id=>nodes[id],C:{},Promise,JSON,Math,FormData:class {},
  document:{createElement:()=>({})},j:async()=>response,
- fetch:async(path,options)=>{requests.push([path,JSON.parse(options.body)]);return requestFails?{ok:false,json:async()=>({error:'Theme not installed'})}:{ok:true,json:async()=>({id:'broken'})}},
+ fetch:async(path,options)=>{requests.push([path,JSON.parse(options.body)]);return requestFails?{ok:false,json:async()=>({error:requestFails===true?'Theme not installed':requestFails})}:{ok:true,json:async()=>({id:'broken'})}},
  toast:message=>toast=message,sv:(id,value)=>nodes[id].value=value,modeChanged:()=>{}
 };
 vm.createContext(context);vm.runInContext(code,context);
@@ -66,7 +66,8 @@ vm.createContext(context);vm.runInContext(code,context);
  nodes.themeSelect.value='wx';context.themeChoiceChanged();
  nodes.themeLocation.checked=true;context.themeLocationChanged();await tick();await tick();await tick();
  assert.equal(requests.length,1);assert.equal(requests[0][0],'/api/themes/location');
- assert.deepEqual(requests[0][1],{id:'wx',allow:true});
+ // the grant carries the hosts the page showed, as it showed them, so the device can tell that they changed (409)
+ assert.deepEqual(requests[0][1],{id:'wx',allow:true,hosts:'a.example,b.example'});
  assert.equal(nodes.themeSelect.value,'wx');assert.equal(nodes.themeLocation.checked,true);assert.equal(nodes.themeLocation.disabled,false);
  // unticking it asks to revoke
  requests.length=0;
@@ -81,6 +82,26 @@ vm.createContext(context);vm.runInContext(code,context);
  requestFails=false;
  assert.equal(toast,'Theme not installed');
  assert.equal(nodes.themeLocation.checked,false);assert.equal(nodes.themeSelect.value,'wx');
+ // another tab installed the theme again with another host while this list was open: the device answers 409, the
+ // page says so, reads the list again and shows the new host with the box off (nothing was allowed)
+ requests.length=0;toast='';
+ const changed='The hosts of this theme have changed since the list was loaded; check them in the new list';
+ nodes.themeSelect.value='wx';context.themeChoiceChanged();
+ response={selected:'healthy',freeBytes:65536,themes:listed.map(t=>t.id==='wx'?{...t,locationHosts:'new.example'}:t)};
+ requestFails=changed;
+ nodes.themeLocation.checked=true;context.themeLocationChanged();await tick();await tick();await tick();
+ requestFails=false;
+ assert.deepEqual(requests[0],['/api/themes/location',{id:'wx',allow:true,hosts:'a.example,b.example'}]);   // the hosts the old page showed
+ assert.equal(toast,changed);
+ assert.equal(nodes.themeLocation.checked,false);assert.equal(nodes.themeLocation.disabled,false);assert.equal(nodes.themeSelect.value,'wx');
+ assert.match(nodes.themeLocationLabel.textContent,/device location to new\.example$/);
+ // and ticking it now sends the host that is shown now
+ requests.length=0;
+ response={selected:'healthy',freeBytes:65536,themes:listed.map(t=>t.id==='wx'?{...t,locationHosts:'new.example',locationConsent:true}:t)};
+ nodes.themeLocation.checked=true;context.themeLocationChanged();await tick();await tick();await tick();
+ assert.deepEqual(requests[0],['/api/themes/location',{id:'wx',allow:true,hosts:'new.example'}]);
+ assert.equal(nodes.themeLocation.checked,true);
+ response={selected:'healthy',freeBytes:65536,themes:listed};
  response={selected:'',freeBytes:65536,themes:[]};await context.loadThemes();
  assert.equal(nodes.themeLocationRow.style.display,'none');                       // no theme, no switch
  // A save the device refuses (or never answers) must say so: the Save

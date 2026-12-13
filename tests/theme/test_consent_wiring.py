@@ -49,10 +49,16 @@ class RouteTests(unittest.TestCase):
         # The one reader of the body (requestId) also reads `allow` when the route asks for it, after the
         # ID has passed the same checks as for select and delete.
         handler = body(WEB, "void setLocationConsent()")
-        self.assertIn("requestId(id, &allow)", handler)
+        self.assertIn("requestId(id, &allow, &shown)", handler)
         reader = body(WEB, "bool requestId(")
         self.assertIn("is<bool>()", reader)
         self.assertIn("Expected JSON with id and allow", reader)
+        # a grant also reads the hosts the page showed, a string; the body is read up to 512 bytes for this route, 128 for the others
+        self.assertIn("(allow ? 512u : 128u)", reader)
+        self.assertIn("if (*allow && hosts) {", reader)
+        self.assertIn('!doc["hosts"].is<const char*>()', reader)
+        self.assertIn("Expected JSON with id, allow and hosts", reader)
+        self.assertLess(reader.index('*allow = doc["allow"].as<bool>();'), reader.index('doc["hosts"]'))
         self.assertLess(reader.index("Invalid theme ID"), reader.index("Expected JSON with id and allow"))
         self.assertLess(reader.index("if (allow)"), reader.index("is<bool>()"))
         self.assertIn('*allow = doc["allow"].as<bool>();', reader)
@@ -66,10 +72,24 @@ class RouteTests(unittest.TestCase):
         for later in ("inspectInstalledTheme(", "g_themeMode.release(", "reply(404", "reply(503"):
             self.assertIn(later, handler)
             self.assertLess(revoke, handler.index(later), later)
-        # the revoke ends the request (its reply is 200 even when the index write fails: the switch is off in RAM)
+        # the revoke ends the request: 500 when the index write fails (the switch is off in RAM all the same), else 200
         after = handler[revoke : handler.index("g_themeMode.release(")]
-        self.assertIn("reply(200", after)
+        self.assertIn("if (!updateIndex(", after)
+        self.assertLess(after.index("if (!updateIndex("), after.index("reply(500"))
+        self.assertLess(after.index("reply(500"), after.index("reply(200"))
         self.assertIn("return;", after)
+        # the switch is off in RAM before the write is tried
+        self.assertLess(after.index("locationConsent().set(id.c_str(), false)"), after.index("if (!updateIndex("))
+
+    def test_a_grant_for_other_hosts_than_the_page_showed_is_a_409_and_changes_nothing(self):
+        handler = body(WEB, "void setLocationConsent()")
+        check = handler.index("shown != info.hosts.c_str()")
+        # after the package was read and has hosts, before the line is written and the switch set
+        self.assertGreater(check, handler.index("This theme does not use the device location"))
+        self.assertLess(check, handler.index("info.consent = true;"))
+        self.assertLess(check, handler.index("locationConsent().set(id.c_str(), true)"))
+        self.assertIn("reply(409", handler[check : handler.index("info.consent = true;")])
+        self.assertIn("return;", handler[check : handler.index("info.consent = true;")])
 
     def test_a_grant_reads_the_package_and_refuses_a_theme_with_no_location_source(self):
         handler = body(WEB, "void setLocationConsent()")

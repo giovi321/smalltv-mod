@@ -1,0 +1,313 @@
+// The routes of the consent for the device location, on the host: the firmware's own handlers in
+// src/features/theme/ThemeWeb.cpp, driven through the routes they register, on a made-up web server and file
+// system (tests/theme/webshim), as test_install_scope.cpp drives the install.
+//
+// What is checked here is what only the handlers do (the rules they call are in test_consent.cpp):
+//   - POST /api/themes/location with "allow": true takes the hosts the page showed (`hosts`) and answers 409
+//     when the package has other ones now (another tab reinstalled the ID with a new host);
+//   - the same with "allow": false answers 500 when the index cannot be written, and the switch is off in RAM
+//     all the same.
+//
+// Build (tests/theme/run.sh has the same line):
+// c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266
+//   -DSMALLTV_FAMILY_ESP8266 -DWITH_RAIN=0 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1
+//   -include tests/fuzz/shim/progmem.h -Itests/theme/webshim -Itests/theme/modeshim -Itests/fuzz/shim -Isrc
+//   -Isrc/features/theme -I<ArduinoJson> tests/theme/test_location_route.cpp src/features/theme/ThemeWeb.cpp
+//   src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp
+#include "ThemeCatalog.h"
+#include "ThemeMode.h"
+#include "ThemeWeb.h"
+#include "Clock.h"
+#include "Gfx.h"
+#include "Platform.h"
+#include "ThemeDataClient.h"
+#include "ThemeFootprint.h"
+#include "WifiReserve.h"
+#include <Arduino_GFX_Library.h>
+#include <ArduinoJson.h>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <new>
+#include <string>
+#include <vector>
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+#define CHECKF(cond, ...) do { if (!(cond)) { std::printf("FAIL %s:%d  %s: ", __FILE__, __LINE__, #cond); std::printf(__VA_ARGS__); std::printf("\n"); failures++; } } while (0)
+
+int g_heapPause = 0;   // the stand-in file system keeps its own allocations out of a heap count (webshim/LittleFS.h); not counted here
+
+// ---- what the firmware code stands on (as in test_install_scope.cpp) -----------------------------
+uint32_t g_millis = 1000;
+WiFiClass WiFi;
+MDNSClass MDNS;
+UpdateClass Update;
+EspClass ESP;
+FSClass LittleFS;
+static Arduino_GFX g_gfx;
+uint16_t gfxTint(uint16_t rgb565) { return rgb565; }
+Arduino_GFX* gfxDev() { return &g_gfx; }
+void gfxMessage(const char*, const char*, uint16_t) {}
+bool clockNow(struct tm&) { return false; }
+void clockReapply(const Settings&) {}
+bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>&) { return false; }
+void themeFetchNote(int) {}
+bool themeFetchRoom(uint32_t) { return true; }
+size_t settingsStoredSize() { return 0; }
+bool saveSettings(const Settings&) { return true; }
+static Settings cfg;
+void appInvalidate() { g_themeMode.invalidate(cfg); }
+void appThemeRefused(smalltv::PassedTheme&, bool, uint8_t, const String&, const String&) {}
+void appThemeAccepted() {}
+
+// ---- packages -------------------------------------------------------------------------------------
+static void put16(std::string& s, unsigned v) { s += char(v & 255); s += char(v >> 8 & 255); }
+static void put32(std::string& s, unsigned v) { put16(s, v & 0xffff); put16(s, v >> 16); }
+struct Src { std::string id, url; bool location; };
+// A spec 2 theme with the given data sources; its one layer shows the first source.
+static std::string package(const std::string& id, const std::vector<Src>& sources) {
+  std::string m = "{\"spec\":2,\"theme\":{\"id\":\"" + id + "\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
+                  "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"data\":[";
+  for (size_t i = 0; i < sources.size(); ++i) {
+    const Src& s = sources[i];
+    m += std::string(i ? "," : "") + "{\"id\":\"" + s.id + "\",\"url\":\"" + s.url + "\",\"interval\":300," +
+         (s.location ? "\"location\":true," : "") + "\"fields\":[{\"id\":\"temp\",\"path\":\"t\"}]}";
+  }
+  m += "],\"layers\":[{\"id\":\"t00\",\"type\":\"text\",\"x\":8,\"y\":8,\"anchor\":\"top-left\",\"value\":\"{" + sources[0].id +
+       ".temp}\",\"size\":16,\"color\":\"#101010\"}]}";
+  std::string out = "STH1";
+  put16(out, 1);
+  put16(out, 0);
+  const std::string path = "theme.json";
+  put16(out, unsigned(path.size()));
+  put32(out, unsigned(m.size()));
+  return out + path + m;
+}
+
+// ---- driving the routes ---------------------------------------------------------------------------
+static bool yes() { return true; }
+static ESP8266WebServer web;
+static Settings settings;
+struct Answer { int code = 0; std::string body; };
+static Answer post(const char* route, const std::string& json) {
+  Answer a;
+  web.args.clear();
+  web.args["plain"] = json;
+  web.onSend = [&a](int code, const std::string& body) { a.code = code; a.body = body; };
+  web.done[route]();
+  web.onSend = nullptr;
+  return a;
+}
+static Answer location(const std::string& id, bool allow, const char* hosts = nullptr) {
+  std::string json = "{\"id\":\"" + id + "\",\"allow\":" + (allow ? "true" : "false");
+  if (hosts) json += std::string(",\"hosts\":\"") + hosts + "\"";
+  return post("/api/themes/location", json + "}");
+}
+
+// The device after a boot: no switch in RAM, the routes registered again (themeWebBegin reads the index).
+static void boot() {
+  g_themeMode.~ThemeMode();
+  new (&g_themeMode) ThemeMode();
+  web.done.clear();
+  themeWebBegin(web, settings, yes, yes, yes, yes);
+}
+static void freshDevice() {
+  LittleFS.files.clear();
+  LittleFS.onCall = nullptr;
+  LittleFS.failOpenWrite.clear();
+  ESP.freeHeap = 60000;
+  ESP.maxBlock = 30000;
+  boot();
+}
+// An installed theme with the index line the install writes for it (the switch off, or on).
+static void install(const std::string& id, const std::vector<Src>& sources, bool consent) {
+  const std::string pkg = package(id, sources);
+  LittleFS.files["/themes/" + id + ".stheme"] = pkg;
+  smalltv::InstalledTheme entry;
+  entry.id = id;
+  entry.name = "Test";
+  entry.author = "test";
+  entry.version = "1";
+  entry.bytes = uint32_t(pkg.size());
+  entry.valid = true;
+  smalltv::Theme theme;
+  std::string error;
+  {
+    ThemeFile file;
+    file.open(("/themes/" + id + ".stheme").c_str());
+    smalltv::Package package(file);
+    CHECK(package.load(theme, error));
+  }
+  entry.hosts = smalltv::locationHosts(theme);
+  entry.consent = consent;
+  LittleFS.files["/themes/.index"] += smalltv::themeIndexLine(entry);
+}
+static const std::string& index() { return LittleFS.files["/themes/.index"]; }
+// The index line of `id`, "" if none.
+static std::string lineOf(const std::string& id) {
+  const std::string key = "\"id\":\"" + id + "\"";
+  const size_t at = index().find(key);
+  if (at == std::string::npos) return "";
+  const size_t from = index().rfind('\n', at);
+  const size_t start = from == std::string::npos ? 0 : from + 1;
+  return index().substr(start, index().find('\n', at) - start);
+}
+static bool lineHasSwitch(const std::string& id) { return lineOf(id).find("\"ok\":true") != std::string::npos; }
+
+static const std::vector<Src> OneHost = {{"w", "http://a.example/f?q={lat}", true}};
+static const std::vector<Src> OtherHost = {{"w", "http://b.example/f?q={lat}", true}};
+static const std::vector<Src> TwoHosts = {{"w", "http://a.example/f?q={lat}", true}, {"x", "http://b.example/f?q={lon}", true}};
+static const std::vector<Src> NoLocation = {{"w", "http://a.example/f", false}};
+
+// ---- the grant takes the hosts the page showed ------------------------------------------------
+static void testGrantWithTheHostsShown() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  const Answer a = location("loc-01", true, "a.example");
+  CHECKF(a.code == 200, "the grant answered %d: %s", a.code, a.body.c_str());
+  CHECK(g_themeMode.locationConsent().allowed("loc-01"));
+  CHECK(lineHasSwitch("loc-01"));
+  // two hosts: the list as the page showed it, in the order of the sources
+  install("loc-02", TwoHosts, false);
+  const Answer two = location("loc-02", true, "a.example,b.example");
+  CHECKF(two.code == 200, "the grant of two hosts answered %d: %s", two.code, two.body.c_str());
+  CHECK(g_themeMode.locationConsent().allowed("loc-02") && lineHasSwitch("loc-02"));
+}
+
+// Another tab reinstalled the ID with another host while the list was open: the tick on the old page
+// answers 409, and nothing is switched on.
+static void testGrantForOtherHostsIs409() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  LittleFS.files["/themes/loc-01.stheme"] = package("loc-01", OtherHost);   // the same ID, a new host (b.example)
+  const std::string indexBefore = index();
+  const Answer a = location("loc-01", true, "a.example");
+  CHECKF(a.code == 409, "the grant for the old host answered %d: %s", a.code, a.body.c_str());
+  CHECKF(a.body.find("host") != std::string::npos && a.body.find("{\"error\":") == 0, "the answer says what is wrong: %s", a.body.c_str());
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01"));
+  CHECK(index() == indexBefore);   // not written
+  // the page is told again and ticks with the new host: it goes through
+  const Answer b = location("loc-01", true, "b.example");
+  CHECKF(b.code == 200, "the grant for the new host answered %d: %s", b.code, b.body.c_str());
+  CHECK(g_themeMode.locationConsent().allowed("loc-01"));
+}
+
+// Not the same list: another order, one host of two, a host more, a prefix, another case, an empty list.
+static void testGrantForAnyOtherListIs409() {
+  freshDevice();
+  install("loc-02", TwoHosts, false);
+  for (const char* shown : {"b.example,a.example", "a.example", "b.example", "a.example,b.example,c.example", "a.example,", "a.example,b.exampl",
+                            "A.example,b.example", "a.example, b.example", "", "a.example,b.example,"}) {
+    const Answer a = location("loc-02", true, shown);
+    CHECKF(a.code == 409, "hosts [%s] answered %d: %s", shown, a.code, a.body.c_str());
+    CHECKF(!g_themeMode.locationConsent().allowed("loc-02"), "hosts [%s] switched the location on", shown);
+  }
+  CHECK(!lineHasSwitch("loc-02"));
+  CHECK(location("loc-02", true, "a.example,b.example").code == 200);
+}
+
+// A grant with no `hosts`, or one that is not a string, is a bad request (an old page cannot approve what it did not show).
+static void testGrantNeedsHosts() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  const Answer none = location("loc-01", true);
+  CHECKF(none.code == 400, "no hosts answered %d: %s", none.code, none.body.c_str());
+  CHECK(none.body.find("hosts") != std::string::npos);
+  const Answer number = post("/api/themes/location", "{\"id\":\"loc-01\",\"allow\":true,\"hosts\":5}");
+  CHECKF(number.code == 400, "hosts as a number answered %d: %s", number.code, number.body.c_str());
+  const Answer list = post("/api/themes/location", "{\"id\":\"loc-01\",\"allow\":true,\"hosts\":[\"a.example\"]}");
+  CHECKF(list.code == 400, "hosts as a list answered %d: %s", list.code, list.body.c_str());
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01"));
+  CHECK(!lineHasSwitch("loc-01"));
+}
+
+// The theme with no location source has nothing to switch on, whatever hosts the page sends (the old answer).
+static void testGrantForAThemeWithNoLocationIs400() {
+  freshDevice();
+  install("plain-01", NoLocation, false);
+  const Answer a = location("plain-01", true, "");
+  CHECKF(a.code == 400, "answered %d: %s", a.code, a.body.c_str());
+  CHECK(a.body.find("does not use the device location") != std::string::npos);
+  const Answer b = location("plain-01", true, "a.example");
+  CHECKF(b.code == 400, "answered %d: %s", b.code, b.body.c_str());
+  CHECK(!g_themeMode.locationConsent().allowed("plain-01"));
+}
+
+// The body is read up to 512 bytes for this route (4 hosts of 96 bytes are 387), 128 for the others.
+static void testTheBodyHoldsFourLongHosts() {
+  freshDevice();
+  std::string hosts, host[4];
+  std::vector<Src> sources;
+  for (int i = 0; i < 4; ++i) {
+    host[i] = std::string(86, char('a' + i)) + ".example" + "xx";   // 96 bytes
+    sources.push_back({std::string("s") + char('a' + i), "http://" + host[i] + "/f?q={lat}", true});
+    hosts += (i ? "," : "") + host[i];
+  }
+  install("loc-04", sources, false);
+  CHECK(hosts.size() == 4 * 96 + 3);
+  const Answer a = location("loc-04", true, hosts.c_str());
+  CHECKF(a.code == 200, "four hosts of 96 bytes answered %d: %s", a.code, a.body.c_str());
+  CHECK(g_themeMode.locationConsent().allowed("loc-04"));
+  // a body over 512 bytes is refused as before
+  const Answer big = location("loc-04", true, (hosts + hosts).c_str());
+  CHECKF(big.code == 400, "a body of %u bytes answered %d: %s", unsigned(hosts.size() * 2 + 40), big.code, big.body.c_str());
+  // the other routes still stop at 128 bytes
+  const Answer select = post("/api/themes/select", "{\"id\":\"" + std::string(140, 'x') + "\"}");
+  CHECKF(select.code == 400, "select with a body over 128 bytes answered %d: %s", select.code, select.body.c_str());
+}
+
+// A revoke takes no hosts and needs no memory or package.
+static void testRevokeNeedsNoHosts() {
+  freshDevice();
+  install("loc-01", OneHost, true);
+  boot();   // the switch is read from the index
+  CHECK(g_themeMode.locationConsent().allowed("loc-01"));
+  const Answer a = location("loc-01", false);
+  CHECKF(a.code == 200, "the revoke answered %d: %s", a.code, a.body.c_str());
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01"));
+  CHECK(!lineHasSwitch("loc-01") && !lineOf("loc-01").empty());   // the line stays, without the switch
+  // for a package that is gone, too
+  LittleFS.files.erase("/themes/loc-01.stheme");
+  CHECK(location("loc-01", false, "a.example").code == 200);
+}
+
+// ---- a revoke whose index write fails ---------------------------------------------------------
+static void testRevokeThatCannotBeSavedIs500() {
+  freshDevice();
+  install("loc-01", OneHost, true);
+  install("loc-02", OneHost, true);
+  boot();
+  CHECK(g_themeMode.locationConsent().allowed("loc-01") && g_themeMode.locationConsent().allowed("loc-02"));
+  LittleFS.failOpenWrite = "/themes/.index.new";
+  const Answer a = location("loc-01", false);
+  CHECKF(a.code == 500, "the revoke with no index write answered %d: %s", a.code, a.body.c_str());
+  CHECK(a.body.find("{\"error\":") == 0);
+  // nothing leaks: the switch is off in RAM, and no index is left that a boot could read it from
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01"));
+  CHECK(LittleFS.files.count("/themes/.index") == 0 && LittleFS.files.count("/themes/.index.new") == 0);
+  LittleFS.failOpenWrite.clear();
+  boot();
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01"));
+  // and a revoke that can be saved answers 200 again
+  install("loc-03", OneHost, true);
+  boot();
+  const Answer b = location("loc-03", false);
+  CHECKF(b.code == 200, "the revoke answered %d: %s", b.code, b.body.c_str());
+}
+
+int main() {
+  boot();
+  CHECK(web.done.count("/api/themes/location") == 1);
+  testGrantWithTheHostsShown();
+  testGrantForOtherHostsIs409();
+  testGrantForAnyOtherListIs409();
+  testGrantNeedsHosts();
+  testGrantForAThemeWithNoLocationIs400();
+  testTheBodyHoldsFourLongHosts();
+  testRevokeNeedsNoHosts();
+  testRevokeThatCannotBeSavedIs500();
+  if (failures) { std::printf("test_location_route: %d FAILED\n", failures); return 1; }
+  std::printf("test_location_route: all checks passed\n");
+  return 0;
+}

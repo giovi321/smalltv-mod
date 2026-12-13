@@ -351,11 +351,17 @@ the user has switched that on for that theme:
   off by default. `GET /api/themes` has `locationHosts` (the hosts of the location sources,
   separated by a comma, each once) and `locationConsent` (`true` or `false`) for such a theme,
   and neither key for any other.
-- Switch it on or off with `POST /api/themes/location`, JSON `{ "id": "...", "allow": true }`.
-  The same login and Host/Origin check as the other theme routes. Switching on reads the
-  package (`404` if it is not installed, `400` if it is invalid or has no location source,
-  `503` when there is not enough memory to read it: try again); switching off needs no
-  memory and always works.
+- Switch it on or off with `POST /api/themes/location`, JSON `{ "id": "...", "allow": true,
+  "hosts": "a.example,b.example" }`. `hosts` is the list the user was shown (`locationHosts`
+  of `GET /api/themes`, as it was) and is needed to switch on. The same login and Host/Origin
+  check as the other theme routes. Switching on reads the package (`404` if it is not
+  installed, `400` if it is invalid, has no location source or has no `hosts`, `503` when
+  there is not enough memory to read it: try again). If the package has other hosts than
+  `hosts` now (the same ID was installed again, from another tab, while the list was open),
+  the answer is `409` and nothing is switched on: the page reads the list again and shows the
+  new hosts. Switching off needs no `hosts`, no package and no memory: the switch is off at
+  once. It answers `500` if the list of themes cannot be written; the switch is off all the
+  same, and no stored list is left that could turn it on again.
 - Without the switch the fetch is skipped as with no location set: no request is made, the old
   values stay, and `/api/status` shows `"fetchLast":"noconsent"`. This is checked before the
   location is read, so a device with no location set says `noconsent` too. A skip is not a
@@ -1470,7 +1476,7 @@ upload callbacks. Responses are JSON; failures contain `error`.
 | `POST /api/themes/install` | One multipart file; returns `201` and `{ "id": "..." }` |
 | `POST /api/themes/select` | JSON `{ "id": "..." }`; validates, saves, activates, starts NTP |
 | `POST /api/themes/delete` | JSON `{ "id": "..." }`; rejects deletion of a valid active theme; permits removal of a corrupt selected package |
-| `POST /api/themes/location` | JSON `{ "id": "...", "allow": true }` or `false`; the user's switch for a theme that sends the device location (see [the device location](#the-device-location-in-a-url-spec-2)); `GET /api/themes` shows it as `locationHosts` and `locationConsent` |
+| `POST /api/themes/location` | JSON `{ "id": "...", "allow": true, "hosts": "..." }` (the hosts the list showed; `409` if the package has other ones now) or `{ "id": "...", "allow": false }`; the user's switch for a theme that sends the device location (see [the device location](#the-device-location-in-a-url-spec-2)); `GET /api/themes` shows it as `locationHosts` and `locationConsent` |
 
 Invalid uploads return 400; duplicate IDs and valid active-theme deletion return 409; missing
 themes return 404. `POST /api/themes/select` answers a package that fails to load
