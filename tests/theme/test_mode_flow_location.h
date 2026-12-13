@@ -1,4 +1,4 @@
-// ---- the device location in a data URL (cloud-results/issue-location/design.md) ----
+// ---- the device location in a data URL ----
 
 // A spec 2 theme with one data source and one text layer that shows its value.
 static std::string makeDataPackage(const std::string& id, const std::string& url, bool location) {
@@ -17,7 +17,7 @@ static std::string makeDataPackage(const std::string& id, const std::string& url
 }
 static const char* WeatherUrl = "http://a.test/f?latitude={lat}&longitude={lon}&timezone=auto";
 // The device is online and the theme runs with the device at `lat`, `lon`. The user has switched the
-// location on for the theme (the consent, cloud-results/loc-consent/design.md), unless `consent` is false.
+// location on for the theme (the consent), unless `consent` is false.
 static void startOnline(const char* id, float lat, float lon, bool consent = true) {
   reset(MODE_THEME, id);
   WiFi.up = true;
@@ -115,7 +115,7 @@ static void testALocationFetchRefusedByTheClientIsNotNoted() {
   WiFi.up = false;
 }
 
-// ---- the consent (cloud-results/loc-consent/design.md) ----
+// ---- the consent ----
 // The location goes into a URL only for a theme the user has switched it on for.
 // FetchStats outcome 4 is "noconsent" (/api/status: "fetchLast":"noconsent").
 

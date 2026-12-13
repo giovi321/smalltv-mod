@@ -720,7 +720,7 @@ class DecimalsTests(unittest.TestCase):
 
 class LocationTests(unittest.TestCase):
     """`"location": true` and {lat} / {lon} in a data URL: the skill's rules and the
-    firmware's own message texts (design: cloud-results/issue-location/design.md)."""
+    firmware's own message texts."""
 
     NEEDS_SPEC = 'data[0].location: needs "spec": 2'
     ONLY = 'data[0].url: only {lat} and {lon} may be used in the URL'

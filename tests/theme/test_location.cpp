@@ -1,4 +1,4 @@
-// The device location in a theme data URL (design: cloud-results/issue-location/design.md).
+// The device location in a theme data URL.
 //
 // A data source with "location": true may carry {lat} and {lon} in its URL; the
 // firmware fills them in at each fetch (fillLocationUrl, ThemeData.h) with the

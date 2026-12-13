@@ -1,4 +1,4 @@
-// The consent for the device location, per theme (design: cloud-results/loc-consent/design.md).
+// The consent for the device location, per theme.
 //
 // A theme whose data sources use "location": true sends the device location to the hosts of
 // their URLs. The location is filled in only after the user has switched that on for the theme

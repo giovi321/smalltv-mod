@@ -33,7 +33,7 @@ vm.createContext(context);vm.runInContext(code,context);
  nodes.themeSelect.value='healthy';context.themeChoiceChanged();assert.equal(nodes.themeUseBtn.disabled,false);
  response={selected:'',freeBytes:65536,themes:[]};await context.loadThemes();assert.equal(nodes.themeUseBtn.disabled,true);
  // A theme that sends the device location: the list says to which hosts and offers the switch
- // (cloud-results/loc-consent/design.md). The switch is the device's answer, never the page's guess.
+ // The switch is the device's answer, never the page's guess.
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
  const listed=[
   {id:'healthy',name:'Clock',version:'1',bytes:100,valid:true},
