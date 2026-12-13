@@ -42,7 +42,10 @@ Use only when the clock shows live values. The TV polls each URL itself.
   "sends the device location to <host>" with a switch that is off after every install; until the
   user ticks it no request is made (`fetchLast` is `noconsent`) and the old values stay. Say this
   in the hand-over: name the host, and tell the user to tick the box. The host of such a source
-  is at most 96 bytes and holds only letters, digits, `-`, `.`, `_` (or an IPv6 address in `[ ]`).
+  is at most 96 bytes and holds only letters, digits, `-`, `.`, `_`. Before the first `/` of its URL
+  there is no `@` (no user info), `?`, `#`, `\`, `{`, `}`, `[` or `]`: no `{lat}` or `{lon}` in the host,
+  no IPv6 address, and a `/` after the host (`http://wx.example/?q={lat}`), so that the host in the
+  list is the one the TV connects to.
 - Text uses them as `{weather.temp}`; bindings use the same name as `source`. A missing or
   non-numeric value keeps the layer's static value; a failed fetch keeps the last value.
 - Installing the theme makes the TV poll these URLs, LAN addresses included. Tell the user.

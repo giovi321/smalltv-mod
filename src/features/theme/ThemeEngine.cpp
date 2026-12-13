@@ -811,6 +811,7 @@ static const char urlOnlyLatLon[] PROGMEM = "only {lat} and {lon} may be used in
 static const char urlNeedsPlaceholder[] PROGMEM = "\"location\" needs {lat} or {lon} in the URL";
 static const char urlNeedsLocation[] PROGMEM = "add \"location\": true to use {lat} or {lon}";
 static const char urlTooLong[] PROGMEM = "too long once {lat} and {lon} are filled in (at most 200 bytes)";
+static const char urlAuthorityChars[] PROGMEM = "the host of a \"location\" source is the text before the first /, and it has none of @ ? # \\ { } [ ]";
 static const char urlHostTooLong[] PROGMEM = "the host of a \"location\" source is at most 96 bytes";
 static const char urlHostChars[] PROGMEM = "the host of a \"location\" source has a character that is not allowed in a host name";
 static const char sizeWithFont[] PROGMEM = "not allowed with a font, which sets the size";
@@ -1209,7 +1210,10 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
         if (!clean) return sf.fail("url", fromFlash(urlOnlyLatLon));
         if (lats + lons == 0) return sf.fail("url", fromFlash(urlNeedsPlaceholder));
         if (data.url.size() + (LocationLatBytes - 5) * lats + (LocationLonBytes - 5) * lons > MaxDataUrl) return sf.fail("url", fromFlash(urlTooLong));
-        // The theme list shows the host to the user, who decides whether the location may go there.
+        // The theme list shows the host to the user, who decides whether the location may go there: it
+        // must be the host the client connects to, so the authority has no character that two readers of
+        // the URL could read in two ways (no user info, no {lat}, no IPv6 brackets: locationAuthorityChars).
+        if (!locationAuthorityChars(data.url)) return sf.fail("url", fromFlash(urlAuthorityChars));
         const std::string host = urlHost(data.url);
         if (host.size() > MaxLocationHost) return sf.fail("url", fromFlash(urlHostTooLong));
         if (!locationHostChars(host)) return sf.fail("url", fromFlash(urlHostChars));

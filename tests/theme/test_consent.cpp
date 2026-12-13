@@ -141,22 +141,21 @@ static void testUrlHost() {
   assert(urlHost("https://api.open-meteo.com/v1/forecast?latitude={lat}") == "api.open-meteo.com");
   assert(urlHost("http://wx.example/f") == "wx.example");
   assert(urlHost("http://wx.example") == "wx.example");              // no path
-  assert(urlHost("http://wx.example?q=1") == "wx.example");          // the query ends the authority
-  assert(urlHost("http://wx.example#top") == "wx.example");
+  // the authority ends at the first / only, as in HTTPClient::begin() of both cores: a ? or a # does not end it
+  assert(urlHost("http://wx.example?q=1") == "wx.example?q=1");
+  assert(urlHost("http://wx.example#top") == "wx.example#top");
   assert(urlHost("http://wx.example:8080/f") == "wx.example");       // the port is not part of the host
   assert(urlHost("http://WX.Example.COM/f") == "wx.example.com");    // lower case
-  // user info is not the host: the text before the last @ of the authority is thrown away
+  // user info is not the host: the text before the FIRST @ of the authority is thrown away
   assert(urlHost("https://api.good.example@evil.example/f") == "evil.example");
   assert(urlHost("https://api.good.example:pw@evil.example:81/f") == "evil.example");
-  assert(urlHost("https://a@b@evil.example/f") == "evil.example");
+  assert(urlHost("https://a@b@evil.example/f") == "b@evil.example");
   // an @ after the authority is not user info
   assert(urlHost("http://wx.example/f?x=a@b.example") == "wx.example");
-  assert(urlHost("http://wx.example?x=a@b.example") == "wx.example");
-  assert(urlHost("http://wx.example#a@b.example") == "wx.example");
-  // an IPv6 literal keeps its brackets, with or without a port
-  assert(urlHost("http://[2001:db8::1]/f") == "[2001:db8::1]");
-  assert(urlHost("http://[2001:db8::1]:8080/f") == "[2001:db8::1]");
-  assert(urlHost("http://u@[2001:db8::1]:8080/f") == "[2001:db8::1]");
+  assert(urlHost("http://wx.example/f#a@b.example") == "wx.example");
+  // the host ends at the first : (the ESP8266 core does not read brackets; a location source has none, see
+  // test_location_host.cpp)
+  assert(urlHost("http://[2001:db8::1]/f") == "[2001");
   // an IPv4 literal
   assert(urlHost("http://198.51.100.7:80/f") == "198.51.100.7");
   // not a URL of the two schemes: no host
@@ -184,9 +183,8 @@ static void testLocationHosts() {
                 {"d", "http://ONE.example/g?x={lat}", true}},
                t, error));
   assert(locationHosts(t) == "one.example,two.example");
-  // the host of a source that has user info is the real one
-  assert(parse({{"w", "http://api.good.example@evil.example/f?x={lat}", true}}, t, error));
-  assert(locationHosts(t) == "evil.example");
+  // a source that has user info is refused (the list would show a host that the URL hides in; see test_location_host.cpp)
+  assert(!parse({{"w", "http://api.good.example@evil.example/f?x={lat}", true}}, t, error));
   // 4 sources, 4 hosts
   assert(parse({{"a", "http://h1.example/?x={lat}", true},
                 {"b", "http://h2.example/?x={lat}", true},
@@ -234,9 +232,11 @@ static void testHostLength() {
   assert(locationHosts(t) == host96);
   assert(!parse({{"w", "http://" + host97 + "/f?x={lat}", true}}, t, error));
   assert(error == "data[0].url: the host of a \"location\" source is at most 96 bytes");
-  // a user info in front is not part of the host, a port neither
-  assert(parse({{"w", "http://u:p@" + host96 + ":8080/f?x={lat}", true}}, t, error));
-  assert(!parse({{"w", "http://u@" + host97 + "/f?x={lat}", true}}, t, error));
+  // a port is not part of the host
+  assert(parse({{"w", "http://" + host96 + ":8080/f?x={lat}", true}}, t, error));
+  assert(locationHosts(t) == host96);
+  assert(!parse({{"w", "http://" + host97 + ":8080/f?x={lat}", true}}, t, error));
+  assert(error == "data[0].url: the host of a \"location\" source is at most 96 bytes");
   // the second source is checked with its own number
   assert(!parse({{"a", "http://ok.example/?x={lat}", true}, {"b", "http://" + host97 + "/f?x={lat}", true}}, t, error));
   assert(error == "data[1].url: the host of a \"location\" source is at most 96 bytes");
@@ -250,15 +250,15 @@ static void testHostLength() {
 static void testHostCharacters() {
   Theme t;
   std::string error;
-  const char* const ok[] = {"http://a_b-c.example/f?x={lat}", "http://A.Example.COM:8080/f?x={lat}", "http://[2001:db8::1]:8080/f?x={lat}",
-                            "http://198.51.100.7/f?x={lat}", "http://u:p@wx.example/f?x={lat}", "http://wx.example/a,b?x={lat}"};
+  const char* const ok[] = {"http://a_b-c.example/f?x={lat}", "http://A.Example.COM:8080/f?x={lat}",
+                            "http://198.51.100.7/f?x={lat}", "http://wx.example/a,b?x={lat}"};
   for (const char* url : ok) {
     assert(parse({{"w", url, true}}, t, error));
   }
+  // (a @ ? # \ { } [ ] before the first / is refused with a message of its own: test_location_host.cpp)
   const char* const bad[] = {"http://a,b.example/f?x={lat}", "http://a%2Eb.example/f?x={lat}", "http://a*.example/f?x={lat}",
                              "http://a;b.example/f?x={lat}", "http://caf\xc3\xa9.example/f?x={lat}", "http://a'b.example/f?x={lat}",
-                             "http://a<b.example/f?x={lat}", "http://[2001:db8::1%25eth0]/f?x={lat}", "http://a\\\\b.example/f?x={lat}",
-                             "http://a[b.example/f?x={lat}", "http://a]b.example/f?x={lat}","http://[2001:db8::1/f?x={lat}"};
+                             "http://a<b.example/f?x={lat}"};
   for (const char* url : bad) {
     assert(!parse({{"w", url, true}}, t, error));
     assert(error == "data[0].url: the host of a \"location\" source has a character that is not allowed in a host name");
@@ -269,13 +269,11 @@ static void testHostCharacters() {
     plain = plain.substr(0, plain.find("?x="));
     assert(parse({{"w", plain, false}}, t, error));
   }
-  // the check on a host as urlHost() gives it: a colon is only for an IPv6 address in brackets
-  assert(locationHostChars("wx.example") && locationHostChars("[2001:db8::1]") && locationHostChars("{lat}.example") && locationHostChars(""));
-  assert(!locationHostChars("a:b") && !locationHostChars("[ab") && !locationHostChars("ab]") && !locationHostChars("a[b]") &&
-         !locationHostChars("[a[b]") && !locationHostChars("[a]b]") && !locationHostChars("A.example") && !locationHostChars("a b"));
-  // user info is not the host: a comma there is not looked at
-  assert(parse({{"w", "http://a,b:p@wx.example/f?x={lat}", true}}, t, error));
-  assert(locationHosts(t) == "wx.example");
+  // the check on a host as urlHost() gives it: letters, digits, - . _ only (a colon ends a host, and braces and
+  // brackets are refused before it is looked at)
+  assert(locationHostChars("wx.example") && locationHostChars("a_b-c.example") && locationHostChars(""));
+  assert(!locationHostChars("[2001:db8::1]") && !locationHostChars("{lat}.example") && !locationHostChars("a:b") && !locationHostChars("[ab") &&
+         !locationHostChars("ab]") && !locationHostChars("a[b]") && !locationHostChars("A.example") && !locationHostChars("a b"));
 }
 
 // ---- the index line --------------------------------------------------------------------------

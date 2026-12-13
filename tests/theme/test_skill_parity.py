@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -289,13 +290,28 @@ MANIFESTS = {
     # The host of a "location" source is shown in the theme list and kept in the index: at most 96 bytes.
     'location host 96': manifest(data=[dict(LOC, url='http://' + 'h'*96 + '/f?q={lat}')]),
     'location host 97': manifest(data=[dict(LOC, url='http://' + 'h'*97 + '/f?q={lat}')]),
-    'location host 97 user info port': manifest(data=[dict(LOC, url='http://u:p@' + 'h'*97 + ':80/f?q={lat}')]),
-    'location host 96 user info port': manifest(data=[dict(LOC, url='http://u:p@' + 'h'*96 + ':80/f?q={lat}')]),
+    'location host 97 port': manifest(data=[dict(LOC, url='http://' + 'h'*97 + ':80/f?q={lat}')]),
+    'location host 96 port': manifest(data=[dict(LOC, url='http://' + 'h'*96 + ':80/f?q={lat}')]),
     'plain host 97': manifest(data=[dict(SOURCE, url='http://' + 'h'*97 + '/f')]),
-    # and a plain name: letters, digits, - . _ (or an IPv6 address in brackets)
+    # and a plain name: letters, digits, - . _
     'location host comma': manifest(data=[dict(LOC, url='http://a,b.example/f?q={lat}')]),
-    'location host ipv6': manifest(data=[dict(LOC, url='http://[2001:db8::1]:8080/f?q={lat}')]),
     'plain host comma': manifest(data=[dict(SOURCE, url='http://a,b.example/f')]),
+    # What comes before the first / of a "location" URL (the review of #230): no @ ? # \ { } [ ], so the host in the
+    # list is the host the client connects to. The same URLs of a source that sends nothing stay valid.
+    'location query then at': manifest(data=[dict(LOC, url='http://good.example?@evil.example/w?lat={lat}&lon={lon}')]),
+    'location fragment then at': manifest(data=[dict(LOC, url='http://good.example#@evil.example/w?lat={lat}&lon={lon}')]),
+    'location two at and a port': manifest(data=[dict(LOC, url='http://a@evil.example:80@good.example/?q={lat}')]),
+    'location lat lon in the host': manifest(data=[dict(LOC, url='https://x.{lat}.{lon}.com/', insecureTls=True)]),
+    'location lon in the host': manifest(data=[dict(LOC, url='http://wx.{lon}.example/f?q={lat}')]),
+    'location backslash': manifest(data=[dict(LOC, url='http://wx.example\\evil.example/f?q={lat}')]),
+    'location user info': manifest(data=[dict(LOC, url='http://u:p@wx.example/f?q={lat}')]),
+    'location query no path': manifest(data=[dict(LOC, url='http://wx.example?q={lat}')]),
+    'location ipv6': manifest(data=[dict(LOC, url='http://[2001:db8::1]:8080/f?q={lat}')]),
+    'location port': manifest(data=[dict(LOC, url='http://wx.example:8080/f?q={lat}')]),
+    'location at and brackets after the path': manifest(data=[dict(LOC, url='http://wx.example/f?x=a@b.example&q={lat}&y[0]=1#t')]),
+    'plain query then at': manifest(data=[dict(SOURCE, url='http://good.example?@evil.example/w')]),
+    'plain user info': manifest(data=[dict(SOURCE, url='http://u:p@wx.example/f')]),
+    'plain ipv6': manifest(data=[dict(SOURCE, url='http://[2001:db8::1]:8080/f')]),
     'year token': layer(value='{DD} {MON} {YY}'),
     'spec1 year token': manifest(spec=1, layers=[dict(TEXT, value='{YY}')]),
     'year token near miss': layer(value='{YYY}'),
@@ -383,7 +399,7 @@ MANIFESTS = {
 @needs_native
 class ManifestParityTests(unittest.TestCase):
     def test_validators_agree(self):
-        self.assertEqual(len(MANIFESTS), 125)
+        self.assertEqual(len(MANIFESTS), 138)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'theme.json'
             for name, theme in MANIFESTS.items():
@@ -759,15 +775,17 @@ class LocationTests(unittest.TestCase):
             self.assertEqual(len(url) + lats + 2*lons, worst, (len(url), url[-12:]))   # -90.00 and -180.00 against the 5 bytes of the span
 
     HOST = 'data[0].url: the host of a "location" source is at most 96 bytes'
+    AUTHORITY = ('data[0].url: the host of a "location" source is the text before the first /, '
+                 'and it has none of @ ? # \\ { } [ ]')
 
     def test_the_host_of_a_location_source_is_at_most_96_bytes(self):
-        # the host is what the theme list shows and the index keeps; user info and port are not part of it
+        # the host is what the theme list shows and the index keeps; the port is not part of it
         self.assertEqual(stheme.validate(self.source(url='http://' + 'h'*96 + '/f?q={lat}')), [])
         self.assertEqual(stheme.validate(self.source(url='http://' + 'h'*97 + '/f?q={lat}')), [self.HOST])
-        self.assertEqual(stheme.validate(self.source(url='http://u:p@' + 'h'*96 + ':80/f?q={lat}')), [])
-        self.assertEqual(stheme.validate(self.source(url='http://u:p@' + 'h'*97 + ':80/f?q={lat}')), [self.HOST])
-        # the host after the last @ of the authority, not the text before it
-        self.assertEqual(stheme.validate(self.source(url='http://' + 'h'*97 + '@a.example/f?q={lat}')), [])
+        self.assertEqual(stheme.validate(self.source(url='http://' + 'h'*96 + ':80/f?q={lat}')), [])
+        self.assertEqual(stheme.validate(self.source(url='http://' + 'h'*97 + ':80/f?q={lat}')), [self.HOST])
+        # user info is refused (AUTHORITY below), so it is not a way to hide a long host in front of the real one
+        self.assertEqual(stheme.validate(self.source(url='http://' + 'h'*97 + '@a.example/f?q={lat}')), [self.AUTHORITY])
         # the second source is told with its own number
         second = manifest(data=[dict(LOC, id='first'), dict(LOC, id='second', url='http://' + 'h'*97 + '/f?q={lat}')])
         self.assertEqual(stheme.validate(second), [self.HOST.replace('data[0]', 'data[1]')])
@@ -789,36 +807,73 @@ class LocationTests(unittest.TestCase):
     HOST_CHARS = 'data[0].url: the host of a "location" source has a character that is not allowed in a host name'
 
     def test_the_host_of_a_location_source_is_a_plain_name(self):
-        for url in ('http://a_b-c.example/f?q={lat}', 'http://A.Example.COM:8080/f?q={lat}', 'http://[2001:db8::1]:8080/f?q={lat}',
-                    'http://198.51.100.7/f?q={lat}', 'http://u:p@wx.example/f?q={lat}', 'http://wx.example/a,b?q={lat}',
-                    'http://a,b:p@wx.example/f?q={lat}'):
+        for url in ('http://a_b-c.example/f?q={lat}', 'http://A.Example.COM:8080/f?q={lat}',
+                    'http://198.51.100.7/f?q={lat}', 'http://wx.example/a,b?q={lat}'):
             with self.subTest(url=url):
                 self.assertEqual(stheme.validate(self.source(url=url)), [])
         for url in ('http://a,b.example/f?q={lat}', 'http://a%2Eb.example/f?q={lat}', 'http://a*.example/f?q={lat}',
                     'http://a;b.example/f?q={lat}', 'http://café.example/f?q={lat}', "http://a'b.example/f?q={lat}",
-                    'http://a<b.example/f?q={lat}', 'http://[2001:db8::1%25eth0]/f?q={lat}', 'http://a\\b.example/f?q={lat}',
-                    'http://a[b.example/f?q={lat}', 'http://a]b.example/f?q={lat}','http://[2001:db8::1/f?q={lat}'):
+                    'http://a<b.example/f?q={lat}'):
             with self.subTest(url=url):
                 self.assertEqual(stheme.validate(self.source(url=url)), [self.HOST_CHARS])
         # a source that does not send the location is checked as before
         self.assertEqual(stheme.validate(manifest(data=[dict(SOURCE, url='http://a,b.example/f')])), [])
 
+    CASE = re.compile(r'^  \{"([^"]*)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", (true|false)\},$')
+
+    def table(self):
+        """The URLs of tests/theme/test_location_host.cpp, which the firmware's side checks one by one:
+        (label, URL, the host the TV's HTTP client reads, accepted for a "location" source)."""
+        rows = []
+        for text in (ROOT/'tests/theme/test_location_host.cpp').read_text().splitlines():
+            m = self.CASE.match(text)
+            if m:
+                label, url, host, accepted = m.groups()
+                rows.append((label, url.replace('\\\\', '\\'), host.replace('\\\\', '\\'), accepted == 'true'))
+        return rows
+
+    def test_the_host_the_user_approves_is_the_host_the_client_connects_to(self):
+        rows = self.table()
+        self.assertEqual(len(rows), 35)   # the rows of the C++ table were all read
+        for label, url, host, accepted in rows:
+            theme = self.source(url=url, insecureTls=True)
+            with self.subTest(case=label, url=url):
+                self.assertEqual(stheme.url_host(url), host)
+                errors = stheme.validate(theme)
+                self.assertEqual(errors == [], accepted, errors)
+                if accepted:
+                    self.assertEqual(stheme.location_hosts(theme), [host])
+                else:   # the same URL is fine for a source that sends nothing
+                    plain = url.replace('{lat}', '0').replace('{lon}', '0')
+                    self.assertEqual(stheme.validate(manifest(data=[dict(SOURCE, url=plain, insecureTls=True)])), [])
+
+    def test_the_two_urls_of_the_review(self):
+        for url in ('http://good.example?@evil.example/w?lat={lat}&lon={lon}', 'http://good.example#@evil.example/w?lat={lat}&lon={lon}',
+                    'http://a@evil.example:80@good.example/?q={lat}'):
+            with self.subTest(url=url):
+                self.assertEqual(stheme.url_host(url), 'evil.example')   # where the client connects, not good.example
+                self.assertEqual(stheme.validate(self.source(url=url)), [self.AUTHORITY])
+        self.assertEqual(stheme.validate(self.source(url='https://x.{lat}.{lon}.com/', insecureTls=True)), [self.AUTHORITY])
+
     def test_the_hosts_a_theme_sends_the_location_to(self):
         theme = manifest(data=[dict(SOURCE, id='plain', url='http://plain.example/f'),
                                dict(LOC, id='a', url='http://One.Example:81/f?q={lat}'),
                                dict(LOC, id='b', url='http://two.example/f?q={lon}'),
-                               dict(LOC, id='c', url='http://api.good.example@evil.example/f?q={lon}'),
+                               dict(LOC, id='c', url='http://three.example:8080/f?q={lon}'),
                                dict(LOC, id='d', url='http://one.example/g?q={lat}')])
-        self.assertEqual(stheme.location_hosts(theme), ['one.example', 'two.example', 'evil.example'])
+        self.assertEqual(stheme.location_hosts(theme), ['one.example', 'two.example', 'three.example'])
         self.assertEqual(stheme.location_hosts(manifest(data=[SOURCE])), [])
-        self.assertEqual(stheme.location_hosts(manifest(data=[dict(LOC, url='http://[2001:db8::1]:8080/f?q={lat}')])), ['[2001:db8::1]'])
+        # the host as the client reads it, also for a URL that validate refuses (the first : ends it, the brackets are not read)
+        self.assertEqual(stheme.location_hosts(manifest(data=[dict(LOC, url='http://[2001:db8::1]:8080/f?q={lat}')])), ['[2001'])
 
     @needs_native
     def test_messages_match_the_firmware_text(self):
         cases = (manifest(spec=1, data=[LOC]), self.source(url='http://a/f?tz={tz}&q={lat}'),
                  self.source(url='http://a/f?q=1'), manifest(data=[dict(SOURCE, url='http://a/f?q={lat}')]),
                  self.source(url='http://a/'+'p'*186+'{lat}'), self.source(url='http://' + 'h'*97 + '/f?q={lat}'),
-                 self.source(url='http://a,b.example/f?q={lat}'))
+                 self.source(url='http://a,b.example/f?q={lat}'),
+                 self.source(url='http://good.example?@evil.example/w?lat={lat}&lon={lon}'),
+                 self.source(url='https://x.{lat}.{lon}.com/', insecureTls=True))
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'theme.json'
             for theme in cases:

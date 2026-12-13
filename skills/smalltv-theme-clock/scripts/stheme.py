@@ -208,28 +208,38 @@ def text_values(layer):
 
 
 _LOWER = {ord(c): ord(c) + 32 for c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'}
-# What the firmware allows in the host of a "location" source: letters, digits, - . _ and the braces of a
-# placeholder, or an IPv6 address in brackets (ThemeEngine.h, locationHostChars).
-LOCATION_HOST_RE = re.compile(r'^(?:[a-z0-9._{}-]*|\[[a-z0-9._{}:-]*\])$')
+# What the firmware allows in the host of a "location" source: letters, digits, - . _ (ThemeEngine.h,
+# locationHostChars). Match it whole with fullmatch: `$` would let a trailing newline through.
+LOCATION_HOST_RE = re.compile(r'[a-z0-9._-]*')
+# Before the first `/` of a "location" URL none of these may be: the host in the theme list is then the one
+# the TV's HTTP client connects to (ThemeEngine.h, locationAuthorityChars).
+LOCATION_AUTHORITY_BAD = re.compile(r'[@?#\\{}\[\]]')
+
+
+def url_authority(url):
+    """(start, end) of the authority of an http(s):// URL, as HTTPClient::begin() of the TV's cores reads
+    it: after `://` up to the FIRST `/`, or the end of the URL (a `?` or `#` does not end it). None for any
+    other URL (firmware: urlAuthority)."""
+    m = re.match(r'https?://', url)
+    if not m:
+        return None
+    end = url.find('/', m.end())
+    return m.end(), len(url) if end < 0 else end
 
 
 def url_host(url):
     """The host of a data URL as the TV's theme list shows it: no scheme, user info or port, ASCII
-    lower case. User info is the text before the last `@` of the authority (up to the first `/`,
-    `?` or `#`). An IPv6 address keeps its brackets. '' if the URL is not http(s):// (firmware: urlHost)."""
-    m = re.match(r'https?://', url)
-    if not m:
+    lower case, read as the ESP8266 core's HTTPClient reads it. User info is the text before the FIRST `@`
+    of the authority, and the host ends at the first `:` after it. '' if the URL is not http(s)://
+    (firmware: urlHost)."""
+    authority = url_authority(url)
+    if not authority:
         return ''
-    start = m.end()
-    end = next((i for i in range(start, len(url)) if url[i] in '/?#'), len(url))
-    frm = url.rfind('@', start, end) + 1 or start
-    if frm < end and url[frm] == '[':
-        close = url.find(']', frm, end)
-        to = close + 1 if close >= 0 else end
-    else:
-        colon = url.find(':', frm, end)
-        to = colon if colon >= 0 else end
-    return url[frm:to].translate(_LOWER)
+    start, end = authority
+    at = url.find('@', start, end)
+    frm = at + 1 if at >= 0 else start
+    colon = url.find(':', frm, end)
+    return url[frm:colon if colon >= 0 else end].translate(_LOWER)
 
 
 def location_hosts(theme):
@@ -475,11 +485,14 @@ def validate(theme, assets=None):
                         fail(f'{p}.url', '"location" needs {lat} or {lon} in the URL')
                     elif nbytes(url) + lats + 2*lons > 200:   # -90.00 (6 bytes) and -180.00 (7) are the longest values, 2 decimals
                         fail(f'{p}.url', 'too long once {lat} and {lon} are filled in (at most 200 bytes)')
+                    elif LOCATION_AUTHORITY_BAD.search(url, *(url_authority(url) or (0, 0))):   # (a URL of another scheme is told above)
+                        # the theme list shows one host and the user agrees to it: it must be the one the client connects to
+                        fail(f'{p}.url', 'the host of a "location" source is the text before the first /, and it has none of @ ? # \\ { } [ ]')
                     else:   # the theme list shows the host: the user decides whether the location may go there
                         host = url_host(url)
                         if nbytes(host) > 96:
                             fail(f'{p}.url', 'the host of a "location" source is at most 96 bytes')
-                        elif not LOCATION_HOST_RE.match(host):
+                        elif not LOCATION_HOST_RE.fullmatch(host):
                             fail(f'{p}.url', 'the host of a "location" source has a character that is not allowed in a host name')
                 elif lats + lons:
                     fail(f'{p}.url', 'add "location": true to use {lat} or {lon}')

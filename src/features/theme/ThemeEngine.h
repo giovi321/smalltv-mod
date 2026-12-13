@@ -307,42 +307,57 @@ inline bool urlPlaceholders(const std::string& url, size_t& lats, size_t& lons) 
   }
   return clean;
 }
-// The host of a data URL, as the theme list shows it to the user: no scheme, no user info, no port,
-// lower case. The user info is the text before the last `@` of the authority (the part up to the
-// first `/`, `?` or `#`), so `https://api.good.example@evil.example/` has the host `evil.example`.
-// An IPv6 literal keeps its brackets. "" for a URL that is not http:// or https://, or has no host.
-inline std::string urlHost(const std::string& url) {
-  const size_t start = url.rfind("https://", 0) == 0 ? 8 : url.rfind("http://", 0) == 0 ? 7 : std::string::npos;
-  if (start == std::string::npos) return std::string();
-  size_t end = url.find_first_of("/?#", start);
+// The authority of an http:// or https:// URL, as HTTPClient::begin() reads it in the ESP8266 core and in
+// the ESP32 core: the text after "://" up to the FIRST `/`, or to the end of the URL. A `?` or a `#` does
+// not end it. False for a URL that is not http:// or https://.
+inline bool urlAuthority(const std::string& url, size_t& start, size_t& end) {
+  start = url.rfind("https://", 0) == 0 ? 8 : url.rfind("http://", 0) == 0 ? 7 : std::string::npos;
+  if (start == std::string::npos) return false;
+  end = url.find('/', start);
   if (end == std::string::npos) end = url.size();
+  return true;
+}
+// The host of a data URL, as the theme list shows it to the user: no scheme, no user info, no port,
+// lower case, and read the way HTTPClient::begin() of the ESP8266 core reads it. The user info is the
+// text before the FIRST `@` of the authority, the host ends at the first `:` after it. So
+// `http://good.example?@evil.example/` and `http://a@evil.example:80@good.example/` both have the host
+// `evil.example`. (The ESP32 core also reads brackets, `[2001:db8::1]`; the ESP8266 core does not, and
+// a "location" source has none, see locationAuthorityChars.) "" for a URL that is not http:// or
+// https://, or has no host.
+inline std::string urlHost(const std::string& url) {
+  size_t start, end;
+  if (!urlAuthority(url, start, end)) return std::string();
   size_t from = start;
-  for (size_t i = start; i < end; ++i) if (url[i] == '@') from = i + 1;
+  const size_t at = url.find('@', start);
+  if (at != std::string::npos && at < end) from = at + 1;
   size_t to = end;
-  if (from < end && url[from] == '[') {
-    const size_t close = url.find(']', from);
-    if (close != std::string::npos && close < end) to = close + 1;
-  } else {
-    const size_t colon = url.find(':', from);
-    if (colon != std::string::npos && colon < end) to = colon;
-  }
+  const size_t colon = url.find(':', from);
+  if (colon != std::string::npos && colon < end) to = colon;
   std::string host = url.substr(from, to - from);
   for (char& c : host) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
   return host;
 }
+// The authority of a "location" source's URL (from after "://" to the first `/`) holds none of
+// `@ ? # \ { } [ ]`. The user sees one host and agrees to it, so the URL must not be one that a reader
+// and the HTTP client read in two ways: user info (any `@`), a `?` or `#` that does not end the authority
+// for the client, a `\`, the braces of {lat} and {lon} (the host would change with the location, and the
+// location would go in clear to the name server), and the brackets of an IPv6 address (the two cores
+// read them differently). False too for a URL that is not http:// or https://.
+inline bool locationAuthorityChars(const std::string& url) {
+  size_t start, end;
+  if (!urlAuthority(url, start, end)) return false;
+  const size_t bad = url.find_first_of("@?#\\{}[]", start);
+  return bad == std::string::npos || bad >= end;
+}
 // What a host of a "location" source may hold, and how long it may be (the theme list shows it, the
-// theme index keeps it in a string of at most 96 bytes): letters, digits, `-` `.` `_`, the braces of
-// a placeholder, or an IPv6 literal in brackets.
+// theme index keeps it in a string of at most 96 bytes): letters, digits, `-` `.` `_`.
 constexpr size_t MaxLocationHost = 96;
 inline bool locationHostChars(const std::string& host) {
-  const bool literal = !host.empty() && host[0] == '[';
-  for (size_t i = 0; i < host.size(); ++i) {
-    const char c = host[i];
-    const bool name = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '{' || c == '}';
-    if (name || (literal && ((c == '[' && i == 0) || (c == ']' && i + 1 == host.size()) || c == ':'))) continue;
+  for (char c : host) {
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_') continue;
     return false;
   }
-  return !literal || host.back() == ']';
+  return true;
 }
 // One `<source>.<field>` value as fetched, always a string; the engine parses
 // it back to a number only where a binding or clock token needs one.

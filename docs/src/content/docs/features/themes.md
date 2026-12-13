@@ -334,9 +334,14 @@ without being repacked:
 - A firmware without this feature refuses the whole theme (`data[0]` has an
   unknown key `location`) rather than sending `{lat}` as text. The feature
   needs the first release after v3.17.0.
-- The host of such a source (the part of the URL after the scheme, without user info and port)
-  is at most 96 bytes and holds only letters, digits, `-`, `.`, `_` (or an IPv6 address in `[ ]`).
-  The device shows the host to the user, see below.
+- The host of such a source is the part of the URL after the scheme, up to the first `/` (or
+  the first `:` of a port). It is at most 96 bytes and holds only letters, digits, `-`, `.`, `_`.
+  The device shows the host to the user, see below. So that the host in the list is the one
+  the device connects to, the part of the URL before its first `/` may not hold `@` (no user
+  info), `?`, `#`, `\`, `{`, `}`, `[` or `]`. In particular `{lat}` and `{lon}` cannot be in the
+  host (it would change with the place, and the place would go to the name server), an IPv6
+  address in `[ ]` is not accepted, and a URL needs a `/` after the host:
+  `http://wx.example/?q={lat}`, not `http://wx.example?q={lat}`.
 
 **The user decides, per theme.** The location is personal data, and the author of a theme
 picks the server it goes to. So a theme with a `"location": true` source sends nothing until
