@@ -378,8 +378,8 @@ the user has switched that on for that theme:
   settings export or import (`/api/export`, `/api/import`): it is not part of the settings.
 - The switch is kept with the list of installed themes. If that list is lost and written
   again from the packages, the switches are off; it can be lost, it cannot turn itself on.
-  A factory reset does not remove installed themes, and so not their switches (the
-  location is gone with it, so nothing is sent).
+- **A factory reset switches every switch off.** The installed themes stay, and each asks
+  again before it sends the location. Nothing keeps the choices of the device before the reset.
 - The list shows the hosts of the URLs in the package, as the author wrote them.
 
 URLs must use `http://` or `https://`. Because

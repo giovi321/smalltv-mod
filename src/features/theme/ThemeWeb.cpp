@@ -92,15 +92,16 @@ bool publishIndex(bool written) {
 }
 // After an install or a delete: the index without `id`'s old line, plus
 // `added` if given. The line of `consentId` (a change of the user's switch for the
-// device location) is written with `consent`. False if the index could not be written.
-bool updateIndex(const String& id, const smalltv::InstalledTheme* added, const char* consentId = nullptr, bool consent = false) {
+// device location) is written with `consent`; with `allOff` every line is written with the switch off.
+// False if the index could not be written (and then no index is left, see publishIndex).
+bool updateIndex(const String& id, const smalltv::InstalledTheme* added, const char* consentId = nullptr, bool consent = false, bool allOff = false) {
   bool written;
   {
     ThemeFile from;
     from.open(indexPath);   // none yet: copies nothing
     File to = LittleFS.open(indexNext, "w");
     FileSink sink(to);
-    written = to && smalltv::copyThemeIndex(from, sink, id.c_str(), added, consentId, consent);
+    written = to && smalltv::copyThemeIndex(from, sink, id.c_str(), added, consentId, consent, allOff);
   }
   return publishIndex(written);
 }
@@ -714,6 +715,14 @@ void themeUploadReading(uint16_t& heap, uint16_t& blk) {
 // without the final handler, and an open latch would then let the next install
 // through without a login.
 void themeWebCloseLatch() { uploadLatch.abort(); }
+// A factory reset: nothing keeps the old choices, so every consent for the device location goes
+// off, in RAM (the fetch asks it) and in the index (the next boot reads it). The reset reboots the
+// device soon after. The installed themes stay. If the index cannot be written, no index is left
+// (publishIndex removes the old one first), so the boot allows nothing either.
+void themeLocationConsentOff() {
+  g_themeMode.locationConsent().reset();
+  updateIndex("", nullptr, nullptr, false, true);
+}
 void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)(), bool (*uploadInProgress)()) {
   server = &web;
   settings = &s;

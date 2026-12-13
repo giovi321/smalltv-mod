@@ -6,7 +6,9 @@
 //   - POST /api/themes/location with "allow": true takes the hosts the page showed (`hosts`) and answers 409
 //     when the package has other ones now (another tab reinstalled the ID with a new host);
 //   - the same with "allow": false answers 500 when the index cannot be written, and the switch is off in RAM
-//     all the same.
+//     all the same;
+//   - a factory reset switches every consent off, in RAM and in the index that the next boot reads
+//     (themeLocationConsentOff(), which handleFactory() in WebPortal.cpp calls).
 //
 // Build (tests/theme/run.sh has the same line):
 // c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266
@@ -296,6 +298,60 @@ static void testRevokeThatCannotBeSavedIs500() {
   CHECKF(b.code == 200, "the revoke answered %d: %s", b.code, b.body.c_str());
 }
 
+// ---- a factory reset switches every consent off ---------------------------------------------------
+static void testFactoryResetSwitchesEveryConsentOff() {
+  freshDevice();
+  install("loc-01", OneHost, true);
+  install("loc-02", TwoHosts, true);
+  install("loc-03", OtherHost, false);
+  install("plain-01", NoLocation, false);
+  boot();
+  CHECK(g_themeMode.locationConsent().allowed("loc-01") && g_themeMode.locationConsent().allowed("loc-02"));
+  const std::map<std::string, std::string> before = LittleFS.files;
+  themeLocationConsentOff();
+  CHECKF(g_themeMode.locationConsent().ids().empty(), "the set still holds [%s]", g_themeMode.locationConsent().ids().c_str());
+  CHECK(!lineHasSwitch("loc-01") && !lineHasSwitch("loc-02") && !lineHasSwitch("loc-03"));
+  // the themes are still installed, with their hosts, and the lines are still there
+  for (const char* id : {"loc-01", "loc-02", "loc-03", "plain-01"}) {
+    CHECKF(LittleFS.files.count(std::string("/themes/") + id + ".stheme") == 1 && LittleFS.files[std::string("/themes/") + id + ".stheme"] == before.at(std::string("/themes/") + id + ".stheme"), "%s", id);
+    CHECKF(!lineOf(id).empty(), "no line for %s", id);
+  }
+  CHECK(lineOf("loc-02").find("\"loc\":[\"a.example\",\"b.example\"]") != std::string::npos);
+  // the boot that follows (the reset reboots the device) finds nothing switched on
+  boot();
+  CHECKF(g_themeMode.locationConsent().ids().empty(), "after the reboot the set holds [%s]", g_themeMode.locationConsent().ids().c_str());
+  // and a theme can be allowed again afterwards
+  CHECK(location("loc-01", true, "a.example").code == 200 && g_themeMode.locationConsent().allowed("loc-01"));
+}
+
+// With no consent and no index at all, there is nothing to write and nothing breaks.
+static void testFactoryResetWithNothingOn() {
+  freshDevice();
+  themeLocationConsentOff();
+  CHECK(g_themeMode.locationConsent().ids().empty());
+  install("loc-01", OneHost, false);
+  themeLocationConsentOff();
+  CHECK(!lineHasSwitch("loc-01") && !lineOf("loc-01").empty());
+  CHECK(g_themeMode.locationConsent().ids().empty());
+}
+
+// The index cannot be written: the switches are off in RAM, and no index is left for the boot to read them from.
+static void testFactoryResetThatCannotWriteTheIndex() {
+  freshDevice();
+  install("loc-01", OneHost, true);
+  install("loc-02", OneHost, true);
+  boot();
+  CHECK(g_themeMode.locationConsent().allowed("loc-01"));
+  LittleFS.failOpenWrite = "/themes/.index.new";
+  themeLocationConsentOff();
+  CHECK(g_themeMode.locationConsent().ids().empty());
+  CHECK(LittleFS.files.count("/themes/.index") == 0);
+  LittleFS.failOpenWrite.clear();
+  boot();
+  CHECKF(g_themeMode.locationConsent().ids().empty(), "after the reboot the set holds [%s]", g_themeMode.locationConsent().ids().c_str());
+  CHECK(LittleFS.files.count("/themes/loc-01.stheme") == 1);   // the themes stay
+}
+
 int main() {
   boot();
   CHECK(web.done.count("/api/themes/location") == 1);
@@ -307,6 +363,9 @@ int main() {
   testTheBodyHoldsFourLongHosts();
   testRevokeNeedsNoHosts();
   testRevokeThatCannotBeSavedIs500();
+  testFactoryResetSwitchesEveryConsentOff();
+  testFactoryResetWithNothingOn();
+  testFactoryResetThatCannotWriteTheIndex();
   if (failures) { std::printf("test_location_route: %d FAILED\n", failures); return 1; }
   std::printf("test_location_route: all checks passed\n");
   return 0;

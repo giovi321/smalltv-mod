@@ -9,9 +9,10 @@ the fetch itself in test_mode_flow_location.h. What this file holds is what only
   - a revoke does not need the package (and so no memory), a grant reads it;
   - an install and a delete of an ID drop the switch of that ID (the index line, and the set);
   - the set is filled from the index at boot, and GET /api/themes tells its answer;
-  - the fetch asks the consent before it reads the location.
+  - the fetch asks the consent before it reads the location;
+  - a factory reset (handleFactory in WebPortal.cpp) switches every consent off.
 
-Design: cloud-results/loc-consent/design.md.
+What the routes answer (409, 500, the factory reset) is also driven on the host in test_location_route.cpp.
 """
 import re
 import unittest
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WEB = (ROOT / "src/features/theme/ThemeWeb.cpp").read_text()
 MODE = (ROOT / "src/features/theme/ThemeMode.cpp").read_text()
 STATUS = (ROOT / "src/StatusJson.h").read_text()
+PORTAL = (ROOT / "src/WebPortal.cpp").read_text()
 
 
 def body(source, signature, closing="\n}\n"):
@@ -105,7 +107,30 @@ class RouteTests(unittest.TestCase):
         self.assertGreater(grant, handler.index("inspectInstalledTheme("))
 
     def test_the_index_is_written_with_the_changed_line_through_the_copy(self):
-        self.assertRegex(WEB, r"copyThemeIndex\(from, sink, id\.c_str\(\), added, consentId, consent\)")
+        self.assertRegex(WEB, r"copyThemeIndex\(from, sink, id\.c_str\(\), added, consentId, consent, allOff\)")
+
+
+class FactoryResetTests(unittest.TestCase):
+    def test_a_factory_reset_switches_every_consent_off_before_it_answers(self):
+        handler = body(PORTAL, "static void handleFactory()")
+        self.assertIn("#if WITH_THEME\n  themeLocationConsentOff();", handler)
+        self.assertIn("#endif", handler[handler.index("themeLocationConsentOff();"):])
+        # after the settings are wiped and before the settings are saved, the reply and the reboot
+        self.assertLess(handler.index("factoryReset(*S);"), handler.index("themeLocationConsentOff();"))
+        self.assertLess(handler.index("themeLocationConsentOff();"), handler.index("saveSettings(*S);"))
+        self.assertLess(handler.index("themeLocationConsentOff();"), handler.index("server.send(200"))
+        self.assertLess(handler.index("themeLocationConsentOff();"), handler.index("scheduleReboot("))
+
+    def test_the_reset_clears_the_set_and_writes_the_index_with_every_switch_off(self):
+        off = body(WEB, "void themeLocationConsentOff()")
+        self.assertIn("g_themeMode.locationConsent().reset();", off)
+        self.assertIn("updateIndex(\"\", nullptr, nullptr, false, true);", off)
+        # the copy with `allOff` writes every line with the switch off
+        catalog = (ROOT / "src/features/theme/ThemeCatalog.h").read_text()
+        copy = body(catalog, "inline bool copyThemeIndex(")
+        self.assertIn("if (allOff) entry.consent = false;", copy)
+        # and it is declared where WebPortal.cpp reads it
+        self.assertIn("void themeLocationConsentOff();", (ROOT / "src/features/theme/ThemeWeb.h").read_text())
 
 
 class InstallAndDeleteTests(unittest.TestCase):

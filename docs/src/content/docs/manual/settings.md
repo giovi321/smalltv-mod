@@ -102,4 +102,4 @@ The rain radar: the last 2 hours of rain around a point, from RainViewer, looped
 
 A forgotten password cannot be recovered. The only way back into a locked device is to reinstall the firmware over a cable, so write the password down before you save. Any number of clients can stay logged in at once on the ESP8266 boards from v3.14.2 and on the ESP32 boards from v3.16.0; on older firmware only one client at a time does. See [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-settings-page-asks-for-the-password-again).
 
-**Maintenance**: "Reboot" restarts the device without changing anything. "Factory reset" erases every saved setting, WiFi networks included, and puts the device back into first-time SETUP MODE. It does not remove or downgrade the firmware.
+**Maintenance**: "Reboot" restarts the device without changing anything. "Factory reset" erases every saved setting, WiFi networks included, and puts the device back into first-time SETUP MODE. It does not remove or downgrade the firmware. Installed themes stay, but each one that sends the device location asks again: the permission you gave it is gone.

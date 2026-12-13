@@ -388,6 +388,27 @@ static void testIndexCopy() {
   assert(copy(withOn, "a", nullptr) == bOn + c);
   InstalledTheme freshA = entry("a", "a.example", false);
   assert(copy(withOn, "a", &freshA) == bOn + c + a);
+  // a factory reset (allOff): every line is written with the switch off, the lines and their order stay, and the
+  // set that boot reads from it is empty
+  {
+    const std::string aOn = line(entry("a", "a.example", true));
+    Memory index;
+    index.data = aOn + bOn + c + line(entry("d", "d.example", true));
+    Text to;
+    assert(copyThemeIndex(index, to, "none", nullptr, nullptr, false, true));
+    assert(to.data == a + b + c + line(entry("d", "d.example", false)));
+    assert(to.data.find("\"ok\"") == std::string::npos);
+    Memory off;
+    off.data = to.data;
+    LocationConsent none;
+    none.set("a", true);
+    loadConsent(off, none);
+    assert(none.ids().empty());
+    // no index: an empty copy, and the same call is fine
+    Memory nothing;
+    Text empty;
+    assert(copyThemeIndex(nothing, empty, "none", nullptr, nullptr, false, true) && empty.data.empty());
+  }
   // the set at boot: only lines with hosts and the switch
   LocationConsent set;
   Memory index;

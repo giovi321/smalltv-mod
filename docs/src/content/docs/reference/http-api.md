@@ -26,7 +26,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `POST /api/rain/map` | Installs a map file, one multipart file in the field `map` (the layout is in `src/features/rain/RainMapPack.h`). The whole file is checked before it replaces the map, and both layers are drawn: `400` with `{"error":...}` otherwise (no file, larger than the limit, an invalid file, not enough storage), else the same reply as the `GET`, plus `rainBuilt` and `radarBuilt` (each layer drawn), and `rainError` or `radarError` when a layer could not be drawn (not enough memory or storage on the device, or a map file it cannot read): the map stays installed and the device tries that layer again later. A screen the map does not cover is not drawn, with no error. The login is checked once, when the upload starts |
 | `DELETE /api/rain/map` | Removes the map |
 | `GET /rainmap.js` | The page's map builder (`src/rainmap.js`), gzipped. Only on a board with the map, as are `POST` and `DELETE /api/rain/map` |
-| `POST /api/factory` | Erases every setting and restarts in SETUP MODE |
+| `POST /api/factory` | Erases every setting, switches off every theme's permission to send the device location (the installed themes stay), and restarts in SETUP MODE |
 | `POST /api/crash/clear` | Clears the last-crash record (v3.5.0 or later) |
 | `GET /api/export` | Downloads `config.json`, with the WiFi passwords and the WireGuard private key in clear text |
 | `POST /api/import` | Applies a `config.json` from the body, saves it and restarts |

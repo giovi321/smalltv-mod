@@ -341,13 +341,15 @@ bool writeThemeList(const char* selected, const char* error, uint32_t freeBytes,
 // Install and delete rewrite the index through a copy: every usable entry
 // except the one for `id`, then `added` if given. False if a write fails.
 // A change of the user's switch is the same copy: the line of `consentId` (if there is one, with
-// hosts to show) is written with the switch `consent`, the others as they are.
-inline bool copyThemeIndex(Source& from, Sink& to, const std::string& id, const InstalledTheme* added, const char* consentId = nullptr, bool consent = false) {
+// hosts to show) is written with the switch `consent`, the others as they are. With `allOff` every line
+// is written with the switch off (a factory reset).
+inline bool copyThemeIndex(Source& from, Sink& to, const std::string& id, const InstalledTheme* added, const char* consentId = nullptr, bool consent = false, bool allOff = false) {
   ThemeIndexReader reader(from);
   InstalledTheme entry;
   for (IndexEntry kind; (kind = reader.next(entry)) != IndexEntry::End;) {
     if (kind != IndexEntry::Usable || entry.id == id) continue;
     if (consentId && entry.id == consentId) entry.consent = consent && !entry.hosts.empty();
+    if (allOff) entry.consent = false;
     std::string line = themeIndexLine(entry);
     if (!to.write(line.data(), line.size())) return false;
   }
