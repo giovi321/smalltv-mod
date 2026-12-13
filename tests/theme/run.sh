@@ -156,3 +156,7 @@ c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -Isrc/fe
 # parses is freed before the rename, the index write and the reply (#205, item 5).
 c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DWITH_RAIN=0 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/webshim -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_install_scope.cpp src/features/theme/ThemeWeb.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-install-scope-tests
 /tmp/smalltv-install-scope-tests
+# The theme data fetch on the ESP8266 (ThemeDataClient.cpp): a reply that arrives in pieces, and the 3 s
+# deadline over the headers. The real client code against a model of core 3.1.2, whose HTTPClient keeps
+# client.clone() (tests/theme/netshim).
+THEME_JSON_INCLUDE="$THEME_JSON_INCLUDE" sh tests/theme/run_data_client.sh
