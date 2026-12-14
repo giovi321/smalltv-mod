@@ -20,6 +20,7 @@ namespace smalltv {
 static const char badBaseline[] PROGMEM = ": font baseline must be 1 to the line height";
 static const char fontNeedsSpec2[] PROGMEM = ": font needs \"spec\": 2";
 static const char missingFont[] PROGMEM = "].font: missing font: ";
+static const char cannotRead[] PROGMEM = ": cannot read";
 static const char tooManyFontFiles[] PROGMEM = ": more than 4 fonts in the package, the most a theme can use";
 static_assert(MaxFonts == 4, "tooManyFontFiles names the limit");
 // Appended in place: a temporary string took 32 B more of each caller's
@@ -170,7 +171,7 @@ class Package::Checks : public LayerCheck {
   void layer(size_t index, Layer& l, Theme& theme) override {
     if (assetsFailed) return;
     // Both checks write `error` only when they fail: it holds the first font fault until a picture fault
-    // (which comes first in load()) replaces it. A font whose advances could not be read fails with no text.
+    // (which comes first in load()) replaces it. Every font fault has its text, also a font whose advances could not be read.
     if (!package_.checkLayerAssets(index, l, error)) assetsFailed = true;
     else if (!fontFailed && !package_.checkLayerFont(index, l, theme, error)) fontFailed = true;
   }
@@ -682,7 +683,13 @@ __attribute__((noinline)) bool Package::checkLayerFont(size_t index, Layer& l, T
   Reader reader(source_, offset + 12, offset + 12 + 8u * h[7]);
   for (uint8_t& advance : font.advances) {
     uint8_t g[8];
-    for (uint8_t& byte : g) if (!reader.byte(byte)) return false;
+    for (uint8_t& byte : g) {
+      if (reader.byte(byte)) continue;
+      // The file could not be read here (the records were read whole when the index was built): say which one.
+      error = path;
+      appendFlash(error, cannotRead);
+      return false;
+    }
     advance = g[2];
   }
   return true;
