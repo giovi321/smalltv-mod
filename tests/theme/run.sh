@@ -185,3 +185,7 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -
 # deadline over the headers. The real client code against a model of core 3.1.2, whose HTTPClient keeps
 # client.clone() (tests/theme/netshim).
 THEME_JSON_INCLUDE="$THEME_JSON_INCLUDE" sh tests/theme/run_data_client.sh
+# The heap floor of install, select and the theme list (the follow-up of the review of #231): below it they answer 503
+# and change nothing; at it they work; a list with nothing to check is not refused. The handlers run on the host.
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DWITH_RAIN=0 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/webshim -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -Itests/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_validate_floor.cpp src/features/theme/ThemeWeb.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-validate-floor-tests
+/tmp/smalltv-validate-floor-tests

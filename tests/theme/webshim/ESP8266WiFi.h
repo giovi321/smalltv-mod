@@ -4,9 +4,15 @@
 #pragma once
 #include "Arduino.h"
 #include <memory>
+#include <string>
+// Where a test can have what a reply writes to the client collected (null: dropped).
+inline std::string*& clientBody() { static std::string* body = nullptr; return body; }
 struct WiFiClient {
   virtual ~WiFiClient() {}
-  size_t write(const uint8_t*, size_t n) { return n; }
+  size_t write(const uint8_t* data, size_t n) {
+    if (clientBody()) clientBody()->append(reinterpret_cast<const char*>(data), n);
+    return n;
+  }
   void setTimeout(unsigned) {}
   void abort() {}
   void stop() {}
