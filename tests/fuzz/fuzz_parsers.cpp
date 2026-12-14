@@ -141,7 +141,27 @@ void fuzzPackage(const Bytes& input, uint64_t seed) {
     exercise(package, theme, rng);
   }
   source.reads = 0;
-  inspectInstalledTheme(source, rng.chance(2) ? theme.id : "pixel-room");
+  const std::string id = rng.chance(2) ? theme.id : "pixel-room";
+  const InstalledTheme inspected = inspectInstalledTheme(source, id);
+  // The grant of the consent for the location (grantVerdict()) reads the package as the list does: the same
+  // package, the same reads, and its verdict follows from what the inspection found, for the hosts the page showed
+  // and for others. Whatever the package holds, it keeps what the index line needs and nothing for a refused check.
+  for (const std::string& shown : {inspected.hosts, std::string("other.example")}) {
+    source.reads = 0;
+    ListedTheme found;
+    const GrantVerdict verdict = grantVerdict(source, id.c_str(), shown.c_str(), found);
+    GrantVerdict expected = GrantVerdict::Ok;
+    if (inspected.unchecked) expected = GrantVerdict::MemoryError;
+    else if (!inspected.valid) expected = GrantVerdict::Invalid;
+    else if (inspected.hosts.empty()) expected = GrantVerdict::NoLocation;
+    else if (shown != inspected.hosts) expected = GrantVerdict::HostsChanged;
+    if (verdict != expected) abort();
+    if (verdict == GrantVerdict::Ok) {
+      if (!found.valid || found.bytes != inspected.bytes || std::string(found.name()) != inspected.name || std::string(found.hosts()) != inspected.hosts) abort();
+    } else if (found.valid || *found.hosts()) {
+      abort();
+    }
+  }
 }
 
 struct NoAssets : Assets {
@@ -735,6 +755,14 @@ Bytes smallPackage() {
   return joinPackage(records);
 }
 
+// A spec 2 package with two data sources that send the device location, to two hosts: the seed for which the
+// grant's verdict is Ok (the others have no such source), so that the check of what it keeps runs.
+Bytes locationPackage() {
+  std::vector<Record> records;
+  records.push_back({"theme.json", R"({"spec":2,"theme":{"id":"seed","name":"Seed","author":"Me","version":"1"},"display":{"width":240,"height":240,"background":"#000000"},"data":[{"id":"w","url":"http://a.example/f?q={lat}","interval":300,"location":true,"fields":[{"id":"temp","path":"t"}]},{"id":"x","url":"http://b.example/f?q={lon}","interval":300,"location":true,"fields":[{"id":"temp","path":"t"}]}],"layers":[{"id":"t00","type":"text","x":8,"y":8,"anchor":"top-left","value":"{w.temp}","size":16,"color":"#101010"}]})"});
+  return joinPackage(records);
+}
+
 // A spec 2 package that shows one image, for the STI2 files in tests/theme/sti.
 Bytes imagePackage(const Bytes& image) {
   std::vector<Record> records;
@@ -806,6 +834,7 @@ int main(int argc, char** argv) {
 
   std::vector<Bytes> corpus[TargetCount];
   corpus[PackageTarget].push_back(smallPackage());
+  corpus[PackageTarget].push_back(locationPackage());
   Bytes data;
   for (const auto& p : listDir(root + "/examples/themes")) {
     if (p.size() > 7 && p.compare(p.size() - 7, 7, ".stheme") == 0 && readFile(p, data)) corpus[PackageTarget].push_back(data);

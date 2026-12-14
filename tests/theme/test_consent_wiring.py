@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = (ROOT / "src/features/theme/ThemeWeb.cpp").read_text()
+CATALOG = (ROOT / "src/features/theme/ThemeCatalog.h").read_text()
 MODE = (ROOT / "src/features/theme/ThemeMode.cpp").read_text()
 STATUS = (ROOT / "src/StatusJson.h").read_text()
 PORTAL = (ROOT / "src/WebPortal.cpp").read_text()
@@ -71,7 +72,7 @@ class RouteTests(unittest.TestCase):
     def test_a_revoke_clears_the_switch_before_anything_that_can_fail_and_reads_no_package(self):
         handler = body(WEB, "void setLocationConsent()")
         revoke = handler.index("locationConsent().set(id.c_str(), false)")
-        for later in ("inspectInstalledTheme(", "g_themeMode.release(", "reply(404", "reply(503"):
+        for later in ("smalltv::grantVerdict(", "g_themeMode.release(", "reply(404", "reply(503"):
             self.assertIn(later, handler)
             self.assertLess(revoke, handler.index(later), later)
         # the revoke ends the request: 500 when the index write fails (the switch is off in RAM all the same), else 200
@@ -85,26 +86,64 @@ class RouteTests(unittest.TestCase):
 
     def test_a_grant_for_other_hosts_than_the_page_showed_is_a_409_and_changes_nothing(self):
         handler = body(WEB, "void setLocationConsent()")
-        check = handler.index("shown != info.hosts.c_str()")
-        # after the package was read and has hosts, before the line is written and the switch set
-        self.assertGreater(check, handler.index("This theme does not use the device location"))
-        self.assertLess(check, handler.index("info.consent = true;"))
+        check = handler.index("case smalltv::GrantVerdict::HostsChanged:")
+        # after the package was read, before the line is written and the switch set
+        self.assertGreater(check, handler.index("smalltv::grantVerdict("))
+        self.assertLess(check, handler.index("writeGrant(id, found)"))
         self.assertLess(check, handler.index("locationConsent().set(id.c_str(), true)"))
-        self.assertIn("reply(409", handler[check : handler.index("info.consent = true;")])
-        self.assertIn("return;", handler[check : handler.index("info.consent = true;")])
+        answer = handler[check : handler.index("case smalltv::GrantVerdict::Ok:")]
+        self.assertIn("reply(409", answer)
+        self.assertIn("return;", answer)
+        # the verdict compares the hosts of the package it read, after the check that the theme has any
+        verdict = body(CATALOG, "inline GrantVerdict grantVerdict(")
+        self.assertIn("if (hosts != shown) return GrantVerdict::HostsChanged;", verdict)
+        self.assertLess(verdict.index("GrantVerdict::NoLocation"), verdict.index("GrantVerdict::HostsChanged"))
 
     def test_a_grant_reads_the_package_and_refuses_a_theme_with_no_location_source(self):
         handler = body(WEB, "void setLocationConsent()")
-        self.assertIn('if (info.hosts.empty()) {\n    reply(400, F("This theme does not use the device location"));\n    return;\n  }', handler)
-        self.assertIn("Not enough memory to check this theme", handler)
+        self.assertIn('case smalltv::GrantVerdict::NoLocation:\n      reply(400, F("This theme does not use the device location"));\n      return;', handler)
+        self.assertIn('case smalltv::GrantVerdict::MemoryError:\n      reply(503, F("Not enough memory to check this theme; nothing was changed. Try again."));\n      return;', handler)
+        self.assertIn('case smalltv::GrantVerdict::Invalid:\n      reply(400, "Invalid installed theme");\n      return;', handler)
         # the switch is set only after the package was read and has hosts
         # the line written has the switch on, and the set is changed only once it was written
-        written = handler.index("updateIndex(id, &info)")
-        self.assertLess(handler.index("info.consent = true;"), written)
+        written = handler.index("writeGrant(id, found)")
         grant = handler.index("locationConsent().set(id.c_str(), true)")
+        self.assertGreater(written, handler.index("case smalltv::GrantVerdict::Ok:"))
         self.assertGreater(grant, written)
         self.assertGreater(grant, handler.index("This theme does not use the device location"))
-        self.assertGreater(grant, handler.index("inspectInstalledTheme("))
+        self.assertGreater(grant, handler.index("smalltv::grantVerdict("))
+        self.assertIn("reply(500", handler[written:grant])
+        # the line is the one the install writes, with the switch on
+        write = body(WEB, "bool writeGrant(")
+        self.assertIn("info.consent = true;", write)
+        self.assertIn("return updateIndex(id, &info);", write)
+        self.assertLess(write.index("info.consent = true;"), write.index("updateIndex("))
+
+    def test_the_hosts_compared_are_those_of_the_package_read_now_not_of_the_index(self):
+        # The index line of a package can say other hosts than the package does (another tab replaced the file, or a
+        # power cut came between the rename and the index write: tests/theme/test_location_route.cpp makes one), so the
+        # grant takes the hosts from the package: the verdict reads it with Package::load(), and neither the verdict
+        # nor the handler before it reads the index.
+        handler = body(WEB, "void setLocationConsent()")
+        before = handler[: handler.index("smalltv::grantVerdict(")]
+        verdict = body(CATALOG, "inline GrantVerdict grantVerdict(")
+        for text in ("indexPath", "ThemeIndexReader", "fillFromIndex", "loadConsent"):
+            self.assertNotIn(text, before)
+            self.assertNotIn(text, verdict)
+        self.assertIn("package.load(*theme, error)", verdict)
+        self.assertIn("locationHosts(*theme)", verdict)
+        # and the file is read after the running theme was freed, as for the list
+        self.assertLess(before.index("g_themeMode.release(UINT32_MAX)"), len(before))
+
+    def test_the_parsed_theme_of_a_grant_is_not_on_the_loop_stack(self):
+        # 192 bytes of the loop stack (tests/theme/check_grant_stack.sh measures the whole chain). The nothrow form
+        # (this core has no exceptions, and a plain new that fails restarts the device) and the answer for a refusal
+        # are the 503 of a check that ran out of memory.
+        verdict = body(CATALOG, "inline GrantVerdict grantVerdict(")
+        self.assertIn("std::unique_ptr<Theme> theme(new (std::nothrow) Theme);", verdict)
+        self.assertIn("if (!theme) return GrantVerdict::MemoryError;", verdict)
+        self.assertNotIn("Theme theme;", verdict)
+        self.assertLess(verdict.index("new (std::nothrow) Theme"), verdict.index("package.load("))
 
     def test_the_index_is_written_with_the_changed_line_through_the_copy(self):
         self.assertRegex(WEB, r"copyThemeIndex\(from, sink, id\.c_str\(\), added, consentId, consent, allOff\)")

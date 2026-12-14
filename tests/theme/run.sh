@@ -168,3 +168,5 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -
 # The routes of the consent for the device location on the host (ThemeWeb.cpp): the hosts the page showed (409), a revoke that cannot be saved (500), and the factory reset switching every consent off.
 c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DWITH_RAIN=0 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/webshim -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_location_route.cpp src/features/theme/ThemeWeb.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-location-route-tests
 /tmp/smalltv-location-route-tests
+# The stack of the grant (POST /api/themes/location with "allow": true) against the select's, from GCC's frame sizes (#230): it reads a whole package on the 4 KB loop stack.
+sh tests/theme/check_grant_stack.sh

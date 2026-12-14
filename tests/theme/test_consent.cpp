@@ -448,6 +448,75 @@ static void testInspect() {
   assert(!e.valid && e.hosts.empty());
 }
 
+// ---- the check of a grant ------------------------------------------------------------------------
+// grantVerdict() reads a package the way inspectInstalledTheme() does (the same Package::load()), keeps no copy of the
+// theme beyond what the index line needs, and says what POST /api/themes/location answers. For every package here, and
+// for the hosts the page may have shown, its answer follows from what inspectInstalledTheme() finds, and `found` holds
+// the fields that inspectInstalledTheme() gives.
+static const char* verdictName(GrantVerdict v) {
+  switch (v) {
+    case GrantVerdict::Ok: return "Ok";
+    case GrantVerdict::MemoryError: return "MemoryError";
+    case GrantVerdict::Invalid: return "Invalid";
+    case GrantVerdict::NoLocation: return "NoLocation";
+    case GrantVerdict::HostsChanged: return "HostsChanged";
+  }
+  return "?";
+}
+static void testGrantVerdict() {
+  const std::string two = package("loc", {{"a", "http://a.example/f?x={lat}", true}, {"b", "http://b.example/f?y={lon}", true}, {"c", "http://a.example/g?z={lat}", true}});
+  struct Case { const char* what; std::string data, id; };
+  const std::vector<Case> cases = {
+      {"one host", package("loc", {{"a", "http://api.example/f?x={lat}", true}, {"b", "http://plain.example/f", false}}), "loc"},
+      {"two hosts, one twice", two, "loc"},
+      {"no location source", package("plain", {{"a", "http://plain.example/f", false}}), "plain"},
+      {"not a package", "broken package", "broken"},
+      {"an empty file", "", "loc"},
+      {"a truncated package", two.substr(0, two.size() - 30), "loc"},
+      {"another ID inside", package("loc", {{"a", "http://api.example/f?x={lat}", true}}), "other"},
+      {"an ID that is not an ID", package("loc", {{"a", "http://api.example/f?x={lat}", true}}), "Not An ID"},
+  };
+  int ok = 0, noLocation = 0, hostsChanged = 0, invalid = 0;
+  for (const Case& c : cases) {
+    Memory p;
+    p.data = c.data;
+    const InstalledTheme e = inspectInstalledTheme(p, c.id);
+    for (const std::string& shown : {e.hosts, std::string("other.example"), std::string(), e.hosts + ",", std::string("a.example,b.example")}) {
+      ListedTheme found;
+      const GrantVerdict v = grantVerdict(p, c.id.c_str(), shown.c_str(), found);
+      GrantVerdict want = GrantVerdict::Ok;
+      if (e.unchecked) want = GrantVerdict::MemoryError;
+      else if (!e.valid) want = GrantVerdict::Invalid;
+      else if (e.hosts.empty()) want = GrantVerdict::NoLocation;
+      else if (shown != e.hosts) want = GrantVerdict::HostsChanged;
+      if (v != want) {
+        std::cout << "FAIL " << c.what << " shown [" << shown << "]: " << verdictName(v) << ", not " << verdictName(want) << std::endl;
+        assert(false);
+      }
+      ok += v == GrantVerdict::Ok;
+      noLocation += v == GrantVerdict::NoLocation;
+      hostsChanged += v == GrantVerdict::HostsChanged;
+      invalid += v == GrantVerdict::Invalid;
+      if (v == GrantVerdict::Ok) {
+        assert(found.valid && found.bytes == e.bytes);
+        assert(std::string(found.id()) == e.id && std::string(found.name()) == e.name && std::string(found.author()) == e.author);
+        assert(std::string(found.version()) == e.version && std::string(found.hosts()) == e.hosts && std::string(found.error()).empty());
+      } else {
+        assert(!found.valid && std::string(found.id()).empty() && std::string(found.hosts()).empty());   // nothing was kept of a refused check
+      }
+    }
+  }
+  if (!(ok == 3 && noLocation == 5 && invalid == 25 && hostsChanged == 7)) {   // 8 packages, 5 lists of hosts each
+    std::cout << "FAIL the verdicts: Ok " << ok << " (3), NoLocation " << noLocation << " (5), Invalid " << invalid << " (25), HostsChanged " << hostsChanged << " (7)" << std::endl;
+    assert(false);
+  }
+  // a grant takes the hosts of the package it reads, joined as the list joins them
+  Memory p;
+  p.data = two;
+  ListedTheme found;
+  assert(grantVerdict(p, "loc", "a.example,b.example", found) == GrantVerdict::Ok && std::string(found.hosts()) == "a.example,b.example");
+}
+
 // ---- GET /api/themes -----------------------------------------------------------------------------
 static std::string replyOf(const BlockList<ListedTheme>& themes) {
   Text out;
@@ -506,6 +575,7 @@ int main() {
   testIndexLine();
   testIndexCopy();
   testInspect();
+  testGrantVerdict();
   testListing();
   std::cout << "location consent tests passed\n";
   return 0;

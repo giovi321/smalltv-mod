@@ -238,6 +238,99 @@ static void testGrantForAThemeWithNoLocationIs400() {
   CHECK(!g_themeMode.locationConsent().allowed("plain-01"));
 }
 
+// What the grant answers when the package is not there, or is not what the page listed: nothing is switched on and
+// the index is not written (the answers of the route as it was before the grant's stack was cut; the same on both).
+static void testGrantForAPackageThatIsNotInstalledIs404() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  const std::string indexBefore = index();
+  const Answer a = location("nope-01", true, "a.example");
+  CHECKF(a.code == 404 && a.body == "{\"error\":\"Theme not installed\"}", "answered %d: %s", a.code, a.body.c_str());
+  CHECK(!g_themeMode.locationConsent().allowed("nope-01") && index() == indexBefore);
+}
+static void testGrantForAnInvalidPackageIs400() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  const std::string whole = LittleFS.files["/themes/loc-01.stheme"];
+  const std::string indexBefore = index();
+  for (const std::string& broken : {std::string("STH1 not a package at all"), whole.substr(0, whole.size() - 20), std::string()}) {
+    LittleFS.files["/themes/loc-01.stheme"] = broken;
+    const Answer a = location("loc-01", true, "a.example");
+    CHECKF(a.code == 400 && a.body == "{\"error\":\"Invalid installed theme\"}", "a package of %u bytes answered %d: %s", unsigned(broken.size()), a.code, a.body.c_str());
+    CHECK(!g_themeMode.locationConsent().allowed("loc-01") && index() == indexBefore);
+  }
+}
+// The ID inside the package is not the file's name (inspectInstalledTheme() said "Theme ID does not match installed filename").
+static void testGrantForAnIdThatIsNotTheFileNameIs400() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  LittleFS.files["/themes/loc-01.stheme"] = package("loc-02", OneHost);
+  const std::string indexBefore = index();
+  const Answer a = location("loc-01", true, "a.example");
+  CHECKF(a.code == 400 && a.body == "{\"error\":\"Invalid installed theme\"}", "answered %d: %s", a.code, a.body.c_str());
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01") && index() == indexBefore);
+}
+// The line the grant writes is the one the install wrote, with the switch on and nothing else changed, whatever
+// the line was before (here: another theme's line is as it was, and this one's old line is replaced in its place at the end).
+static void testTheLineOfAGrantIsTheLineOfTheInstallWithTheSwitchOn() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  install("loc-02", TwoHosts, false);
+  const std::string otherLine = lineOf("loc-02");
+  smalltv::InstalledTheme expected;
+  {
+    ThemeFile file;
+    CHECK(file.open("/themes/loc-01.stheme"));
+    expected = smalltv::inspectInstalledTheme(file, "loc-01");
+  }
+  CHECK(expected.valid && expected.hosts == "a.example");
+  expected.consent = true;
+  const Answer a = location("loc-01", true, "a.example");
+  CHECKF(a.code == 200, "answered %d: %s", a.code, a.body.c_str());
+  CHECKF(lineOf("loc-01") + "\n" == smalltv::themeIndexLine(expected), "the line is: %s", lineOf("loc-01").c_str());
+  CHECK(lineHasSwitch("loc-01") && lineOf("loc-02") == otherLine && !lineHasSwitch("loc-02"));
+  CHECK(g_themeMode.locationConsent().allowed("loc-01") && !g_themeMode.locationConsent().allowed("loc-02"));
+}
+// The reason the grant reads the package and not the index: the line of the index can say other hosts than the package, and
+// still be trusted by the list (it is trusted for a package of the size it records). Two hosts of the same length give two
+// packages of the same size: the file is replaced and the index is as the install left it, as after a power cut between
+// the rename and the index write. The grant for what the page showed (from that line) is refused, and the one for the hosts
+// of the package goes through and puts them in the line.
+static void testTheIndexCanBeStaleWhileTheSizeMatches() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  LittleFS.files["/themes/loc-01.stheme"] = package("loc-01", OtherHost);
+  const std::string line = lineOf("loc-01");
+  CHECK(line.find("\"loc\":[\"a.example\"]") != std::string::npos);
+  CHECKF(line.find("\"bytes\":" + std::to_string(LittleFS.files["/themes/loc-01.stheme"].size()) + ",") != std::string::npos,
+         "the line does not record the size of the new file: %s", line.c_str());   // so the list would trust it
+  const Answer old = location("loc-01", true, "a.example");
+  CHECKF(old.code == 409, "the hosts of the line answered %d: %s", old.code, old.body.c_str());
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01") && lineOf("loc-01") == line);
+  const Answer now = location("loc-01", true, "b.example");
+  CHECKF(now.code == 200, "the hosts of the package answered %d: %s", now.code, now.body.c_str());
+  CHECK(lineOf("loc-01").find("\"loc\":[\"b.example\"]") != std::string::npos && lineHasSwitch("loc-01"));
+}
+
+// A grant whose line cannot be written is a 500, and the switch is not on: it is set in RAM only once the line is written, so
+// no boot could take it back (the revoke does it the other way round: off in RAM first).
+static void testGrantThatCannotBeSavedIs500AndSwitchesNothingOn() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  LittleFS.failOpenWrite = "/themes/.index.new";
+  const Answer a = location("loc-01", true, "a.example");
+  CHECKF(a.code == 500 && a.body.find("{\"error\":") == 0, "the grant with no index write answered %d: %s", a.code, a.body.c_str());
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01"));
+  CHECK(LittleFS.files.count("/themes/.index.new") == 0 && LittleFS.files.count("/themes/.index") == 0);   // no index is left that says otherwise
+  LittleFS.failOpenWrite.clear();
+  boot();
+  CHECK(!g_themeMode.locationConsent().allowed("loc-01"));
+  // the same grant, once the index can be written again (the line is gone with the index: the grant writes it)
+  const Answer b = location("loc-01", true, "a.example");
+  CHECKF(b.code == 200, "the grant after it answered %d: %s", b.code, b.body.c_str());
+  CHECK(g_themeMode.locationConsent().allowed("loc-01") && lineHasSwitch("loc-01"));
+}
+
 // The body is read up to 512 bytes for this route (4 hosts of 96 bytes are 387), 128 for the others.
 static void testTheBodyHoldsFourLongHosts() {
   freshDevice();
@@ -419,6 +512,12 @@ int main() {
   testGrantForAnyOtherListIs409();
   testGrantNeedsHosts();
   testGrantForAThemeWithNoLocationIs400();
+  testGrantForAPackageThatIsNotInstalledIs404();
+  testGrantForAnInvalidPackageIs400();
+  testGrantForAnIdThatIsNotTheFileNameIs400();
+  testTheLineOfAGrantIsTheLineOfTheInstallWithTheSwitchOn();
+  testTheIndexCanBeStaleWhileTheSizeMatches();
+  testGrantThatCannotBeSavedIs500AndSwitchesNothingOn();
   testTheBodyHoldsFourLongHosts();
   testRevokeNeedsNoHosts();
   testTheUrlsOfTheReviewAreRefusedAtInstall();
