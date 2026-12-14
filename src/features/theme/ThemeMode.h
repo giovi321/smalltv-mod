@@ -45,6 +45,24 @@ class ThemeMode : public DisplayMode {
   // largest-request limit) with some slack.
   static constexpr uint32_t ParseFreeHeap = 6144;
   static constexpr uint32_t ParseLargestBlock = 1536;
+  // What the web handlers that only check a package (install, select, the
+  // theme list: Package::validate()) need, below which they answer 503 and
+  // change nothing. Not the numbers above: validate() keeps one layer at a
+  // time, and the load needs up to 3.3 times as much (the 40 x 128 package:
+  // 12,416 B against 3,712 B), so those would refuse a package that the check
+  // reads. The free heap is the largest peak of validate() among the
+  // bundled themes, the 26 x 128, 32 x 65 and 40 x 128 packages and the
+  // made-up ones (3,824 B, the 36 show rules in 9 layers; host count, the
+  // ESP8266's charge for a block) plus 1 KB for what the network code may claim
+  // meanwhile, as ParseFreeHeap allows; rounded up to 5,120 B. The largest
+  // block is the largest block the check asks for (1,024 B) plus 512 B.
+  // tests/theme/test_validate_heap.cpp holds both to those peaks and
+  // tests/theme/test_validate_floor.cpp holds the handlers to the numbers.
+  // Packages the format allows but no theme needs (256 files of their own,
+  // or 4 sources of 8 fields with long paths) need up to 9.6 KB: the check
+  // answers them with its own memory error, as before.
+  static constexpr uint32_t ValidateFreeHeap = 5120;
+  static constexpr uint32_t ValidateLargestBlock = 1536;
   // Frees the loaded theme when the heap is short of what a web request needs,
   // so the request does not run out of memory next to it; on the ESP8266 a
   // theme and a second package parse do not fit together (issue #30). With
