@@ -29,7 +29,7 @@ To centre the radar somewhere else, untick **Use the device location** and enter
 
 - **Range (km)** is the outer ring radius, 10 to 100 km. The firmware picks the largest usable image crop for the range at your latitude. At higher latitudes the same range uses a larger source crop, so nothing is lost
 - **Refresh (s)** is how often the whole frame set is fetched. The default is 900 (15 minutes) and the minimum is 600. A full fetch (the first one, or after a change of location or range) takes about 5 to 6 minutes on the device. The next poll is always scheduled from the end of a fetch, so the device never fetches back to back
-- **Animation (s/frame)** is how long each frame stays on screen in the loop. The default is 8 seconds
+- **Animation (s/frame)** is how long each frame stays on screen in the loop, from 1 to 30 seconds. The default is 8 seconds
 
 The RainViewer public API serves past radar data only. The timeline runs from two hours ago to the latest frame, labelled `-2h`, `-1h` and `now`, and the current frame's local time is shown top-right once the clock is synced. The firmware also reads the *nowcast* frame list, so if the provider serves forecast frames again they will appear on the timeline automatically.
 
