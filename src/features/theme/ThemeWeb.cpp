@@ -581,6 +581,20 @@ void selectTheme() {
   appInvalidate();
   reply(200, id);
 }
+// The index line of a granted theme: the fields grantVerdict() kept, with the switch on. A step of its own and
+// not inlined, so the entry (about 150 B) is on the loop stack only while the line is written, and not while the
+// package is read.
+__attribute__((noinline)) bool writeGrant(const String& id, const smalltv::ListedTheme& found) {
+  smalltv::InstalledTheme info;
+  info.id = id.c_str();
+  info.name = found.name();
+  info.author = found.author();
+  info.version = found.version();
+  info.bytes = found.bytes;
+  info.hosts = found.hosts();
+  info.consent = true;
+  return updateIndex(id, &info);
+}
 // POST /api/themes/location: the user's switch for a theme that sends the device
 // location (a data source with "location": true). JSON `{"id":...,"allow":true|false}`, and
 // with `true` also `"hosts":"<the hosts the list showed, as it showed them>"`.
@@ -588,8 +602,9 @@ void selectTheme() {
 // fetch is skipped, and then the index line is written; if that write fails the reply is 500
 // (the switch is off all the same, and no index is left that a boot could read it from). A
 // request already running when the user unticks still completes. A grant reads the package
-// (the running theme is freed first, as for the list), so the hosts are those of the package
-// as it is, and a theme that sends nothing has nothing to switch on. The user agreed to the
+// with grantVerdict() (the running theme is freed first, as for the list; the index is not
+// asked, it can be stale), so the hosts are those of the package as it is, and a theme that
+// sends nothing has nothing to switch on. The user agreed to the
 // hosts the page showed: if the package has other ones now (the same ID installed again from
 // another tab), the answer is 409 and nothing is switched on. The package itself is not
 // changed and the theme is not reloaded.
@@ -613,30 +628,30 @@ void setLocationConsent() {
     return;
   }
   g_themeMode.release(UINT32_MAX);
-  smalltv::InstalledTheme info;
+  smalltv::ListedTheme found;
+  smalltv::GrantVerdict verdict;
   {
     ThemeFile file;
     file.open(path);
-    info = smalltv::inspectInstalledTheme(file, id.c_str());
+    verdict = smalltv::grantVerdict(file, id.c_str(), shown.c_str(), found);
   }
-  if (info.unchecked) {
-    reply(503, F("Not enough memory to check this theme; nothing was changed. Try again."));
-    return;
+  switch (verdict) {
+    case smalltv::GrantVerdict::MemoryError:
+      reply(503, F("Not enough memory to check this theme; nothing was changed. Try again."));
+      return;
+    case smalltv::GrantVerdict::Invalid:
+      reply(400, "Invalid installed theme");
+      return;
+    case smalltv::GrantVerdict::NoLocation:
+      reply(400, F("This theme does not use the device location"));
+      return;
+    case smalltv::GrantVerdict::HostsChanged:
+      reply(409, F("The hosts of this theme have changed since the list was loaded; check them in the new list"));
+      return;
+    case smalltv::GrantVerdict::Ok:
+      break;
   }
-  if (!info.valid) {
-    reply(400, "Invalid installed theme");
-    return;
-  }
-  if (info.hosts.empty()) {
-    reply(400, F("This theme does not use the device location"));
-    return;
-  }
-  if (shown != info.hosts.c_str()) {
-    reply(409, F("The hosts of this theme have changed since the list was loaded; check them in the new list"));
-    return;
-  }
-  info.consent = true;
-  if (!updateIndex(id, &info)) {
+  if (!writeGrant(id, found)) {
     reply(500, F("Could not save the switch"));
     return;
   }
