@@ -228,20 +228,20 @@ void receiveUpload() {
     uploadError = "Upload aborted";
   }
 }
-// The validation, in a function of its own and not inlined: the parsed theme
+// The validation, in a function of its own and not inlined: the checked theme
 // and the package reader are on the stack and the heap only while this runs,
 // so the rename, the index write and the reply in finishUpload() have neither.
 // What they need is copied into `entry`. As a block inside finishUpload() the
 // frame there was 64 B larger on the ESP8266 (#205).
 __attribute__((noinline)) bool validateStaged(smalltv::InstalledTheme& entry, std::string& error) {
-  smalltv::Theme theme;
+  smalltv::ThemeSummary theme;
   ThemeFile file;
   if (!file.open(staging)) {
     error = "Cannot read uploaded package";
     return false;
   }
   smalltv::Package package(file);
-  if (!package.load(theme, error)) return false;
+  if (!package.validate(theme, error)) return false;
   entry.id = theme.id;
   entry.name = theme.name;
   entry.author = theme.author;
@@ -249,8 +249,9 @@ __attribute__((noinline)) bool validateStaged(smalltv::InstalledTheme& entry, st
   return true;
 }
 // Runs once the multipart body is fully received: validates the staged file
-// with the same Package::load() the device uses at runtime (so an accepted
-// upload is guaranteed installable), then publishes it under a filename
+// with Package::validate(), which gives the verdict and the text of the
+// Package::load() the device makes at runtime (so an accepted upload is a
+// package that loads, memory allowing), then publishes it under a filename
 // derived from the theme's own declared ID.
 void finishUpload() {
   // The upload's own check at its start stands for the whole request; a request
