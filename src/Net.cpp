@@ -136,6 +136,11 @@ static void beginJoin(const WifiCred& n) {
   WiFi.setPhyMode(WIFI_PHY_MODE_11N);
   WiFi.setOutputPower(20.5f);
 #endif
+#if defined(SMALLTV_ESP32C2)
+  // Diagnostic for #223: keep the radio awake (no modem sleep), to see
+  // whether inbound traffic lost for ~2 min on an SDC2 comes from power save.
+  WiFi.setSleep(false);
+#endif
   WiFi.begin(n.ssid.c_str(), n.pass.c_str());
 }
 
