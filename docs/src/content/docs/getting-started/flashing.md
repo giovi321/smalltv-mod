@@ -123,7 +123,7 @@ The other ESP8684 SmallTV, the SDC2 board ([Hardware](/smalltv-mod/getting-start
 
 Its stock update page accepts only `SDC2...` files and has a small OTA slot, so it cannot take this image directly. The way in over Wi-Fi is the CAW Clock installer, a third-party project, which rewrites the partition table to the layout this image uses (two 1.5 MB app slots and 960 KB of storage):
 
-1. Follow CAW Clock's [route D](https://github.com/caw7777/caw-clock/blob/main/INSTALL.md#d-from-the-factory-firmware-sdc2): upload `SDC2-CAW-Clock-Installer-0.8.0.bin` through the stock **Firmware Update (OTA)** page. It downloads CAW Clock and rewrites the partition table
+1. Follow CAW Clock's [route D](https://github.com/caw7777/caw-clock/blob/main/INSTALL.md#d-from-the-factory-firmware-sdc2): upload `SDC2-CAW-Clock-Installer-0.8.0.bin`, or a newer installer from the same project (they keep the same layout), through the stock **Firmware Update (OTA)** page. It downloads CAW Clock and rewrites the partition table
 2. When CAW Clock runs, open its web page, **System** tab, **Install a file**, and upload `smalltv-mod-firmware-c2-sdc2.bin`
 3. The device restarts into this firmware and opens the `SmallTV-Setup` portal, as in [Setup](/smalltv-mod/getting-started/setup/)
 
