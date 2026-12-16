@@ -485,6 +485,10 @@ static void handleStatus() {
   statusTls(out);
 #if defined(SMALLTV_ESP8266)
   statusReadings(out);
+#else
+  // Diagnostic for #223: the lowest free heap since boot, to see whether the
+  // Wi-Fi driver runs short of receive buffers during the fetches after a save.
+  smalltv::statusout::member(out, PSTR(",\"lowHeap\":"), (uint32_t)ESP.getMinFreeHeap());
 #endif
 #if WITH_TICKER
   smalltv::writeStatusTickers(out, stocksCount(), statusTicker);
