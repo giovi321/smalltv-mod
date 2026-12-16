@@ -1,4 +1,4 @@
-// The theme web handlers of src/features/theme/ThemeWeb.cpp (install, select, the list), driven on the host
+// The theme web handlers of src/features/theme/ThemeWeb.cpp (install, select, the list, the grant), driven on the host
 // through the routes they register, on a made-up web server, file system and heap (tests/theme/webshim): the
 // handlers are the firmware's own, the heap is the two numbers the test sets in ESP.freeHeap and ESP.maxBlock.
 // Include it once in a test that links ThemeWeb.cpp, ThemeMode.cpp, ThemePackage.cpp and ThemeEngine.cpp (the
@@ -143,6 +143,31 @@ static Reply select(const std::string& id) {
   web.onSend = nullptr;
   return lastReply;
 }
+// A spec 2 package with one data source that sends the device location to `host` (made up), its one text layer
+// showing the source.
+__attribute__((unused)) static std::string makeLocationPackage(const std::string& id, const std::string& host = "wx.example") {
+  std::string m = "{\"spec\":2,\"theme\":{\"id\":\"" + id + "\",\"name\":\"Name Q\",\"author\":\"Author Q\",\"version\":\"7.3.1\"},"
+                  "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},"
+                  "\"data\":[{\"id\":\"s0\",\"url\":\"http://" + host + "/f?q={lat}\",\"interval\":300,\"location\":true,"
+                  "\"fields\":[{\"id\":\"p\",\"path\":\"p\"}]}],"
+                  "\"layers\":[{\"id\":\"t00\",\"type\":\"text\",\"x\":8,\"y\":8,\"anchor\":\"top-left\",\"value\":\"{s0.p}\",\"size\":16,\"color\":\"#101010\"}]}";
+  std::string out = "STH1";
+  put16(out, 1);
+  put16(out, 0);
+  const std::string path = "theme.json";
+  put16(out, unsigned(path.size()));
+  put32(out, unsigned(m.size()));
+  return out + path + m;
+}
+// POST /api/themes/location with {"id": id, "allow": allow}, and `"hosts"` if given (what a grant must carry).
+__attribute__((unused)) static Reply location(const std::string& id, bool allow, const char* hosts = nullptr) {
+  watchReplies();
+  web.args["plain"] = "{\"id\":\"" + id + "\",\"allow\":" + (allow ? "true" : "false") + (hosts ? std::string(",\"hosts\":\"") + hosts + "\"" : "") + "}";
+  web.done["/api/themes/location"]();
+  web.args.clear();
+  web.onSend = nullptr;
+  return lastReply;
+}
 // GET /api/themes: the reply, and what the handler wrote to the client as the body of a 200.
 static std::string listBody;
 __attribute__((unused)) static Reply list() {
@@ -183,4 +208,5 @@ static void startDriving() {
   themeWebBegin(web, settings, yes, yes, yes, yes);
   CHECK(web.done.count("/api/themes/install") == 1 && web.onUpload.count("/api/themes/install") == 1);
   CHECK(web.done.count("/api/themes/select") == 1 && web.done.count("/api/themes") == 1);
+  CHECK(web.done.count("/api/themes/location") == 1);
 }

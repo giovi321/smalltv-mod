@@ -1,5 +1,6 @@
-// The heap floor of the web handlers that check a package with Package::validate(): install, select and the theme
-// list refuse below it with 503 and change nothing, instead of trying (the follow-up of the review of #231).
+// The heap floor of the web handlers that check a package with Package::validate(): install, select, the theme
+// list and the grant of the device location refuse below it with 503 and change nothing, instead of trying (the
+// follow-up of the review of #231, and of #230 for the grant).
 //
 // The firmware's own handlers run on the host (tests/theme/webdrive.h), on a made-up heap: the two numbers the test
 // sets are what ESP.getFreeHeap() and ESP.getMaxFreeBlockSize() answer. The floor is pinned here, in the two numbers
@@ -16,8 +17,14 @@
 //   - the reading of the heap that an install writes (uploadHeap and uploadBlk, shown by /api/status) is the one of
 //     the refused install.
 // And it does not refuse more than it must: at the floor the handlers work, a list of packages that are all in
-// the index (nothing to check) answers 200 below the floor, and the floor is asked after the theme that runs has
-// been freed: with a heap that is short only while that theme is loaded, select, install and the list work.
+// the index (nothing to check) answers 200 below the floor, a revoke of the location switch (it reads no package)
+// answers 200 at any heap, and the floor is asked after the theme that runs has been freed: with a heap that is
+// short only while that theme is loaded, select, install, the list and the grant work. What the grant answers
+// before it reads the package (400 for a request that is not one, 404 for a theme that is not installed) it
+// answers at any heap.
+//
+// For the grant, "changes nothing" also holds the consent: the switch in RAM and the line of the index (a grant
+// that is refused leaves the index file as it was, byte for byte, which sameState() compares with the others).
 //
 // Build: the line in tests/theme/run.sh (the one of test_install_scope.cpp, without the memory wrappers).
 #include "webdrive.h"
@@ -30,6 +37,9 @@ constexpr uint32_t FloorFree = 5120, FloorBlock = 1536;
 static const char* const InstallText = "Not enough memory to check this package now; nothing was installed. Try again, or restart the device first.";
 static const char* const SelectText = "Not enough memory to check this theme now; nothing was changed. Try again, or restart the device first.";
 static const char* const ListText = "Not enough memory to check the installed themes now; nothing was changed. Try again.";
+// Not the text of the grant's own memory error (grantVerdict(): "...to check this theme; nothing was changed. Try again."),
+// so that the test tells the floor's refusal from that one.
+static const char* const GrantText = "Not enough memory to check this theme now; nothing was changed. Try again, or restart the device first.";
 static std::string errorBody(const char* text) { return std::string("{\"error\":\"") + text + "\"}"; }
 
 static std::string slurp(const char* path) {
@@ -285,6 +295,99 @@ static void testList() {
   CHECKF(ok.code == 200 && listBody.find("\"valid\":true") != std::string::npos, "list at the floor: %d [%s]", ok.code, listBody.c_str());
 }
 
+// ---- the grant of the device location -------------------------------------------
+// A device with the theme `kept-01` selected and the location theme `loc-01` installed (through the install, so it
+// has its index line, the switch off).
+static void deviceWithLocationTheme() {
+  deviceWithTheme();
+  CHECK(install(makeLocationPackage("loc-01")).code == 201);
+  fsReadCount().clear();
+  saves = reapplies = redraws = 0;
+}
+static bool consentOn(const char* id) { return g_themeMode.locationConsent().allowed(id); }
+static bool indexSwitchOn(const char* id) {
+  const std::string& index = LittleFS.files["/themes/.index"];
+  const size_t at = index.find(std::string("\"id\":\"") + id + "\"");
+  if (at == std::string::npos) return false;
+  const size_t end = index.find('\n', at);
+  return index.substr(at, end == std::string::npos ? std::string::npos : end - at).find("\"ok\":true") != std::string::npos;
+}
+
+static void testGrant() {
+  for (const Low& low : lows) {
+    deviceWithLocationTheme();
+    CHECK(!consentOn("loc-01") && !indexSwitchOn("loc-01"));
+    const State before = stateNow();
+    setHeap(low.freeHeap, low.block);
+    const Reply r = location("loc-01", true, "wx.example");
+    std::printf("grant, %s: %d %s\n", low.what, r.code, r.body.c_str());
+    CHECKF(r.code == 503 && r.sends == 1, "grant, %s: %d (%d replies)", low.what, r.code, r.sends);
+    CHECKF(r.body == errorBody(GrantText), "grant, %s: %s", low.what, r.body.c_str());
+    CHECKF(readsOfAnyPackage() == 0, "grant, %s: a package was read %d times", low.what, readsOfAnyPackage());
+    sameState(before, "grant");   // the files too: the index as it was, byte for byte
+    CHECKF(!consentOn("loc-01") && !indexSwitchOn("loc-01"), "grant, %s: the switch is on (RAM %d, index %d)", low.what, consentOn("loc-01"), indexSwitchOn("loc-01"));
+    // The refusal before the package is read comes before every answer that needs the package: with a wrong host
+    // list the answer is the floor's, not the 409 that the package would give.
+    const Reply wrong = location("loc-01", true, "other.example");
+    CHECKF(wrong.code == 503 && wrong.body == errorBody(GrantText), "grant with other hosts, %s: %d %s", low.what, wrong.code, wrong.body.c_str());
+    CHECKF(readsOfAnyPackage() == 0, "grant with other hosts, %s: a package was read", low.what);
+    // The refusal is not remembered: with room the same grant goes through.
+    roomyHeap();
+    const Reply ok = location("loc-01", true, "wx.example");
+    CHECKF(ok.code == 200, "grant with room: %d %s", ok.code, ok.body.c_str());
+    CHECKF(consentOn("loc-01") && indexSwitchOn("loc-01"), "grant with room: the switch is not on (RAM %d, index %d)", consentOn("loc-01"), indexSwitchOn("loc-01"));
+  }
+  // At the floor the grant works.
+  deviceWithLocationTheme();
+  setHeap(FloorFree, FloorBlock);
+  const Reply ok = location("loc-01", true, "wx.example");
+  CHECKF(ok.code == 200, "grant at the floor: %d %s", ok.code, ok.body.c_str());
+  CHECKF(consentOn("loc-01") && indexSwitchOn("loc-01"), "grant at the floor: the switch is not on");
+
+  // The answers before the package is read stay before the floor, at any heap: a theme that is not installed is a 404,
+  // a request that is not one is a 400.
+  deviceWithLocationTheme();
+  setHeap(1200, 300);
+  const State before = stateNow();
+  const Reply gone = location("nothing-01", true, "wx.example");
+  CHECKF(gone.code == 404 && gone.body == errorBody("Theme not installed"), "grant of a theme that is not installed, low heap: %d %s", gone.code, gone.body.c_str());
+  const Reply noHosts = location("loc-01", true);
+  CHECKF(noHosts.code == 400, "grant without hosts, low heap: %d %s", noHosts.code, noHosts.body.c_str());
+  const Reply badId = location("Not A Valid Id", true, "wx.example");
+  CHECKF(badId.code == 400, "grant with an ID that is none, low heap: %d %s", badId.code, badId.body.c_str());
+  CHECKF(readsOfAnyPackage() == 0, "the answers before the package was read: a package was read %d times", readsOfAnyPackage());
+  sameState(before, "the answers before the floor");
+}
+
+// A revoke reads no package and needs no memory: switching the location off works at any heap.
+static void testRevoke() {
+  for (const Low& low : lows) {
+    deviceWithLocationTheme();
+    CHECK(location("loc-01", true, "wx.example").code == 200);
+    CHECK(consentOn("loc-01") && indexSwitchOn("loc-01"));
+    fsReadCount().clear();
+    setHeap(low.freeHeap, low.block);
+    const Reply r = location("loc-01", false);
+    std::printf("revoke, %s: %d %s\n", low.what, r.code, r.body.c_str());
+    CHECKF(r.code == 200 && r.sends == 1, "revoke, %s: %d (%d replies) %s", low.what, r.code, r.sends, r.body.c_str());
+    CHECKF(readsOfAnyPackage() == 0, "revoke, %s: a package was read %d times", low.what, readsOfAnyPackage());
+    CHECKF(!consentOn("loc-01") && !indexSwitchOn("loc-01"), "revoke, %s: the switch is still on (RAM %d, index %d)", low.what, consentOn("loc-01"), indexSwitchOn("loc-01"));
+  }
+}
+
+// The order, for the grant: the floor is asked after the theme that runs has been freed (the grant releases it, as the
+// list does), so a grant next to a running theme works; the heap here is short only while that theme is held.
+static void testGrantFloorAfterFree() {
+  deviceRunningTheme();
+  LittleFS.files["/themes/loc-01.stheme"] = makeLocationPackage("loc-01");
+  shortWhileLoaded();
+  const Reply r = location("loc-01", true, "wx.example");
+  ESP.beforeRead = nullptr;
+  CHECKF(r.code == 200, "grant next to a running theme: %d %s", r.code, r.body.c_str());
+  CHECKF(!g_themeMode.runs("kept-01"), "grant: the running theme was not freed");
+  CHECKF(consentOn("loc-01") && indexSwitchOn("loc-01"), "grant next to a running theme: the switch is not on");
+}
+
 // ---- the constants -------------------------------------------------------------
 // The numbers of this file are the numbers of ThemeMode.h.
 static void testConstants() {
@@ -303,6 +406,9 @@ int main() {
   testRunningThemeStays();
   testFloorAfterFree();
   testList();
+  testGrant();
+  testRevoke();
+  testGrantFloorAfterFree();
   if (failures) { std::printf("test_validate_floor: %d FAILED\n", failures); return 1; }
   std::printf("test_validate_floor: all checks passed\n");
   return 0;
