@@ -301,32 +301,32 @@ class ListedTheme {
   std::string text_;
 };
 // What POST /api/themes/location does with an installed package when the user allows the location. Ok: the
-// package loads, its ID is the file name, it sends the location to hosts, and they are the ones the page showed
-// (`found` then holds what its index line needs). MemoryError: the check ran out of memory (503). Invalid: the
-// package does not load, or its ID is not the file name (400). NoLocation: it has no "location" source, so
+// package passes Package::validate(), its ID is the file name, it sends the location to hosts, and they are the ones the
+// page showed (`found` then holds what its index line needs). MemoryError: the check ran out of memory (503). Invalid: the
+// package fails the check, or its ID is not the file name (400). NoLocation: it has no "location" source, so
 // there is nothing to switch on (400). HostsChanged: it has other hosts than the page showed (409).
 enum class GrantVerdict { Ok, MemoryError, Invalid, NoLocation, HostsChanged };
-// The package is read as inspectInstalledTheme() reads it (Package::load(), so a package that is listed as
-// invalid is not granted), and the hosts compared are those of the package as it is now: never the index's, which
-// can say other hosts than a file of the same size (tests/theme/test_location_route.cpp). Not inspectInstalledTheme()
-// itself: its entry (about 150 B) next to the reader and the parsed theme in a frame of their own made the
-// grant the deepest route on the ESP8266's 4 KB loop stack (560 B left on the first device run,
-// tests/theme/check_grant_stack.sh). The parsed theme (about 190 B) is taken from the heap instead, with the
-// nothrow new (the core has no exceptions: a plain new that fails restarts the device), and a refusal is a
-// MemoryError like any other; what the index line needs is kept in `found`, 32 B on the caller's stack. An
-// ID that is no ID is no package's ID, so it is Invalid here as it is there.
+// The package is read as inspectInstalledTheme() reads it (Package::validate(), the verdict of Package::load() without
+// keeping the layers of the theme, so a package that is listed as invalid is not granted, and the heap it needs is the
+// select's), and the hosts compared are those of the package as it is now: never the index's, which can say other hosts
+// than a file of the same size (tests/theme/test_location_route.cpp). Not inspectInstalledTheme() itself: its entry (about
+// 150 B) next to the reader and the summary in a frame of their own made the grant the deepest route on the ESP8266's
+// 4 KB loop stack (560 B left on the first device run, tests/theme/check_grant_stack.sh). The summary (the spec, the
+// identity and the hosts, a few dozen bytes) is taken from the heap instead, with the nothrow new (the core has no
+// exceptions: a plain new that fails restarts the device), and a refusal is a MemoryError like any other; what the
+// index line needs is kept in `found`, 32 B on the caller's stack. An ID that is no ID is no package's ID, so it is
+// Invalid here as it is there.
 inline GrantVerdict grantVerdict(Source& source, const char* id, const char* shown, ListedTheme& found) {
   Package package(source);
-  std::unique_ptr<Theme> theme(new (std::nothrow) Theme);
-  if (!theme) return GrantVerdict::MemoryError;
+  std::unique_ptr<ThemeSummary> summary(new (std::nothrow) ThemeSummary);
+  if (!summary) return GrantVerdict::MemoryError;
   std::string error;
-  if (!package.load(*theme, error)) return isMemoryError(error) ? GrantVerdict::MemoryError : GrantVerdict::Invalid;
-  if (theme->id != id) return GrantVerdict::Invalid;
-  const std::string hosts = locationHosts(*theme);
-  if (hosts.empty()) return GrantVerdict::NoLocation;
-  if (hosts != shown) return GrantVerdict::HostsChanged;
-  found.set(id, theme->name.c_str(), theme->author.c_str(), theme->version.c_str(), "");
-  found.setHosts(hosts.c_str());
+  if (!package.validate(*summary, error)) return isMemoryError(error) ? GrantVerdict::MemoryError : GrantVerdict::Invalid;
+  if (summary->id != id) return GrantVerdict::Invalid;
+  if (summary->hosts.empty()) return GrantVerdict::NoLocation;
+  if (summary->hosts != shown) return GrantVerdict::HostsChanged;
+  found.set(id, summary->name.c_str(), summary->author.c_str(), summary->version.c_str(), "");
+  found.setHosts(summary->hosts.c_str());
   found.bytes = source.size();
   found.valid = true;
   return GrantVerdict::Ok;

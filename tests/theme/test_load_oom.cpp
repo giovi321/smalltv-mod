@@ -29,8 +29,9 @@
 // The grant of the consent for the device location (POST /api/themes/location with
 // "allow": true) reads the package too, with grantVerdict(). A check that runs out of
 // memory is MemoryError (503) and nothing else, at every cap; it never says Invalid for
-// a valid package; and it takes its parsed theme from the heap with the nothrow new (this
-// core has no exceptions: a plain new that fails restarts the device).
+// a valid package; and it takes its summary of the theme from the heap with the nothrow new
+// (this core has no exceptions: a plain new that fails restarts the device). It needs the
+// heap of the select (Package::validate()) and a few dozen bytes more, not a load's.
 //   test_load_oom grant <pkg|-|trunc:pkg> <id> <shown> <cap>   one grantVerdict() case (child)
 #include "ThemeCatalog.h"
 #include "ThemePackage.h"
@@ -579,7 +580,7 @@ static std::string writePackage(const char* name, const char* id, bool location)
 }
 
 // What a grant does when the heap is short: what the select does (MemoryError, which the route answers with 503 and
-// switches nothing on), at every cap; never "invalid", and no abort of its own: the parsed theme is taken with the
+// switches nothing on), at every cap; never "invalid", and no abort of its own: the summary is taken with the
 // nothrow new.
 static void testGrant(const char* self) {
   std::string out;
@@ -643,8 +644,9 @@ static void testGrant(const char* self) {
       CHECK(v == static_cast<int>(r.fits), "%s at %zu B (it fit at %zu): %d %s", r.what, c, needs, v, out.c_str());
     }
     CHECK(memory > 0, "%s: no cap gave MemoryError", r.what);
-    // The grant takes the parsed theme on the heap (sizeof(Theme), a block header) and keeps the strings of the
-    // index line, which the select does not: a few hundred bytes more than the select, no more.
+    // The grant takes its summary on the heap (the size of ThemeSummary, a block header) and keeps the strings of the
+    // index line, which the select does not: a few hundred bytes more than the select, no more. A grant that read
+    // the whole theme (a load keeps every layer) needs a theme-sized heap more than the select, which grows with the layers.
     printf("grant %s: needs %zu B of heap, the select of the same package %zu B (%+d B); MemoryError at %zu caps\n", r.what, needs, selects,
            int(needs) - int(selects), memory);
     CHECK(needs + 8 >= selects && needs <= selects + 512, "%s: the grant needs %zu B and the select %zu B", r.what, needs, selects);

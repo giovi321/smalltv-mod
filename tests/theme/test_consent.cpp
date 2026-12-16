@@ -449,7 +449,7 @@ static void testInspect() {
 }
 
 // ---- the check of a grant ------------------------------------------------------------------------
-// grantVerdict() reads a package the way inspectInstalledTheme() does (the same Package::load()), keeps no copy of the
+// grantVerdict() reads a package the way inspectInstalledTheme() does (the same Package::validate()), keeps no copy of the
 // theme beyond what the index line needs, and says what POST /api/themes/location answers. For every package here, and
 // for the hosts the page may have shown, its answer follows from what inspectInstalledTheme() finds, and `found` holds
 // the fields that inspectInstalledTheme() gives.
