@@ -51,11 +51,14 @@ class ThemeMode : public DisplayMode {
   // below which they answer 503 and change nothing. Not the numbers above: validate() keeps one layer at a
   // time, and the load needs up to 3.3 times as much (the 40 x 128 package:
   // 12,416 B against 3,712 B), so those would refuse a package that the check
-  // reads. The free heap is the largest peak of validate() among the
-  // bundled themes, the 26 x 128, 32 x 65 and 40 x 128 packages and the
-  // made-up ones (3,824 B, the 36 show rules in 9 layers; host count, the
-  // ESP8266's charge for a block) plus 1 KB for what the network code may claim
-  // meanwhile, as ParseFreeHeap allows; rounded up to 5,120 B. The largest
+  // reads. The free heap is the largest need of the four routes among the
+  // bundled themes, the 26 x 128, 32 x 65 and 40 x 128 packages, the made-up
+  // ones and those with location sources (3,952 B, the grant on the 36 show
+  // rules in 9 layers: the 3,824 B of validate() and the 128 B of the summary
+  // the grant keeps on the heap; the others need what validate() needs; host
+  // count, the ESP8266's charge for a block) plus 1 KB for what the network
+  // code may claim meanwhile, as ParseFreeHeap allows; rounded up to 5,120 B
+  // (144 B over). The longest hosts, 4 x 96 B, peak at 3,472 B in the grant. The largest
   // block is the largest block the check asks for (1,024 B) plus 512 B.
   // tests/theme/test_validate_heap.cpp holds both to those peaks and
   // tests/theme/test_validate_floor.cpp holds the handlers to the numbers.
