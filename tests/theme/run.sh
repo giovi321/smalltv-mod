@@ -156,7 +156,7 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/features/theme -I"$T
 PINS="examples/themes/pixel-room.stheme=pixel-room examples/themes/live-status.stheme=live-status examples/themes/terminal-ops.stheme=terminal-ops examples/themes/bebas-clock.stheme=bebas-clock"
 for s in $SERIES; do PINS="$PINS $s=oom-test"; done
 /tmp/smalltv-theme-verdicts-tests $PINS
-# Package::validate() (what install, select and the list use) against Package::load(): the same verdict and the same
+# Package::validate() (what install, select, the list and the grant use) against Package::load(): the same verdict and the same
 # text, for the made-up packages, these files, and a sweep of cut and changed packages.
 c++ -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_validate_parity.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validate-parity-tests
 /tmp/smalltv-theme-validate-parity-tests $SERIES $BUNDLED examples/themes/bebas-clock.stheme
@@ -169,7 +169,10 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/
 /tmp/smalltv-theme-validate-heap-tests /tmp/smalltv-oom-32x65.stheme=3584 /tmp/smalltv-oom-26x128.stheme=3584 /tmp/smalltv-oom-32x12.stheme=3328 /tmp/smalltv-oom-40x128.stheme=4096 \
   examples/themes/pixel-room.stheme=2560 examples/themes/live-status.stheme=3328 examples/themes/terminal-ops.stheme=2816 examples/themes/bebas-clock.stheme=2688 \
   "case:40 rectangles=3840" "case:36 show rules in 9 layers=4352" "case:40 texts of 128 characters=4096" "case:2 layers of 3 languages=2816" \
-  "case:4 fonts=2560" "case:text with a font=2304"
+  "case:4 fonts=2560" "case:text with a font=2304" \
+  "case:two data sources, none sends the location=2560" "case:one location source=2560" "case:a plain source, then a location source=2560" \
+  "case:two location sources, two hosts=2560" "case:a host that comes again=3072" "case:four location sources, four hosts=3072" \
+  "case:a location host of 96 bytes=2560"
 # The check with every allocation of it failing in turn (select, the list, and load for comparison): the answer is a
 # memory error that isMemoryError() knows, never "invalid package", and it is no worse than the load's.
 c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -rdynamic -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_validate_oom.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validate-oom-tests
@@ -200,8 +203,9 @@ sh tests/theme/check_grant_stack.sh
 # deadline over the headers. The real client code against a model of core 3.1.2, whose HTTPClient keeps
 # client.clone() (tests/theme/netshim).
 THEME_JSON_INCLUDE="$THEME_JSON_INCLUDE" sh tests/theme/run_data_client.sh
-# The heap floor of install, select and the theme list (the follow-up of the review of #231): below it they answer 503
-# and change nothing; at it they work; a list with nothing to check is not refused. The handlers run on the host.
+# The heap floor of install, select, the theme list and the grant of the device location (the follow-up of the review of
+# #231): below it they answer 503 and change nothing; at it they work; a list with nothing to check is not refused, and
+# a revoke of the location switch is not asked. The handlers run on the host.
 c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DWITH_RAIN=0 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/webshim -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -Itests/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_validate_floor.cpp src/features/theme/ThemeWeb.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-validate-floor-tests
 /tmp/smalltv-validate-floor-tests
 # A font whose glyph advances cannot be read: the check says "fonts/<name>.stf: cannot read" (select and install answer 400 with it),

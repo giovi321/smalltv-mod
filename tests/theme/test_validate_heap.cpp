@@ -1,7 +1,9 @@
 // The heap that Package::validate() needs against what Package::load() needs, on the host with the ESP8266's
 // charge for a block (the block's usable size plus 4, rounded up to 8), -m32 -malign-double. A check keeps one
 // layer at a time, so its peak does not grow with the layers; a validate() that keeps them all, as load() does,
-// goes over its budget here.
+// goes over its budget here. The routes that read a package are measured as they run: select, the list, and the grant
+// of the device location (grantVerdict(): validate() and a ThemeSummary on the heap, with the hosts string); the floor
+// of the web handlers (ThemeMode::ValidateFreeHeap) must hold the largest of them plus the network's 1 KB.
 //
 // Usage: test_validate_heap <package>=<budget> ...   a file, or case:<name> for a package of package_cases.h;
 // the budget is the most bytes the peak of validate() may be. Each package must give the same verdict by both.
@@ -91,6 +93,18 @@ static std::vector<Extreme> extremes() {
     for (int i = 0; i < 40; ++i) layers.push_back(text("t" + std::to_string(i), std::string(100, 'x') + "{s0.f0}{s1.f1}"));
     out.push_back({"4 sources of 8 fields, 40 texts", package({{"theme.json", head(2, "par", data) + join(layers) + "]}"}}), 10240});
   }
+  {
+    // MaxDataSources sources that send the location, each to a host of MaxLocationHost (96) bytes: the hosts string of
+    // the summary is the longest it can be (4 x 96 + 3 B), and the grant holds it twice (in the summary and, for
+    // the index line, in `found`).
+    std::string data = ",\"data\":[";
+    for (int s = 0; s < 4; ++s) {
+      data += std::string(s ? "," : "") + "{\"id\":\"s" + std::to_string(s) + "\",\"url\":\"http://" + std::string(96, char('a' + s)) +
+              "/f?q={lat}\",\"interval\":60,\"location\":true,\"fields\":[{\"id\":\"p\",\"path\":\"p\"}]}";
+    }
+    data += "]";
+    out.push_back({"4 location hosts of 96 bytes", package({{"theme.json", head(2, "par", data) + text("t", "{s0.p}") + "]}"}}), 6144});
+  }
   return out;
 }
 
@@ -103,7 +117,7 @@ int main(int argc, char** argv) {
   const size_t floorFree = number(modeHeader, "ValidateFreeHeap"), floorBlock = number(modeHeader, "ValidateLargestBlock");
   CHECK(floorFree && floorBlock, "ThemeMode.h has no ValidateFreeHeap and ValidateLargestBlock");
   size_t worstPeak = 0, worstBlock = 0;
-  printf("%-44s %9s %9s %9s %9s %9s %9s %9s\n", "package", "load peak", "load blk", "validate", "valid blk", "select", "list", "budget");
+  printf("%-44s %9s %9s %9s %9s %9s %9s %9s %9s\n", "package", "load peak", "load blk", "validate", "valid blk", "select", "list", "grant", "budget");
   size_t packages = 0;
   for (int i = 1; i < argc; ++i) {
     const char* eq = strrchr(argv[i], '=');
@@ -122,7 +136,7 @@ int main(int argc, char** argv) {
     ++packages;
     std::string loadError, checkError, id;
     bool loaded, checked;
-    size_t loadPeak, loadLargest, checkPeak, checkLargest, selectPeak, listPeak;
+    size_t loadPeak, loadLargest, checkPeak, checkLargest, selectPeak, listPeak, grantPeak, grantLargest;
     {
       live = peak = largest = 0;
       counting = true;
@@ -158,6 +172,28 @@ int main(int argc, char** argv) {
       counting = false;
       listPeak = peak;
     }
+    // POST /api/themes/location with "allow": true (grantVerdict) reads the package through validate() as well, and holds
+    // a ThemeSummary on the heap next to it (the strings of that summary are the hosts the page showed). The hosts it is
+    // given are the package's own, found without counting: the count is of the grant itself.
+    {
+      std::string shown, ignored;
+      {
+        ThemeSummary summary;
+        Package package(source);
+        package.validate(summary, ignored);
+        shown = summary.hosts;
+      }
+      live = peak = largest = 0;
+      counting = true;
+      {
+        ListedTheme found;
+        const GrantVerdict verdict = grantVerdict(source, id.c_str(), shown.c_str(), found);
+        CHECK(verdict == (shown.empty() ? GrantVerdict::NoLocation : GrantVerdict::Ok), "%s: the grant answers %d for the hosts '%s'", name.c_str(), int(verdict), shown.c_str());
+      }
+      counting = false;
+      grantPeak = peak;
+      grantLargest = largest;
+    }
     {
       live = peak = largest = 0;
       counting = true;
@@ -171,22 +207,26 @@ int main(int argc, char** argv) {
       checkLargest = largest;
     }
     const std::string shown = name.compare(0, 5, "case:") == 0 ? name.substr(5) : name.substr(name.rfind('/') + 1);
-    printf("%-44s %9zu %9zu %9zu %9zu %9zu %9zu %9zu\n", shown.c_str(), loadPeak, loadLargest, checkPeak, checkLargest, selectPeak, listPeak, budget);
+    printf("%-44s %9zu %9zu %9zu %9zu %9zu %9zu %9zu %9zu\n", shown.c_str(), loadPeak, loadLargest, checkPeak, checkLargest, selectPeak, listPeak, grantPeak, budget);
     CHECK(loaded && checked, "%s: load %s, validate %s ('%s', '%s')", name.c_str(), loaded ? "ok" : "refused", checked ? "ok" : "refused", loadError.c_str(), checkError.c_str());
     CHECK(checkPeak <= budget, "%s: validate peaks at %zu B, over its budget of %zu B", name.c_str(), checkPeak, budget);
     CHECK(selectPeak <= budget && listPeak <= budget, "%s: select peaks at %zu B and the list at %zu B, over the budget of %zu B", name.c_str(), selectPeak, listPeak, budget);
+    CHECK(grantPeak <= budget, "%s: the grant peaks at %zu B, over the budget of %zu B", name.c_str(), grantPeak, budget);
     CHECK(checkPeak <= loadPeak, "%s: validate peaks at %zu B, load at %zu B", name.c_str(), checkPeak, loadPeak);
     // No single allocation over 1 KB in the check (a block of the heap the ESP8266 may not have).
     CHECK(checkLargest <= 1024, "%s: validate asks for a block of %zu B", name.c_str(), checkLargest);
-    // The floor of the handlers holds this peak and the slack (what select and the list need is the same call's peak).
-    CHECK(std::max(checkPeak, std::max(selectPeak, listPeak)) + NetworkSlack <= floorFree, "%s: the peak is %zu B and the floor is %zu B (needs %zu B of slack)",
-          name.c_str(), checkPeak, floorFree, NetworkSlack);
-    CHECK(checkLargest + BlockSlack <= floorBlock, "%s: the largest block is %zu B and the floor is %zu B (needs %zu B of slack)", name.c_str(), checkLargest, floorBlock, BlockSlack);
-    worstPeak = std::max(worstPeak, std::max(checkPeak, std::max(selectPeak, listPeak)));
-    worstBlock = std::max(worstBlock, checkLargest);
+    // The floor of the handlers holds this peak and the slack: the largest need of the routes that read a package (select
+    // and the list need the same call's peak; the grant also holds a summary on the heap).
+    const size_t need = std::max(std::max(checkPeak, selectPeak), std::max(listPeak, grantPeak));
+    const size_t block = std::max(checkLargest, grantLargest);
+    CHECK(need + NetworkSlack <= floorFree, "%s: the peak is %zu B and the floor is %zu B (needs %zu B of slack)", name.c_str(), need, floorFree, NetworkSlack);
+    CHECK(block + BlockSlack <= floorBlock, "%s: the largest block is %zu B and the floor is %zu B (needs %zu B of slack)", name.c_str(), block, floorBlock, BlockSlack);
+    CHECK(grantLargest <= 1024, "%s: the grant asks for a block of %zu B", name.c_str(), grantLargest);
+    worstPeak = std::max(worstPeak, need);
+    worstBlock = std::max(worstBlock, block);
   }
   CHECK(packages > 0, "no package given");
-  printf("the set: the largest peak of validate is %zu B, the largest block %zu B; the floor is %zu B and %zu B (slack %zu B and %zu B)\n", worstPeak, worstBlock,
+  printf("the set: the largest peak of validate, select, the list and the grant is %zu B, the largest block %zu B; the floor is %zu B and %zu B (slack %zu B and %zu B)\n", worstPeak, worstBlock,
          floorFree, floorBlock, floorFree - std::min(floorFree, worstPeak), floorBlock - std::min(floorBlock, worstBlock));
   for (const Extreme& e : extremes()) {
     cases::MemSource source;
@@ -201,11 +241,29 @@ int main(int argc, char** argv) {
       checked = package.validate(summary, error);
     }
     counting = false;
-    printf("format maximum, %-34s %7zu B package: validate peaks at %zu B, largest block %zu B (ceiling %zu B)%s\n", e.name, e.bytes.size(), peak, largest, e.ceiling,
-           peak + NetworkSlack > floorFree ? ", over the floor" : "");
+    const size_t checkPeak = peak, checkLargest = largest;
+    // The same package through the grant (its summary on the heap), given the hosts the package has.
+    std::string shown;
+    {
+      ThemeSummary summary;
+      Package package(source);
+      std::string ignored;
+      package.validate(summary, ignored);
+      shown = summary.hosts;
+    }
+    live = peak = largest = 0;
+    counting = true;
+    {
+      ListedTheme found;
+      grantVerdict(source, "par", shown.c_str(), found);
+    }
+    counting = false;
+    const size_t grantPeak = peak, grantLargest = largest;
+    printf("format maximum, %-34s %7zu B package: validate peaks at %zu B, largest block %zu B; the grant %zu B, block %zu B (ceiling %zu B)%s\n", e.name, e.bytes.size(),
+           checkPeak, checkLargest, grantPeak, grantLargest, e.ceiling, std::max(checkPeak, grantPeak) + NetworkSlack > floorFree ? ", over the floor" : "");
     CHECK(checked, "%s: validate says '%s'", e.name, error.c_str());
-    CHECK(peak <= e.ceiling, "%s: validate peaks at %zu B, over its ceiling of %zu B", e.name, peak, e.ceiling);
-    CHECK(largest <= 1024, "%s: validate asks for a block of %zu B", e.name, largest);
+    CHECK(checkPeak <= e.ceiling && grantPeak <= e.ceiling, "%s: validate peaks at %zu B and the grant at %zu B, over its ceiling of %zu B", e.name, checkPeak, grantPeak, e.ceiling);
+    CHECK(checkLargest <= 1024 && grantLargest <= 1024, "%s: validate asks for a block of %zu B and the grant for %zu B", e.name, checkLargest, grantLargest);
   }
   printf("validate heap: %zu packages, %d failures\n", packages, failures);
   if (failures) return 1;
