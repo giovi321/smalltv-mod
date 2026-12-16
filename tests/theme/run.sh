@@ -200,3 +200,5 @@ sh tests/theme/check_grant_stack.sh
 # deadline over the headers. The real client code against a model of core 3.1.2, whose HTTPClient keeps
 # client.clone() (tests/theme/netshim).
 THEME_JSON_INCLUDE="$THEME_JSON_INCLUDE" sh tests/theme/run_data_client.sh
+# That script run alone, with no include path and no .pio/libdeps: a clear message and a non-zero exit, not an empty -I.
+sh tests/theme/check_data_client_include.sh
