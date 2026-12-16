@@ -240,9 +240,10 @@ void receiveUpload() {
   }
 }
 // Whether the heap holds a check of a package (ThemeMode::ValidateFreeHeap and
-// ValidateLargestBlock, sized for Package::validate()). Asked by install, select
-// and the list after they have freed the theme that runs, and before they read
-// the package: below it they answer 503 and change nothing, instead of trying.
+// ValidateLargestBlock, sized for Package::validate()). Asked by install, select,
+// the list and the grant of the device location after they have freed the theme
+// that runs, and before they read the package: below it they answer 503 and
+// change nothing, instead of trying.
 bool roomToCheck() {
   return ESP.getFreeHeap() >= ThemeMode::ValidateFreeHeap && platformMaxFreeBlock() >= ThemeMode::ValidateLargestBlock;
 }
@@ -657,6 +658,12 @@ void setLocationConsent() {
     return;
   }
   g_themeMode.release(UINT32_MAX);
+  // Below the floor the package is not read: nothing is changed, as for the answers below (the switch and the
+  // index stay as they are). A revoke, above, reads no package and does not ask.
+  if (!roomToCheck()) {
+    reply(503, F("Not enough memory to check this theme now; nothing was changed. Try again, or restart the device first."));
+    return;
+  }
   smalltv::ListedTheme found;
   smalltv::GrantVerdict verdict;
   {

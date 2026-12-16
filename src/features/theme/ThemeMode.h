@@ -47,8 +47,8 @@ class ThemeMode : public DisplayMode {
   static constexpr uint32_t ParseFreeHeap = 6144;
   static constexpr uint32_t ParseLargestBlock = 1536;
   // What the web handlers that only check a package (install, select, the
-  // theme list: Package::validate()) need, below which they answer 503 and
-  // change nothing. Not the numbers above: validate() keeps one layer at a
+  // theme list and the grant of the device location: Package::validate()) need,
+  // below which they answer 503 and change nothing. Not the numbers above: validate() keeps one layer at a
   // time, and the load needs up to 3.3 times as much (the 40 x 128 package:
   // 12,416 B against 3,712 B), so those would refuse a package that the check
   // reads. The free heap is the largest peak of validate() among the
