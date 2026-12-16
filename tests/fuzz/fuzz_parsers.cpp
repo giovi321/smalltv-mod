@@ -136,9 +136,20 @@ void fuzzPackage(const Bytes& input, uint64_t seed) {
   Package package(source);
   Theme theme;
   std::string error;
-  if (package.load(theme, error)) {
+  const bool loaded = package.load(theme, error);
+  if (loaded) {
     ++accepted[0];
     exercise(package, theme, rng);
+  }
+  // validate() (install, select and the theme list) says what load() says, with the same text. Not when reads fail
+  // part-way: the failing read lands in another step of each, and the two are not meant to agree on which.
+  if (source.failAfter == 0xffffffffu) {
+    source.reads = 0;
+    Package checked(source);
+    ThemeSummary summary;
+    std::string checkError;
+    if (checked.validate(summary, checkError) != loaded) abort();
+    if (loaded ? summary.id != theme.id || summary.name != theme.name || summary.spec != theme.spec : checkError != error) abort();
   }
   source.reads = 0;
   inspectInstalledTheme(source, rng.chance(2) ? theme.id : "pixel-room");

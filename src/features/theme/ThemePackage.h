@@ -22,10 +22,22 @@ class Source {
 // STI2 (spec 2 only): the palette, one u32 offset per row into the row
 // data, then each row as runs (see walkRow() in ThemePackage.cpp).
 // Font (spec 2 only): fonts/<name>.stf, see checkFont() in ThemePackage.cpp.
+// What a check of a package (Package::validate()) keeps of its theme: which
+// version of the format it is and who it is, not its layers.
+struct ThemeSummary {
+  uint8_t spec = 1;
+  std::string id, name, author, version;
+};
 class Package : public Assets {
  public:
   explicit Package(Source& source) : source_(source) {}
   bool load(Theme& theme, std::string& error);
+  // load() without keeping the theme, for install, select and the list: the
+  // same verdict and, for a package that is refused, the same text, but the
+  // layers are checked one at a time and dropped, so the heap never holds
+  // them all. `summary` is the theme's spec and identity. Use load() to run a
+  // theme: this keeps nothing to draw it with.
+  bool validate(ThemeSummary& summary, std::string& error);
   AssetHandle resolve(const std::string& path) override;
   using Assets::row;
   bool row(AssetHandle handle, int y, int x, int count, uint16_t* colors, uint8_t* alpha) override;
@@ -104,7 +116,13 @@ class Package : public Assets {
   bool describe(size_t slot, Entry& entry) const;
   bool findManifest(uint32_t& offset, uint32_t& length) const;
   bool readIndex(std::string& error);
-  bool checkSpec(const Theme& theme, std::string& error) const;
+  bool openManifest(uint32_t& offset, uint32_t& length, std::string& error);
+  bool checkSpec(uint8_t spec, std::string& error) const;
   bool checkAssets(Theme& theme, std::string& error) const;
+  // The checks of one layer that load() makes after its parse (checkAssets(),
+  // loadFonts()): the same functions give a package's verdict for any caller.
+  bool checkLayerAssets(size_t index, Layer& layer, std::string& error) const;
+  bool checkLayerFont(size_t index, Layer& layer, Theme& theme, std::string& error) const;
+  class Checks;   // what validate() does with each layer (ThemePackage.cpp)
 };
 }

@@ -41,6 +41,15 @@ class BoundedClient : public Transport {
     return allowed() ? result : 0;
   }
 #endif
+#if defined(SMALLTV_ESP8266)
+  // The ESP8266 HTTPClient does not keep the client it is given: begin()
+  // stores client.clone() (core 3.1.2). WiFiClient::clone() would copy only
+  // the plain base of this class, without the deadline. The copy shares the
+  // socket, and so the availableForWrite() the request is sent by.
+  std::unique_ptr<WiFiClient> clone() const override {
+    return std::unique_ptr<WiFiClient>(new BoundedClient(*this));
+  }
+#endif
   int available() override { return allowed() ? Transport::available() : 0; }
   uint8_t connected() override { return allowed() ? Transport::connected() : 0; }
   int read() override { return allowed() ? Transport::read() : -1; }
@@ -62,14 +71,18 @@ class BoundedClient : public Transport {
 // StockClient and OtaUpdate use): HTTPClient owns the response from that
 // point, and on ESP8266 the raw client behind it never yields body bytes, so
 // every theme-data fetch failed at the body-read stage despite HTTP 200.
+//
+// connected() asks the stream the body is read from. On ESP8266 HTTPClient
+// connects and reads through its own copy of the client (begin() stores
+// client.clone()). The object given to begin() has no socket of its own when it
+// is a plain WiFiClient: it always says "closed".
 struct BodyStream {
-  Stream& stream;
-  NetClient& client;
+  Client& stream;
   Deadline& deadline;
   uint32_t now() const { return millis(); }
   bool cancelled() const { return deadline.expired(); }
   int available() { return stream.available(); }
-  bool connected() { return client.connected(); }
+  bool connected() { return stream.connected(); }
   int read(uint8_t* buffer, size_t count) { return (int)stream.readBytes(buffer, count); }
   void idle() { delay(1); }
 };
@@ -122,7 +135,7 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   // device. The source keeps its old values.
   if (ESP.getFreeHeap() < smalltv::FetchParseHeap) return Outcome::Refused;
 #endif
-  BodyStream stream{http.getStream(), *client, deadline};
+  BodyStream stream{http.getStream(), deadline};
   const bool complete = smalltv::readDataValues(stream, http.getSize(), request.source, request.values);
   http.end();
   return complete && !request.cancelled() ? Outcome::Ok : Outcome::Failed;

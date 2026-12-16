@@ -185,6 +185,14 @@ struct DataFetch {
   std::atomic<bool> cancelled_{false}, finished_{false};
 };
 
+// A source that declares a field called "age" of its own keeps it: no "<source>.age" age value is
+// made for that source (DataAges::publish), and none is counted for it (fetchedValueSlots).
+inline bool declaresAge(const ThemeDataSource& source) {
+  for (const auto& field : source.fields)
+    if (field.id == "age") return true;
+  return false;
+}
+
 // How old each source's data is, for the "<source>.age" value a spec 2 theme
 // can read (docs/features/themes.md): whole minutes since the source's last
 // successful fetch. Unknown until the first success, and then no value is
@@ -236,9 +244,7 @@ class DataAges {
     for (size_t i = 0; i < sources.size(); ++i) {
       if (minutes(i) == published_[i]) continue;
       published_[i] = minutes(i);
-      bool own = false;
-      for (const auto& field : sources[i].fields) own = own || field.id == "age";
-      if (own) continue;
+      if (declaresAge(sources[i])) continue;
       const std::string key = sources[i].id + ".age";
       auto it = std::find_if(values.begin(), values.end(), [&](const ThemeValue& v) { return v.key == key; });
       const int age = minutes(i);
@@ -273,18 +279,37 @@ class DataAges {
   bool started_ = false;
 };
 
+// How many values the fetches of a theme hold at most, in the engine's one list: the fields of every
+// source, and `ages` (a spec 2 theme) one "<source>.age" more for each source that does not declare
+// a field called "age". ThemeMode reserves that many slots when the first values of a load arrive,
+// so the list is one block of the size it needs and not the power of two push_back stops at.
+inline size_t fetchedValueSlots(const std::vector<ThemeDataSource>& sources, bool ages) {
+  size_t slots = 0;
+  for (const auto& source : sources) slots += source.fields.size() + (ages && !declaresAge(source) ? 1 : 0);
+  return slots;
+}
+
 // Takes in one finished fetch: tells `ages` how it ended and, on a success,
 // merges its values into `all` by key rather than replacing the set, so a
 // source's fields persist across refreshes of the *other* sources and a slow
 // source does not blank fields a fast one already delivered. A failed fetch
-// leaves the values and the age alone. True when `all` changed.
-inline bool collectFetch(DataFetch& result, DataAges& ages, std::vector<ThemeValue>& all) {
+// leaves the values and the age alone. Returns true after any success, even
+// when no text differs from what `all` held (the memory watch looks at that).
+// `differs`, when given, is set to whether a text is new or changed: a new key,
+// or a known key with another text. The caller tells the engine only then.
+inline bool collectFetch(DataFetch& result, DataAges& ages, std::vector<ThemeValue>& all, bool* differs = nullptr) {
+  if (differs) *differs = false;
   ages.result(result.index, result.success);
   if (!result.success) return false;
   for (auto& value : result.values) {
     auto existing = std::find_if(all.begin(), all.end(), [&](const ThemeValue& old) { return old.key == value.key; });
-    if (existing == all.end()) all.push_back(std::move(value));
-    else existing->value = std::move(value.value);
+    if (existing == all.end()) {
+      all.push_back(std::move(value));
+      if (differs) *differs = true;
+    } else if (existing->value != value.value) {
+      existing->value = std::move(value.value);
+      if (differs) *differs = true;
+    }
   }
   return true;
 }

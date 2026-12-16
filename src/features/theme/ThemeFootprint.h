@@ -33,9 +33,11 @@
 //    than "--" once it arrives. On a first load the values come after the
 //    first frame; the check after the load (ThemeMargin.h, MarginWatch)
 //    starts again when the first ones are applied, and is the net for those.
-//    On a reload the values it kept are given to the engine before the first update,
-//    so the first frame already holds them: the estimate does not count them
-//    either, and the check after the load covers that case too.
+//    On a reload the engine still holds the values it kept (a release leaves its
+//    list alone), so the first frame already holds them: the estimate does not
+//    count them either, and the check after the load covers that case too. The
+//    list itself, one block of the slots the theme can fill (ThemeMode::refreshData),
+//    is not part of this estimate.
 #include "ThemeEngine.h"
 #include <cstddef>
 #include <vector>

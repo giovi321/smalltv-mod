@@ -70,6 +70,8 @@ OtaLatest otaCheckLatest(const Settings& s) {
     client.setInsecure();
 #if defined(SMALLTV_FAMILY_ESP8266)
     client.setBufferSizes(probeMfln(GH_API_HOST), 512);
+#else
+    client.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);   // the core's default is 120 s (#223)
 #endif
 
     HTTPClient http;
@@ -153,6 +155,9 @@ String otaUpdateFromGitHub(const Settings& s) {
   for (int attempt = 1; attempt <= 2; attempt++) {
     SecureClient client;
     client.setInsecure();
+#if !defined(SMALLTV_FAMILY_ESP8266)
+    client.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);   // the core's default is 120 s (#223)
+#endif
 
     HTTPUpdate up;
     up.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);

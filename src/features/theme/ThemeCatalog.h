@@ -35,8 +35,8 @@ inline InstalledTheme inspectInstalledTheme(Source& source, const std::string& i
     return entry;
   }
   Package package(source);
-  Theme theme;
-  if (!package.load(theme, entry.error)) {
+  ThemeSummary theme;
+  if (!package.validate(theme, entry.error)) {
     entry.unchecked = isMemoryError(entry.error);
     return entry;
   }
@@ -66,18 +66,20 @@ inline DeleteVerdict deleteVerdict(bool running, Source& source, const std::stri
   if (info.valid) return DeleteVerdict::Keep;
   return info.unchecked ? DeleteVerdict::CouldNotCheck : DeleteVerdict::Remove;
 }
-// What POST /api/themes/select does with an installed package. Ok: it loads and
-// its ID is the file name. MemoryError: the load ran out of memory, so nothing is
-// known about the package (503). LoadError: the loader found the package invalid;
-// `error` is its text (400). IdMismatch: it loads, but its ID is not the file
-// name; `error` is empty then (400, with a text of its own).
+// What POST /api/themes/select does with an installed package. Ok: it passes
+// Package::validate(), which gives the verdict the load in the loop will give
+// (the loop can still run out of memory: ThemeMode refuses such a theme), and
+// its ID is the file name. MemoryError: the check ran out of memory, so nothing
+// is known about the package (503). LoadError: the check found the package
+// invalid; `error` is its text (400). IdMismatch: it passes, but its ID is not
+// the file name; `error` is empty then (400, with a text of its own).
 enum class SelectVerdict { Ok, MemoryError, LoadError, IdMismatch };
 // Out of memory is told by isMemoryError(), the test deleteVerdict() reaches through
 // inspectInstalledTheme(), so select and delete never disagree on it.
 inline SelectVerdict selectVerdict(Source& source, const char* id, std::string& error) {
   Package package(source);
-  Theme theme;
-  if (!package.load(theme, error)) return isMemoryError(error) ? SelectVerdict::MemoryError : SelectVerdict::LoadError;
+  ThemeSummary theme;
+  if (!package.validate(theme, error)) return isMemoryError(error) ? SelectVerdict::MemoryError : SelectVerdict::LoadError;
   return theme.id == id ? SelectVerdict::Ok : SelectVerdict::IdMismatch;
 }
 // Every install already runs the full validator, so it also records the
@@ -86,9 +88,10 @@ inline SelectVerdict selectVerdict(Source& source, const char* id, std::string& 
 // theme (issue #30). One file, not one per theme: on the ESP8266 every file
 // takes at least one 8 KB block of storage. An entry is trusted only for a
 // package of exactly the size it records and for the same MetaRevision. Bump
-// MetaRevision whenever Package::load() starts rejecting something it used to
-// accept, so packages checked by an older firmware are validated again
-// instead of keeping their old result.
+// MetaRevision whenever Package::load() (and so Package::validate(), which
+// answers as load() does: tests/theme/test_validate_parity.cpp) starts rejecting
+// something it used to accept, so packages checked by an older firmware are
+// validated again instead of keeping their old result.
 constexpr int MetaRevision = 1;
 // The longest line the limits below allow is about 600 bytes (a name made of
 // quotes doubles in JSON); a longer one is skipped unread.
