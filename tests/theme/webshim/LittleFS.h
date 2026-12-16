@@ -63,6 +63,9 @@ struct FSClass {
   // A path whose next open for reading fails once (the file is there, the open
   // answers "no file"); cleared when it has failed. Empty: every open works.
   std::string failOpenRead;
+  // A path that cannot be opened for writing (the open answers "no file"), every time, until the test clears
+  // it. Empty: every open for writing works.
+  std::string failOpenWrite;
   void note(const char* op, const char* path) {
     if (!onCall) return;
     std::string p;
@@ -73,6 +76,7 @@ struct FSClass {
     const bool w = mode[0] == 'w';
     note(w ? "open-w" : "open-r", path);
     NoHeapCount skip;
+    if (w && !failOpenWrite.empty() && failOpenWrite == path) return File();
     if (w) { std::string& s = files[path]; s.clear(); return File(&s, true); }
     if (!failOpenRead.empty() && failOpenRead == path) { failOpenRead.clear(); return File(); }
     auto it = files.find(path);

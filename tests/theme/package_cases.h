@@ -351,6 +351,32 @@ inline std::vector<Case> madeUp() {
       manifest("translations, then a missing picture", 2, l);
     }
   }
+  // ---- data sources that send the device location: what validate() keeps of their hosts (ThemeSummary::hosts).
+  // test_validate_parity.cpp (hostCases) says which hosts each of these packages has. ----
+  {
+    auto source = [](const std::string& id, const std::string& url, bool location) {
+      return "{\"id\":\"" + id + "\",\"url\":\"" + url + "\",\"interval\":30," + (location ? "\"location\":true," : "") +
+             "\"fields\":[{\"id\":\"p\",\"path\":\"p\"}]}";
+    };
+    auto sources = [](const std::vector<std::string>& list) { return ",\"data\":[" + join(list) + "]"; };
+    const std::string q = "/f?q={lat}";
+    const std::vector<std::string> shown{text("t", "{s0.p}")};
+    manifest("two data sources, none sends the location", 2, shown, {},
+             sources({source("s0", "http://a.example/f", false), source("s1", "http://b.example/f", false)}));
+    manifest("one location source", 2, shown, {}, sources({source("s0", "http://wx.example" + q, true)}));
+    manifest("a plain source, then a location source", 2, shown, {},
+             sources({source("s0", "http://plain.example/f", false), source("s1", "http://wx.example" + q, true)}));
+    manifest("two location sources, two hosts", 2, shown, {},
+             sources({source("s0", "http://a.example" + q, true), source("s1", "http://b.example/g?q={lon}", true)}));
+    manifest("a host that comes again", 2, shown, {},
+             sources({source("s0", "http://a.example" + q, true), source("s1", "http://b.example" + q, true),
+                      source("s2", "http://A.Example:8080/g?q={lon}", true), source("s3", "http://b.example/h?q={lat}", true)}));
+    manifest("four location sources, four hosts", 2, shown, {},
+             sources({source("s0", "http://a.example" + q, true), source("s1", "http://b.example" + q, true),
+                      source("s2", "http://c.example" + q, true), source("s3", "http://d.example:81" + q, true)}));
+    manifest("a location host of 96 bytes", 2, shown, {}, sources({source("s0", "http://" + std::string(96, 'h') + q, true)}));
+    manifest("a location host of 97 bytes", 2, shown, {}, sources({source("s0", "http://" + std::string(97, 'h') + q, true)}));
+  }
   return out;
 }
 }  // namespace cases

@@ -196,6 +196,7 @@ __attribute__((noinline)) bool Package::validate(ThemeSummary& summary, std::str
   summary.name.swap(candidate.name);
   summary.author.swap(candidate.author);
   summary.version.swap(candidate.version);
+  locationHosts(candidate).swap(summary.hosts);
   return true;
 }
 // The first two steps of a load and of any other check of a package: the

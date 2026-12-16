@@ -23,10 +23,11 @@ class Source {
 // data, then each row as runs (see walkRow() in ThemePackage.cpp).
 // Font (spec 2 only): fonts/<name>.stf, see checkFont() in ThemePackage.cpp.
 // What a check of a package (Package::validate()) keeps of its theme: which
-// version of the format it is and who it is, not its layers.
+// version of the format it is, who it is and the hosts it sends the device
+// location to (locationHosts()), not its layers.
 struct ThemeSummary {
   uint8_t spec = 1;
-  std::string id, name, author, version;
+  std::string id, name, author, version, hosts;
 };
 class Package : public Assets {
  public:
@@ -35,8 +36,8 @@ class Package : public Assets {
   // load() without keeping the theme, for install, select and the list: the
   // same verdict and, for a package that is refused, the same text, but the
   // layers are checked one at a time and dropped, so the heap never holds
-  // them all. `summary` is the theme's spec and identity. Use load() to run a
-  // theme: this keeps nothing to draw it with.
+  // them all. `summary` is the theme's spec, identity and location hosts.
+  // Use load() to run a theme: this keeps nothing to draw it with.
   bool validate(ThemeSummary& summary, std::string& error);
   AssetHandle resolve(const std::string& path) override;
   using Assets::row;

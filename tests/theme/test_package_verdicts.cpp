@@ -145,6 +145,14 @@ static const Row pinned[] = {
     {"20 layers of 3 languages (translation budget)", false, "^layers[5].value: the translations of a theme share 1024 bytes of RAM, "},
     {"2 layers of 3 languages", true, "par"},
     {"translations, then a missing picture", false, "layers[2].source: missing asset: no.png.sti"},
+    {"two data sources, none sends the location", true, "par"},
+    {"one location source", true, "par"},
+    {"a plain source, then a location source", true, "par"},
+    {"two location sources, two hosts", true, "par"},
+    {"a host that comes again", true, "par"},
+    {"four location sources, four hosts", true, "par"},
+    {"a location host of 96 bytes", true, "par"},
+    {"a location host of 97 bytes", false, "data[0].url: the host of a \"location\" source is at most 96 bytes"},
 };
 static int failures = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { ++failures; printf("FAIL %s:%d: %s -- ", __FILE__, __LINE__, #cond); printf(__VA_ARGS__); printf("\n"); } } while (0)
