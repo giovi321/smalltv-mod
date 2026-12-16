@@ -174,7 +174,8 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/
 # memory error that isMemoryError() knows, never "invalid package", and it is no worse than the load's.
 c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -rdynamic -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_validate_oom.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validate-oom-tests
 /tmp/smalltv-theme-validate-oom-tests /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x65.stheme examples/themes/live-status.stheme examples/themes/bebas-clock.stheme \
-  "case:text with a font" "case:36 show rules in 9 layers" "case:2 layers of 3 languages" "case:animation of 3 frames"
+  "case:text with a font" "case:36 show rules in 9 layers" "case:2 layers of 3 languages" "case:animation of 3 frames" \
+  "case:one location source" "case:a host that comes again" "case:four location sources, four hosts" "case:two data sources, none sends the location"
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
 /tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
