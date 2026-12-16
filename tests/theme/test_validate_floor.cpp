@@ -12,9 +12,12 @@
 //     package renamed or removed, and for an install no staged upload left behind (as after any refused install);
 //   - the selection is as it was: the mode and the theme in the settings, no save of the settings, no clock re-apply,
 //     no redraw, no refusal or pass of the theme mode recorded or forgotten;
-//   - the package was not read: the check was not started.
-// And it does not refuse more than it must: at the floor the handlers work, and a list of packages that are all in
-// the index (nothing to check) answers 200 below the floor.
+//   - the package was not read: the check was not started;
+//   - the reading of the heap that an install writes (uploadHeap and uploadBlk, shown by /api/status) is the one of
+//     the refused install.
+// And it does not refuse more than it must: at the floor the handlers work, a list of packages that are all in
+// the index (nothing to check) answers 200 below the floor, and the floor is asked after the theme that runs has
+// been freed: with a heap that is short only while that theme is loaded, select, install and the list work.
 //
 // Build: the line in tests/theme/run.sh (the one of test_install_scope.cpp, without the memory wrappers).
 #include "webdrive.h"
@@ -101,6 +104,11 @@ static void testInstall() {
     CHECK(LittleFS.files.count("/themes/fresh-01.stheme") == 0 && LittleFS.files.count("/themes/.upload") == 0);
     CHECKF(reads("/themes/.upload") == 0, "install, %s: the staged package was read %d times", low.what, reads("/themes/.upload"));
     sameState(before, "install");
+    // A refused install still writes its reading of the heap (what /api/status shows): the numbers of the refusal,
+    // not those of the install before it (60000 and 30000).
+    uint16_t seenHeap = 0, seenBlk = 0;
+    themeUploadReading(seenHeap, seenBlk);
+    CHECKF(seenHeap == low.freeHeap && seenBlk == low.block, "install, %s: the reading is %u and %u", low.what, unsigned(seenHeap), unsigned(seenBlk));
     // The device is as it is after any refused install: the one that is refused for the package itself leaves the same.
     roomyHeap();
     std::string bad = makePackage("bad-01", 2, 8);
@@ -151,9 +159,8 @@ static void testSelect() {
   CHECKF(gone.code == 404, "select of a theme that is not installed, low heap: %d %s", gone.code, gone.body.c_str());
 }
 
-// The theme that runs comes back after a refusal: it was released for room as any select releases it, and the
-// selection that stayed names it.
-static void testRunningThemeStays() {
+// A device with `kept-01` selected and really running (loaded by the theme mode), and `other-01` installed.
+static void deviceRunningTheme() {
   deviceWithTheme();
   CHECK(install(makePackage("other-01", 2, 8)).code == 201);
   cfg = settings;
@@ -163,7 +170,13 @@ static void testRunningThemeStays() {
   roomyHeap();
   g_themeMode.begin(cfg);
   for (int i = 0; i < 6; ++i) { g_millis += 100; g_themeMode.applyRefusal(cfg); g_themeMode.service(cfg); }
-  CHECKF(g_themeMode.runs("kept-01"), "the theme does not run before the refusal (error '%s')", g_themeMode.error().c_str());
+  CHECKF(g_themeMode.runs("kept-01"), "the theme does not run before the request (error '%s')", g_themeMode.error().c_str());
+}
+
+// The theme that runs comes back after a refusal: it was released for room as any select releases it, and the
+// selection that stayed names it.
+static void testRunningThemeStays() {
+  deviceRunningTheme();
   saves = reapplies = redraws = 0;
   const State before = stateNow();
   setHeap(FloorFree - 1, 30000);
@@ -173,6 +186,60 @@ static void testRunningThemeStays() {
   for (int i = 0; i < 6; ++i) { g_millis += 100; g_themeMode.applyRefusal(cfg); g_themeMode.service(cfg); }
   CHECKF(g_themeMode.runs("kept-01"), "the theme does not run again after the refusal (error '%s')", g_themeMode.error().c_str());
   CHECK(settings.themeId == "kept-01");
+}
+
+// The order: the floor is asked AFTER the theme that runs has been freed (what #231 is about: a normal select, install or
+// list next to a running theme works). The heap here is short while the theme mode holds the theme and roomy once it has
+// let it go; the theme mode's own runs() tells the two, no call is counted. If a handler asked for the floor first, it
+// would see the short heap and answer 503.
+static void shortWhileLoaded() {
+  ESP.beforeRead = [] {
+    if (g_themeMode.runs("kept-01")) setHeap(FloorFree - 1, 30000);
+    else roomyHeap();
+  };
+  CHECKF(ESP.getFreeHeap() < FloorFree, "the heap is not short while the theme runs: %u", ESP.getFreeHeap());
+}
+static void testFloorAfterFree() {
+  deviceRunningTheme();
+  shortWhileLoaded();
+  const Reply sel = select("other-01");
+  ESP.beforeRead = nullptr;
+  CHECKF(sel.code == 200, "select next to a running theme: %d %s", sel.code, sel.body.c_str());
+  CHECKF(!g_themeMode.runs("kept-01"), "select: the running theme was not freed");
+  CHECK(settings.themeId == "other-01");
+
+  deviceRunningTheme();
+  shortWhileLoaded();
+  const Reply ins = install(makePackage("fresh-01", 2, 8));
+  ESP.beforeRead = nullptr;
+  CHECKF(ins.code == 201, "install next to a running theme: %d %s", ins.code, ins.body.c_str());
+  CHECKF(!g_themeMode.runs("kept-01"), "install: the running theme was not freed");
+  CHECK(LittleFS.files.count("/themes/fresh-01.stheme") == 1 && LittleFS.files.count("/themes/.upload") == 0);
+
+  // The start of an upload frees the theme already (receiveUpload), so the free in finishUpload has nothing to free in
+  // that run. To pin that free itself, the theme runs again after the last piece: a made-up step, which the device
+  // does not make between the pieces of one upload (I expect; not measured).
+  deviceRunningTheme();
+  const Reply again = install(makePackage("fresh-01", 2, 8), "test.stheme", [] {
+    ESP.beforeRead = nullptr;
+    roomyHeap();
+    for (int i = 0; i < 6; ++i) { g_millis += 100; g_themeMode.applyRefusal(cfg); g_themeMode.service(cfg); }
+    CHECKF(g_themeMode.runs("kept-01"), "the theme does not run again before the end of the upload (error '%s')", g_themeMode.error().c_str());
+    shortWhileLoaded();
+  });
+  ESP.beforeRead = nullptr;
+  CHECKF(again.code == 201, "install with the theme loaded again at the end of the upload: %d %s", again.code, again.body.c_str());
+  CHECKF(!g_themeMode.runs("kept-01"), "install, theme loaded at the end of the upload: it was not freed");
+
+  // A package that is not in the index is checked, so the list frees the theme first as well.
+  deviceRunningTheme();
+  LittleFS.files["/themes/loose-01.stheme"] = makePackage("loose-01", 2, 8);
+  shortWhileLoaded();
+  const Reply lst = list();
+  ESP.beforeRead = nullptr;
+  CHECKF(lst.code == 200 && listBody.find("\"loose-01\"") != std::string::npos && listBody.find("\"valid\":true") != std::string::npos,
+         "list next to a running theme: %d [%s]", lst.code, listBody.c_str());
+  CHECKF(!g_themeMode.runs("kept-01"), "list: the running theme was not freed");
 }
 
 // ---- the list ------------------------------------------------------------------
@@ -234,6 +301,7 @@ int main() {
   testInstall();
   testSelect();
   testRunningThemeStays();
+  testFloorAfterFree();
   testList();
   if (failures) { std::printf("test_validate_floor: %d FAILED\n", failures); return 1; }
   std::printf("test_validate_floor: all checks passed\n");

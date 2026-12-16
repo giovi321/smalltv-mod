@@ -3,6 +3,7 @@
 // tests/theme/test_install_scope.cpp drives).
 #pragma once
 #include "Arduino.h"
+#include <functional>
 #include <memory>
 #include <string>
 // Where a test can have what a reply writes to the client collected (null: dropped).
@@ -47,9 +48,10 @@ struct EspClass {
   rst_info* getResetInfoPtr() { return nullptr; }
   unsigned freeHeap = 0;               // what getFreeHeap() reports
   unsigned maxBlock = 0;               // what getMaxFreeBlockSize() reports
-  unsigned getMaxFreeBlockSize() { return maxBlock; }
+  std::function<void()> beforeRead;    // if set, runs before each of the two readings: the test may change the numbers
+  unsigned getMaxFreeBlockSize() { if (beforeRead) beforeRead(); return maxBlock; }
   unsigned getFreeContStack() { return 0; }
-  unsigned getFreeHeap() { return freeHeap; }
+  unsigned getFreeHeap() { if (beforeRead) beforeRead(); return freeHeap; }
   void wdtFeed() {}
 };
 extern EspClass ESP;

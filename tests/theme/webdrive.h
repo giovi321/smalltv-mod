@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <new>
@@ -107,8 +108,9 @@ static void setHeap(uint32_t freeHeap, uint32_t largestBlock) {
 static void roomyHeap() { setHeap(60000, 30000); }
 
 // One install of `pkg`: the upload stream (start, 1 KB pieces, end), then the handler that runs once the body is
-// in. The heap stays as the test set it (the stand-in server's own buffers cost none).
-static Reply install(const std::string& pkg, const char* filename = "test.stheme") {
+// in. The heap stays as the test set it (the stand-in server's own buffers cost none). `beforeEnd`, if given, runs
+// after the last piece and before that handler.
+static Reply install(const std::string& pkg, const char* filename = "test.stheme", const std::function<void()>& beforeEnd = nullptr) {
   watchReplies();
   auto receive = web.onUpload["/api/themes/install"];
   auto finish = web.done["/api/themes/install"];
@@ -125,6 +127,7 @@ static Reply install(const std::string& pkg, const char* filename = "test.stheme
   web.up.status = UPLOAD_FILE_END;
   web.up.currentSize = 0;
   receive();
+  if (beforeEnd) beforeEnd();
   finish();
   web.onSend = nullptr;
   return lastReply;
