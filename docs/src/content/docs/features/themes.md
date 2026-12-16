@@ -232,8 +232,11 @@ back to the interval at once; a wait is never longer than the interval.
 The reply is parsed while it arrives and only the declared fields are kept, so
 the firmware never holds the reply (or a document of all of it) in memory. On
 the ESP8266 a fetch is refused, like a failed request, when the free heap or
-the largest free block is too small for the connection and the parse; the
-reply's parse may take at most 2 KiB there, and at most 8 KiB on the ESP32
+the largest free block is too small for the connection and the parse: it needs
+9,512 bytes of free heap (the 5,120-byte Wi-Fi reserve plus 4,392 bytes, the
+most a fetch took on a device) and a 1,536-byte block. A theme that leaves less
+than about 9.5 KB free on the ESP8266 gets no data, so check the free heap with
+the theme running. The reply's parse may take at most 2 KiB there, and at most 8 KiB on the ESP32
 boards. A reply that needs more fails the whole source, like any failed
 fetch, and keeps its old values: on the ESP8266, 2 KiB holds the usual
 weather replies, but not a source with eight fields and long paths, or a field
