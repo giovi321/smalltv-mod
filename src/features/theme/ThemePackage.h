@@ -33,7 +33,7 @@ class Package : public Assets {
  public:
   explicit Package(Source& source) : source_(source) {}
   bool load(Theme& theme, std::string& error);
-  // load() without keeping the theme, for install, select and the list: the
+  // load() without keeping the theme, for install, select, the list and the grant: the
   // same verdict and, for a package that is refused, the same text, but the
   // layers are checked one at a time and dropped, so the heap never holds
   // them all. `summary` is the theme's spec, identity and location hosts.

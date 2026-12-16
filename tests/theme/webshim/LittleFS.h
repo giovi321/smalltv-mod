@@ -18,15 +18,31 @@ struct NoHeapCount {
   NoHeapCount() { ++g_heapPause; }
   ~NoHeapCount() { --g_heapPause; }
 };
+// What a test can see of the reads (header-only, so a test that does not use them still links):
+// how many reads of each file the code made, and a hook that makes a read fail. The hook gets
+// the path, the position the read starts at and its length; true: this read fails (it reads nothing).
+inline std::map<std::string, int>& fsReadCount() { static std::map<std::string, int> counts; return counts; }
+inline std::function<bool(const std::string&, uint32_t, size_t)>& fsReadFault() {
+  static std::function<bool(const std::string&, uint32_t, size_t)> fault;
+  return fault;
+}
 struct FSInfo { size_t totalBytes = 0, usedBytes = 0, blockSize = 0, pageSize = 0, maxOpenFiles = 0, maxPathLength = 0; };
 struct File {
   File() {}
-  File(std::string* data, bool writing) : data_(data), open_(true), writing_(writing) {}
+  // `path` points at the key of the file in FSClass::files (a node that stays put): no copy of the name.
+  File(std::string* data, bool writing, const std::string* path = nullptr) : data_(data), path_(path), open_(true), writing_(writing) {}
+  // A directory: openNextFile() walks the files whose path starts with `prefix`.
+  File(const std::map<std::string, std::string>* all, const std::string* prefix) : all_(all), prefix_(prefix), next_(all->lower_bound(*prefix)), open_(true) {}
   explicit operator bool() const { return open_; }
   void close() { open_ = false; }
   size_t size() const { return data_ ? data_->size() : 0; }
   int read() { return open_ && data_ && pos_ < data_->size() ? uint8_t((*data_)[pos_++]) : -1; }
   size_t read(uint8_t* b, size_t n) {
+    if (path_) {
+      NoHeapCount skip;
+      ++fsReadCount()[*path_];
+      if (fsReadFault() && fsReadFault()(*path_, uint32_t(pos_), n)) return 0;
+    }
     size_t i = 0;
     for (; i < n; ++i) { int c = read(); if (c < 0) break; b[i] = uint8_t(c); }
     return i;
@@ -38,12 +54,20 @@ struct File {
     data_->append(reinterpret_cast<const char*>(b), n);
     return n;
   }
-  // Not used by the install path; the listing and the old sidecar walk are not driven here.
-  File openNextFile() { return File(); }
+  // The next file of a directory (the theme list walks /themes), then an empty File. Not used by the install path.
+  File openNextFile() {
+    if (!all_ || next_ == all_->end() || next_->first.compare(0, prefix_->size(), *prefix_) != 0) return File();
+    const auto at = next_++;
+    return File(const_cast<std::string*>(&at->second), false, &at->first);
+  }
   bool isDirectory() const { return false; }
-  const char* name() const { return ""; }
+  const char* name() const { return path_ ? path_->c_str() : ""; }
  private:
   std::string* data_ = nullptr;   // a node of FSClass::files: stays put while other files change
+  const std::string* path_ = nullptr;   // its key
+  const std::map<std::string, std::string>* all_ = nullptr;   // a directory: the files, and where it is
+  const std::string* prefix_ = nullptr;
+  std::map<std::string, std::string>::const_iterator next_;
   size_t pos_ = 0;
   bool open_ = false, writing_ = false;
 };
@@ -77,11 +101,20 @@ struct FSClass {
     note(w ? "open-w" : "open-r", path);
     NoHeapCount skip;
     if (w && !failOpenWrite.empty() && failOpenWrite == path) return File();
-    if (w) { std::string& s = files[path]; s.clear(); return File(&s, true); }
+    if (w) {
+      auto it = files.emplace(path, std::string()).first;
+      it->second.clear();
+      return File(&it->second, true, &it->first);
+    }
     if (!failOpenRead.empty() && failOpenRead == path) { failOpenRead.clear(); return File(); }
     auto it = files.find(path);
-    return it == files.end() ? File() : File(&it->second, false);
+    if (it != files.end()) return File(&it->second, false, &it->first);
+    // No such file: a directory when some file is below it.
+    dirPrefix = std::string(path) + "/";
+    auto below = files.lower_bound(dirPrefix);
+    return below != files.end() && below->first.compare(0, dirPrefix.size(), dirPrefix) == 0 ? File(&files, &dirPrefix) : File();
   }
+  std::string dirPrefix;   // of the directory last opened (a directory File points at it)
   bool exists(const char* path) { NoHeapCount skip; return files.count(path) > 0; }
   bool remove(const char* path) { note("remove", path); NoHeapCount skip; return files.erase(path) > 0; }
   bool rename(const char* from, const char* to) {
