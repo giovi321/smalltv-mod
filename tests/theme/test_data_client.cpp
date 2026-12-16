@@ -17,6 +17,7 @@
 // source: they pass with or without the fix, so a red case is the clone and
 // not the model.
 #include "Platform.h"
+#include "WifiReserve.h"
 #include "netshim/harness.h"
 
 static const std::string kUrl = "http://weather.example.invalid/v1/forecast";
@@ -52,6 +53,94 @@ static void scenario(const Case& c) {
   }
   CHECK(r.elapsed <= c.maxElapsed, "[%s] took %u ms, limit %u ms", c.name, r.elapsed, c.maxElapsed);
   CHECK(g_server.secureConnects == c.secure, "[%s] %u TLS connects, expected %u", c.name, g_server.secureConnects, c.secure);
+}
+
+// ---- The heap gate: what is free before a fetch may start ----
+// The floor is the Wi-Fi reserve plus what a fetch costs. 4,392 B is the largest cost measured on a
+// device (the lowest free heap during a fetch of a 2,048 B reply, the largest the client accepts, ten
+// fetches), so a fetch that starts at the floor ends at the reserve, not under it.
+static const uint32_t kMeasuredFetchCost = 4392;
+static const uint32_t kFloor = 5120 + 4392;                  // 9,512 B
+
+struct GateRun {
+  bool started = false;
+  bool finished = false;
+  bool success = false;
+  unsigned refused = 0;                                      // fetchRefused: the count that moved
+  int last = 0;
+  unsigned connects = 0;
+  size_t requestBytes = 0;
+  std::string value;
+  std::shared_ptr<smalltv::DataFetch> request;
+};
+static GateRun gateRun(unsigned freeHeap, unsigned maxBlock) {
+  const std::string body = reply(550);
+  g_server.reset();
+  g_server.segments = {{0, headers(body.size()) + body}};
+  g_server.closeAt = 5;
+  g_now += 100000;
+  HTTPClient::storeCopy = true;
+  ESP.freeHeap = freeHeap; ESP.maxBlock = maxBlock;
+  GateRun g;
+  g.request = std::make_shared<smalltv::DataFetch>(oneSource(kUrl), 0);
+  const unsigned refusedBefore = themeFetchStats().refused;
+  g.started = startThemeDataFetch(g.request);
+  g.finished = g.request->finished();
+  g.success = g.request->success;
+  g.refused = themeFetchStats().refused - refusedBefore;
+  g.last = themeFetchStats().last;
+  g.connects = g_server.connects;
+  g.requestBytes = g_server.requestBytes;
+  for (const auto& v : g.request->values) if (v.key == "w.t") g.value = v.value;
+  return g;
+}
+static void testTheFloorIsTheReservePlusTheMeasuredCost() {
+  // The floor is built from the reserve, so a change of the reserve moves it. The numbers are pinned here:
+  // 5,120 B of reserve (WifiReserve.h) and 4,392 B of cost make 9,512 B.
+  CHECK(WifiReserveFreeHeap == 5120, "the reserve is %u B", unsigned(WifiReserveFreeHeap));
+  CHECK(smalltv::FetchFreeHeap == WifiReserveFreeHeap + kMeasuredFetchCost, "FetchFreeHeap is %u B, the reserve and the measured cost make %u B",
+        unsigned(smalltv::FetchFreeHeap), unsigned(WifiReserveFreeHeap + kMeasuredFetchCost));
+  CHECK(smalltv::FetchFreeHeap == kFloor, "FetchFreeHeap is %u B, expected %u B", unsigned(smalltv::FetchFreeHeap), unsigned(kFloor));
+  // The block limit and the parse limit are not changed by the measurement (see the report).
+  CHECK(smalltv::FetchLargestBlock == 1536 && smalltv::FetchParseHeap == 2048, "block %u B, parse %u B", unsigned(smalltv::FetchLargestBlock),
+        unsigned(smalltv::FetchParseHeap));
+}
+static void testOneByteUnderTheFloorIsRefused() {
+  const GateRun g = gateRun(kFloor - 1, 8000);
+  std::printf("[floor-1] free %u B: started=%d refused=%u last=%s connects=%u request-bytes=%u\n", unsigned(kFloor - 1), g.started, g.refused,
+              lastName(g.last), g.connects, unsigned(g.requestBytes));
+  CHECK(!g.started, "a fetch with %u B free started", unsigned(kFloor - 1));
+  CHECK(g.refused == 1 && g.last == 2, "refused count %u, last %s", g.refused, lastName(g.last));
+  CHECK(g.connects == 0 && g.requestBytes == 0, "nothing is sent: %u connects, %u bytes", g.connects, unsigned(g.requestBytes));
+  CHECK(g.value.empty(), "a refused fetch has a value '%s'", g.value.c_str());
+  // The mode ends the request as a failed one (ThemeMode.cpp: request->finish(false)): the old values stay and the
+  // source is tried again after 1 minute, then 2, 4 and 8, then at its interval.
+  g.request->finish(false);
+  std::vector<smalltv::ThemeValue> all = {{"w.t", "19.0"}};
+  smalltv::DataAges ages;
+  ages.reset(1);
+  CHECK(!smalltv::collectFetch(*g.request, ages, all) && all.size() == 1 && all[0].value == "19.0", "the old value stays");
+  uint8_t tries = 0;
+  CHECK(smalltv::fetchWaitMs(900, false, tries) == 60000, "a refused fetch is tried again after one minute");
+}
+static void testTheFloorItselfRuns() {
+  const GateRun g = gateRun(kFloor, 8000);
+  std::printf("[floor] free %u B: started=%d success=%d refused=%u last=%s value=%s\n", unsigned(kFloor), g.started, g.success, g.refused,
+              lastName(g.last), g.value.c_str());
+  CHECK(g.started && g.finished && g.success, "a fetch with %u B free did not run", unsigned(kFloor));
+  CHECK(g.refused == 0 && g.last == 1, "refused count %u, last %s", g.refused, lastName(g.last));
+  CHECK(g.value == "21.5", "value '%s'", g.value.c_str());
+  CHECK(g.connects == 1 && g.requestBytes == sizeof kModelRequest - 1, "%u connects, %u request bytes", g.connects, unsigned(g.requestBytes));
+}
+static void testTheBlockLimitStaysWhereItWas() {
+  const GateRun small = gateRun(30000, smalltv::FetchLargestBlock - 1);
+  CHECK(!small.started && small.refused == 1 && small.connects == 0 && small.requestBytes == 0, "a block of %u B is refused",
+        unsigned(smalltv::FetchLargestBlock - 1));
+  const GateRun fits = gateRun(30000, smalltv::FetchLargestBlock);
+  CHECK(fits.started && fits.success && fits.refused == 0, "a block of %u B runs", unsigned(smalltv::FetchLargestBlock));
+  // Plenty of heap and a block, but the heap short of the floor: the heap decides.
+  const GateRun shortHeap = gateRun(kFloor - 1, 30000);
+  CHECK(!shortHeap.started && shortHeap.refused == 1, "started=%d refused=%u", shortHeap.started, shortHeap.refused);
 }
 
 int main() {
@@ -113,6 +202,12 @@ int main() {
   scenario({"C6 536-byte pieces, 2 ms apart", mss, false, true, Deadline});
   scenario({"C5 two pieces, gap 2000 ms", split(2000), false, true, Deadline});
   scenario({"C7 322 bytes, last bytes and close land in available()", raceBody, false, true, Deadline, true});
+
+  std::printf("== The heap gate: the floor of a fetch ==\n");
+  testTheFloorIsTheReservePlusTheMeasuredCost();
+  testOneByteUnderTheFloorIsRefused();
+  testTheFloorItselfRuns();
+  testTheBlockLimitStaysWhereItWas();
 
   std::printf("RESULT: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;

@@ -1355,8 +1355,27 @@ static void testFetchStats() {
   std::cout << "theme data fetch stats tests passed\n";
 }
 
+// The heap floor of a fetch on the ESP8266 is built from the Wi-Fi reserve and the measured cost, so a
+// change of the reserve moves it, and the header stays free of Arduino headers (the host tests include it).
+// The numbers themselves are checked on the real gate in test_data_client.cpp.
+static void testFetchFloorIsBuilt(const char* headerFile) {
+  std::ifstream in(headerFile);
+  assert(in.good());
+  std::stringstream text;
+  text << in.rdbuf();
+  const std::string code = text.str();
+  assert(code.find("constexpr uint32_t FetchMeasuredCost = 4392;") != std::string::npos);
+  assert(code.find("constexpr uint32_t FetchFreeHeap = WifiReserveFreeHeap + FetchMeasuredCost;") != std::string::npos);
+  assert(code.find("#include \"../../WifiReserve.h\"") != std::string::npos);
+  // No literal floor is left, and the number is no longer called a guess.
+  assert(code.find("FetchFreeHeap = 4096") == std::string::npos);
+  assert(code.find("GUESS") == std::string::npos);
+  std::cout << "fetch floor tests passed\n";
+}
+
 int main(int argc, char** argv) {
   testFetchStats();
+  testFetchFloorIsBuilt("src/features/theme/ThemeData.h");
   testFetchWiring(argc > 2 ? argv[2] : "src/features/theme/ThemeDataClient.cpp");
   testDataAgeSpec1();
   testDataAgePublishAllocations();
