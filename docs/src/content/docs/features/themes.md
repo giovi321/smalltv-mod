@@ -333,7 +333,7 @@ without being repacked:
   `"fetchLast":"nolocation"`.
 - A firmware without this feature refuses the whole theme (`data[0]` has an
   unknown key `location`) rather than sending `{lat}` as text. The feature
-  needs the first release after v3.17.0.
+  needs the first release after v3.18.0.
 - The host of such a source is the part of the URL after the scheme, up to the first `/` (or
   the first `:` of a port). It is not empty (`http://:80/f?q={lat}` has a port and no name), at most
   96 bytes, and holds only letters, digits, `-`, `.`, `_`.
