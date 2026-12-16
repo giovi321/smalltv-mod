@@ -18,8 +18,15 @@
 //   - the child must not die any other way (no signal, no other exit code), for validate() and for load() alike;
 //   - if it gets an answer, the answer is the right one (Ok), or a memory error: never "invalid package", never
 //     "ID does not match", for a package that is valid;
+//   - the hosts the package sends the device location to (ThemeSummary::hosts, the string validate() builds last, with
+//     locationHosts(); the list shows them and the grant compares them) are the hosts of a load's theme whenever the
+//     check says the package is fine: a theme with hosts is never reported as a theme without (the outcome WrongHosts
+//     is a failure), for validate() itself and for the list's check. The string is made with operator new, so a failed
+//     allocation of it is an abort like those of the other strings of the summary, never a short answer;
 //   - and the number of allocations that end in an abort is counted for validate() and for load(), over the same
-//     package, so that the check is not a worse place to run out of memory than the load it stands for.
+//     package, so that the check is not a worse place to run out of memory than the load it stands for. The one thing
+//     validate() does that load() does not is the string of the hosts: its allocations are counted on their own
+//     (locationHosts() of the package, and the list's copy of it) and allowed for, no more.
 //
 // Built like test_load_oom.cpp (-m32, float JSON, malloc wrapped). Usage: test_validate_oom <package>... where each
 // package is a file; ID of the made-up and generated ones is read from the package itself.
@@ -69,8 +76,17 @@ void operator delete(void* p) noexcept { free(p); }
 void operator delete(void* p, size_t) noexcept { free(p); }
 
 // What a child reports, as its exit code.
-enum Outcome { Accepted = 10, MemoryRefusal = 11, OtherRefusal = 12, WrongId = 13, Aborted = 77 };
-enum Which { Select, Inspect, Load };
+// WrongHosts: the check said the package is fine but kept other hosts than its location sources give, "" for a package that has
+// some above all (a theme with hosts reported as a theme without: the switch for the location would not be offered).
+enum Outcome { Accepted = 10, MemoryRefusal = 11, OtherRefusal = 12, WrongId = 13, WrongHosts = 14, Aborted = 77 };
+// Select and Inspect are the two catalog functions; Check is Package::validate() itself, whose summary also holds the hosts;
+// Load is the comparison.
+enum Which { Select, Inspect, Load, Check };
+static const int Kinds = 4;
+static const char* nameOf(Which which) { return which == Select ? "select" : which == Inspect ? "list" : which == Check ? "validate" : "load"; }
+// The hosts of the package under test as its load gives them (locationHosts() of the theme), set before a call.
+static std::string expectedHosts;
+static size_t hostsAllocations = 0;   // the failure points of one locationHosts() call for it (see main())
 
 static int answer(Which which, cases::MemSource& source, const std::string& id) {
   std::string error;
@@ -85,8 +101,14 @@ static int answer(Which which, cases::MemSource& source, const std::string& id) 
   }
   if (which == Inspect) {
     InstalledTheme entry = inspectInstalledTheme(source, id);
-    if (entry.valid) return Accepted;
+    if (entry.valid) return entry.hosts == expectedHosts ? Accepted : WrongHosts;
     return entry.unchecked && isMemoryError(entry.error) ? MemoryRefusal : OtherRefusal;
+  }
+  if (which == Check) {
+    Package package(source);
+    ThemeSummary summary;
+    if (package.validate(summary, error)) return summary.id != id ? WrongId : summary.hosts == expectedHosts ? Accepted : WrongHosts;
+    return isMemoryError(error) ? MemoryRefusal : OtherRefusal;
   }
   Package package(source);
   Theme theme;
@@ -146,10 +168,18 @@ int main(int argc, char** argv) {
       std::string error;
       CHECK(package.load(theme, error), "%s does not load: %s", argv[i], error.c_str());
       id = theme.id;
+      expectedHosts = locationHosts(theme);
+      // How many allocations the string of the hosts takes on its own (what validate() has that load() has not).
+      allocations = 0;
+      failAt = 0;
+      counting = true;
+      { const std::string hosts = locationHosts(theme); }
+      counting = false;
+      hostsAllocations = allocations;
     }
     ++packages;
-    size_t calls[3] = {0, 0, 0}, aborted[3] = {0, 0, 0}, memory[3] = {0, 0, 0}, accepted[3] = {0, 0, 0}, died[3] = {0, 0, 0};
-    for (Which which : {Select, Inspect, Load}) {
+    size_t calls[Kinds] = {0, 0, 0, 0}, aborted[Kinds] = {0, 0, 0, 0}, memory[Kinds] = {0, 0, 0, 0}, accepted[Kinds] = {0, 0, 0, 0}, died[Kinds] = {0, 0, 0, 0};
+    for (Which which : {Select, Inspect, Load, Check}) {
       // The number of allocations of one call with all the memory there is, and its answer.
       allocations = 0;
       failAt = 0;
@@ -165,28 +195,41 @@ int main(int argc, char** argv) {
         else if (code == Accepted) ++accepted[which];
         else if (code > 128) {   // killed by a signal
           ++died[which];
-          if (getenv("TRACE")) printf("  %s, allocation %zu of %zu: killed by signal %d\n", which == Select ? "select" : which == Inspect ? "list" : "load", at, allocations, code - 128);
-        } else CHECK(false, "%s, %s, allocation %zu of %zu failing: outcome %d (%s)", argv[i], which == Select ? "select" : which == Inspect ? "list" : "load", at,
-                     allocations, code, code == OtherRefusal ? "the package is called invalid" : code == WrongId ? "wrong ID" : "?");
+          if (getenv("TRACE")) printf("  %s, allocation %zu of %zu: killed by signal %d\n", nameOf(which), at, allocations, code - 128);
+        } else CHECK(false, "%s, %s, allocation %zu of %zu failing: outcome %d (%s)", argv[i], nameOf(which), at, allocations, code,
+                     code == OtherRefusal ? "the package is called invalid" : code == WrongId ? "wrong ID"
+                     : code == WrongHosts ? "accepted, with other hosts than its location sources give" : "?");
       }
     }
     printf("%-34s select: %4zu allocations, %4zu memory error, %4zu abort, %3zu accepted, %3zu killed | list: %4zu, %4zu, %4zu, %3zu, %3zu | load (for comparison): %4zu, %4zu, %4zu, %3zu, %3zu\n",
            strrchr(argv[i], '/') ? strrchr(argv[i], '/') + 1 : argv[i], calls[Select], memory[Select], aborted[Select], accepted[Select], died[Select], calls[Inspect],
            memory[Inspect], aborted[Inspect], accepted[Inspect], died[Inspect], calls[Load], memory[Load], aborted[Load], accepted[Load], died[Load]);
-    // The outcomes are all there is: nothing was called invalid, no wrong ID (checked above, as they happen).
-    for (Which which : {Select, Inspect, Load})
+    // validate() with its summary (hosts '%s'): what a failing allocation of the hosts string does. A failed operator new is a
+    // restart, as everywhere else in the check; what the check must never do is answer with other hosts (WrongHosts, above).
+    printf("%-34s validate with its hosts ('%s'): %4zu allocations, %4zu memory error, %4zu abort, %3zu accepted, %3zu killed\n", "", expectedHosts.c_str(), calls[Check],
+           memory[Check], aborted[Check], accepted[Check], died[Check]);
+    // The outcomes are all there is: nothing was called invalid, no wrong ID, no other hosts (checked above, as they happen).
+    for (Which which : {Select, Inspect, Load, Check})
       CHECK(memory[which] + aborted[which] + accepted[which] + died[which] == calls[which], "%s: the outcomes do not add up", argv[i]);
     // The check is no worse a place to run out of memory than the load it stands for: it makes no more allocations,
     // and not more of them end in a restart (an operator new that fails). No allocation ends in a signal, for any of
     // the three (checked below; run with TRACE=1 to see where a child dies, if one ever does).
-    CHECK(calls[Select] <= calls[Load], "%s: validate makes %zu allocations, load %zu", argv[i], calls[Select], calls[Load]);
-    CHECK(aborted[Select] <= aborted[Load], "%s: %zu allocations of validate abort when they fail, %zu of load", argv[i], aborted[Select], aborted[Load]);
+    // One thing a load does not do: the string of the hosts (ThemeSummary::hosts, made with locationHosts()), and the list's
+    // check copies it once more into its entry. Those allocations are a restart when they fail, like the rest, and they are
+    // the only ones validate() may have more than load(): `extra` is how many locationHosts() makes for this package (0 for
+    // a package with no location source, which is the old bound exactly), and the list's copy is one allocation more.
+    const size_t extra = hostsAllocations, listExtra = extra + (expectedHosts.empty() ? 0 : 1);
+    CHECK(calls[Select] <= calls[Load] + extra, "%s: validate makes %zu allocations, load %zu (and %zu for the hosts)", argv[i], calls[Select], calls[Load], extra);
+    CHECK(aborted[Select] <= aborted[Load] + extra, "%s: %zu allocations of validate abort when they fail, %zu of load (and %zu for the hosts)", argv[i],
+          aborted[Select], aborted[Load], extra);
     CHECK(died[Select] <= died[Load], "%s: %zu allocations of validate end in a crash when they fail, %zu of load", argv[i], died[Select], died[Load]);
-    CHECK(died[Inspect] <= died[Load] && aborted[Inspect] <= aborted[Load], "%s: the list check is worse than load", argv[i]);
+    CHECK(died[Inspect] <= died[Load] && aborted[Inspect] <= aborted[Load] + listExtra, "%s: the list check is worse than load (%zu aborts, load %zu, and %zu for the hosts)",
+          argv[i], aborted[Inspect], aborted[Load], listExtra);
+    printf("%-34s the hosts cost validate %zu allocations (list %zu), of which every one that fails is a restart: validate %+d, list %+d aborts against load\n", "", extra,
+           listExtra, int(aborted[Select]) - int(aborted[Load]), int(aborted[Inspect]) - int(aborted[Load]));
     // No failure point of any of the three ends in a signal (a real bug if one does: stop and trace it).
-    for (Which which : {Select, Inspect, Load})
-      CHECK(died[which] == 0, "%s, %s: %zu of %zu failing allocations end in a signal", argv[i],
-            which == Select ? "validate (select)" : which == Inspect ? "validate (list)" : "load", died[which], calls[which]);
+    for (Which which : {Select, Inspect, Load, Check})
+      CHECK(died[which] == 0, "%s, %s: %zu of %zu failing allocations end in a signal", argv[i], nameOf(which), died[which], calls[which]);
     // And every other failed allocation of the check is a memory error that isMemoryError() knows (select answers 503,
     // the list marks the theme unchecked), or leaves the answer right: memory[] counts exactly those.
     CHECK(memory[Select] > 0 && memory[Inspect] > 0, "%s: no allocation gave a memory error", argv[i]);

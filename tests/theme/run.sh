@@ -32,6 +32,15 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCL
 /tmp/smalltv-theme-number-guard-tests
 c++ -std=c++11 -Wall -Wextra -Werror -g -pthread -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_data.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-data-tests
 /tmp/smalltv-theme-data-tests
+# The device location in a data URL: the fill, the manifest rules, the status outcome.
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_location.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-location-tests
+/tmp/smalltv-theme-location-tests
+# The consent for the device location, per theme: the set of IDs, the hosts of a URL, the index line, the listing.
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_consent.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-consent-tests
+/tmp/smalltv-theme-consent-tests
+# The host the user approves is the host the device connects to: a "location" URL has no @ ? # \ { } [ ] before its first /, and the host shown is the one HTTPClient::begin() of the cores reads.
+c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_location_host.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-location-host-tests
+/tmp/smalltv-theme-location-host-tests
 # The allocator that holds a data reply's parse to a ceiling.
 c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_budget_allocator.cpp -o /tmp/smalltv-budget-allocator-tests
 /tmp/smalltv-budget-allocator-tests
@@ -165,7 +174,8 @@ c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -g -Itests/theme -Isrc/
 # memory error that isMemoryError() knows, never "invalid package", and it is no worse than the load's.
 c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -Itests/theme -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -rdynamic -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_validate_oom.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-theme-validate-oom-tests
 /tmp/smalltv-theme-validate-oom-tests /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x65.stheme examples/themes/live-status.stheme examples/themes/bebas-clock.stheme \
-  "case:text with a font" "case:36 show rules in 9 layers" "case:2 layers of 3 languages" "case:animation of 3 frames"
+  "case:text with a font" "case:36 show rules in 9 layers" "case:2 layers of 3 languages" "case:animation of 3 frames" \
+  "case:one location source" "case:a host that comes again" "case:four location sources, four hosts" "case:two data sources, none sends the location"
 /tmp/smalltv-theme-memory-tests --estimate $SERIES $BUNDLED
 /tmp/smalltv-theme-memory-tests --refused /tmp/smalltv-oom-40x128.stheme
 /tmp/smalltv-theme-memory-tests --accepted /tmp/smalltv-oom-26x12.stheme /tmp/smalltv-oom-32x12.stheme /tmp/smalltv-oom-32x20.stheme /tmp/smalltv-oom-32x65.stheme /tmp/smalltv-oom-26x128.stheme $BUNDLED
@@ -181,6 +191,11 @@ c++ -m32 -std=c++11 -Wall -Wextra -Werror -g -DARDUINOJSON_USE_DOUBLE=0 -Isrc/fe
 # parses is freed before the rename, the index write and the reply (#205, item 5).
 c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DWITH_RAIN=0 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/webshim -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -I"$THEME_JSON_INCLUDE" -Wl,--wrap=malloc,--wrap=free,--wrap=realloc tests/theme/test_install_scope.cpp src/features/theme/ThemeWeb.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-install-scope-tests
 /tmp/smalltv-install-scope-tests
+# The routes of the consent for the device location on the host (ThemeWeb.cpp): the hosts the page showed (409), a revoke that cannot be saved (500), and the factory reset switching every consent off.
+c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DWITH_RAIN=0 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 -include tests/fuzz/shim/progmem.h -Itests/theme/webshim -Itests/theme/modeshim -Itests/fuzz/shim -Isrc -Isrc/features/theme -I"$THEME_JSON_INCLUDE" tests/theme/test_location_route.cpp src/features/theme/ThemeWeb.cpp src/features/theme/ThemeMode.cpp src/features/theme/ThemePackage.cpp src/features/theme/ThemeEngine.cpp -o /tmp/smalltv-location-route-tests
+/tmp/smalltv-location-route-tests
+# The stack of the grant (POST /api/themes/location with "allow": true) against the select's, from GCC's frame sizes (#230): it reads a whole package on the 4 KB loop stack.
+sh tests/theme/check_grant_stack.sh
 # The theme data fetch on the ESP8266 (ThemeDataClient.cpp): a reply that arrives in pieces, and the 3 s
 # deadline over the headers. The real client code against a model of core 3.1.2, whose HTTPClient keeps
 # client.clone() (tests/theme/netshim).

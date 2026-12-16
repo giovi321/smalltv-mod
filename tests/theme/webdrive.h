@@ -46,6 +46,8 @@ Arduino_GFX* gfxDev() { return &g_gfx; }
 void gfxMessage(const char*, const char*, uint16_t) {}
 bool clockNow(struct tm&) { return false; }
 bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>&) { return false; }
+void themeFetchNote(int) {}
+bool themeFetchRoom(uint32_t) { return true; }
 size_t settingsStoredSize() { return 0; }
 static Settings cfg;
 // What a change of the selection does, counted (the handlers must do none of it for a refusal).

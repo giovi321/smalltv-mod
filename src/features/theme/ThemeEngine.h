@@ -278,8 +278,87 @@ struct ThemeDataSource {
   bool insecureTls = false;
   // Spec 2 only: a number in a field path picks a list element.
   bool listIndexes = false;
+  // Spec 2 only: `url` holds {lat} and/or {lon}, which each fetch fills in with
+  // the device location (fillLocationUrl, ThemeData.h).
+  bool location = false;
   std::vector<ThemeDataField> fields;
 };
+// A data URL is at most 200 bytes, also after {lat} and {lon} are filled in.
+constexpr size_t MaxDataUrl = 200;
+// The longest text of a place: -90.00 for {lat} (6 bytes) and -180.00 for {lon} (7), 2 decimals. The
+// width rule counts each span at that (the manifest at install, the skill's validator, the fill).
+// LocationTextBytes is the room of the text of one value (the most that locationText writes: -999.00,
+// for a value that is out of range).
+constexpr size_t LocationLatBytes = 6;
+constexpr size_t LocationLonBytes = 7;
+constexpr size_t LocationTextBytes = 7;
+// Counts the {lat} and {lon} spans of a data URL. False when something else is
+// in it: another {...} span, a `{` that is not closed, or a lone `}`.
+inline bool urlPlaceholders(const std::string& url, size_t& lats, size_t& lons) {
+  bool clean = true;
+  lats = lons = 0;
+  for (size_t i = 0; i < url.size(); ++i) {
+    if (url[i] == '}') clean = false;
+    if (url[i] != '{') continue;
+    if (url.compare(i, 5, "{lat}") == 0) ++lats;
+    else if (url.compare(i, 5, "{lon}") == 0) ++lons;
+    else { clean = false; continue; }
+    i += 4;
+  }
+  return clean;
+}
+// The authority of an http:// or https:// URL, as HTTPClient::begin() reads it in the ESP8266 core and in
+// the ESP32 core: the text after "://" up to the FIRST `/`, or to the end of the URL. A `?` or a `#` does
+// not end it. False for a URL that is not http:// or https://.
+inline bool urlAuthority(const std::string& url, size_t& start, size_t& end) {
+  start = url.rfind("https://", 0) == 0 ? 8 : url.rfind("http://", 0) == 0 ? 7 : std::string::npos;
+  if (start == std::string::npos) return false;
+  end = url.find('/', start);
+  if (end == std::string::npos) end = url.size();
+  return true;
+}
+// The host of a data URL, as the theme list shows it to the user: no scheme, no user info, no port,
+// lower case, and read the way HTTPClient::begin() of the ESP8266 core reads it. The user info is the
+// text before the FIRST `@` of the authority, the host ends at the first `:` after it. So
+// `http://good.example?@evil.example/` and `http://a@evil.example:80@good.example/` both have the host
+// `evil.example`. (The ESP32 core also reads brackets, `[2001:db8::1]`; the ESP8266 core does not, and
+// a "location" source has none, see locationAuthorityChars.) "" for a URL that is not http:// or
+// https://, or has no host.
+inline std::string urlHost(const std::string& url) {
+  size_t start, end;
+  if (!urlAuthority(url, start, end)) return std::string();
+  size_t from = start;
+  const size_t at = url.find('@', start);
+  if (at != std::string::npos && at < end) from = at + 1;
+  size_t to = end;
+  const size_t colon = url.find(':', from);
+  if (colon != std::string::npos && colon < end) to = colon;
+  std::string host = url.substr(from, to - from);
+  for (char& c : host) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+  return host;
+}
+// The authority of a "location" source's URL (from after "://" to the first `/`) holds none of
+// `@ ? # \ { } [ ]`. The user sees one host and agrees to it, so the URL must not be one that a reader
+// and the HTTP client read in two ways: user info (any `@`), a `?` or `#` that does not end the authority
+// for the client, a `\`, the braces of {lat} and {lon} (the host would change with the location, and the
+// location would go in clear to the name server), and the brackets of an IPv6 address (the two cores
+// read them differently). False too for a URL that is not http:// or https://.
+inline bool locationAuthorityChars(const std::string& url) {
+  size_t start, end;
+  if (!urlAuthority(url, start, end)) return false;
+  const size_t bad = url.find_first_of("@?#\\{}[]", start);
+  return bad == std::string::npos || bad >= end;
+}
+// What a host of a "location" source may hold, and how long it may be (the theme list shows it, the
+// theme index keeps it in a string of at most 96 bytes): letters, digits, `-` `.` `_`.
+constexpr size_t MaxLocationHost = 96;
+inline bool locationHostChars(const std::string& host) {
+  for (char c : host) {
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_') continue;
+    return false;
+  }
+  return true;
+}
 // One `<source>.<field>` value as fetched, always a string; the engine parses
 // it back to a number only where a binding or clock token needs one.
 struct ThemeValue {
@@ -319,6 +398,30 @@ struct Theme {
   std::vector<ThemeFont> fonts;
   BlockList<ShowRule> show;
 };
+// The hosts a theme sends the device location to: the host of each "location" source's URL, in the
+// order of the sources, each once, joined by `,` (a host cannot hold one, see locationHostChars).
+// "" for a theme with no such source.
+inline std::string locationHosts(const Theme& theme) {
+  std::string out;
+  for (const ThemeDataSource& source : theme.data) {
+    if (!source.location) continue;
+    const std::string host = urlHost(source.url);
+    // Is it one of the hosts already in `out`? (An empty `out` is one empty host, as ",,"
+    // held it before.) Walks the list in place: no copy of it.
+    bool seen = false;
+    for (size_t at = 0; !seen;) {
+      size_t end = out.find(',', at);
+      if (end == std::string::npos) end = out.size();
+      seen = out.compare(at, end - at, host) == 0;
+      if (end == out.size()) break;
+      at = end + 1;
+    }
+    if (seen) continue;
+    if (!out.empty()) out += ',';
+    out += host;
+  }
+  return out;
+}
 // Random-access bytes of a manifest. parseTheme() reads it forward in small
 // pieces, several times, so a package's manifest never has to be copied into
 // RAM as a whole; on the ESP8266 that copy alone could exceed free heap.

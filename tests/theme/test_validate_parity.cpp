@@ -1,5 +1,5 @@
 // Package::validate() must give the same verdict as Package::load() and, for a package that is refused, the same
-// error text; for one that loads, the same spec, ID, name, author and version. It is run over
+// error text; for one that loads, the same spec, ID, name, author, version and location hosts. It is run over
 //   - the made-up packages of package_cases.h (good ones, and one fault at a time, and two at once),
 //   - the files named on the command line (the bundled themes, the series of tools/make_oom_theme.py),
 //   - a sweep: each of a few packages cut at every length, and with single bytes changed (a fixed seed).
@@ -13,7 +13,7 @@
 #include <iterator>
 using namespace smalltv;
 
-static int failures = 0, compared = 0, bothLoad = 0, bothRefuse = 0;
+static int failures = 0, compared = 0, bothLoad = 0, bothRefuse = 0, hostsCompared = 0, hostsSeen = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { ++failures; if (failures <= 40) { printf("FAIL %s:%d: %s -- ", __FILE__, __LINE__, #cond); printf(__VA_ARGS__); printf("\n"); } } } while (0)
 
 // One package through both. `what` names it in a failure.
@@ -43,9 +43,18 @@ static void same(const std::string& bytes, const std::string& what) {
               summary.version == theme.version,
           "%s: validate says spec %d id '%s' name '%s', load says spec %d id '%s' name '%s'", what.c_str(), summary.spec, summary.id.c_str(),
           summary.name.c_str(), theme.spec, theme.id.c_str(), theme.name.c_str());
+    // The hosts the theme sends the device location to: what the theme list shows, the index keeps and the grant compares.
+    // The load's theme says them (locationHosts(), as the firmware did before validate() kept them); validate() has to
+    // give the same string, with no source ("") as well as one or several.
+    CHECK(summary.hosts == locationHosts(theme), "%s: validate says the hosts are '%s', load's theme says '%s'", what.c_str(), summary.hosts.c_str(),
+          locationHosts(theme).c_str());
+    ++hostsCompared;
+    hostsSeen += !summary.hosts.empty();
   } else {
     ++bothRefuse;
     CHECK(loadError == validateError, "%s: load says '%s', validate says '%s'", what.c_str(), loadError.c_str(), validateError.c_str());
+    CHECK(summary.hosts.empty() && summary.id.empty(), "%s: a refused package left hosts '%s' and ID '%s' in the summary", what.c_str(), summary.hosts.c_str(),
+          summary.id.c_str());
   }
 }
 
@@ -160,6 +169,52 @@ int main(int argc, char** argv) {
     }
   }
   const int madeUpCompared = compared;
+  // The hosts of the packages with location sources, as text: not only "validate() says what load()'s theme says" (above, for every
+  // package that loads), but what the string is. A comma joins them, each host is there once, in the order of the sources, and the
+  // host is read as the client reads it (lower case, no port). "" is a theme that sends nothing.
+  struct HostCase { const char* name; const char* hosts; };
+  const std::string longHost(96, 'h');
+  const HostCase hostCases[] = {
+      {"manifest, good", ""},
+      {"a data source and a text that shows it", ""},
+      {"two data sources, none sends the location", ""},
+      {"one location source", "wx.example"},
+      {"a plain source, then a location source", "wx.example"},
+      {"two location sources, two hosts", "a.example,b.example"},
+      {"a host that comes again", "a.example,b.example"},
+      {"four location sources, four hosts", "a.example,b.example,c.example,d.example"},
+      {"a location host of 96 bytes", longHost.c_str()},
+  };
+  int hostCasesChecked = 0;
+  for (const HostCase& h : hostCases) {
+    const cases::Case* found = nullptr;
+    for (const cases::Case& c : all)
+      if (c.name == h.name) found = &c;
+    CHECK(found, "no package named '%s'", h.name);
+    if (!found) continue;
+    cases::MemSource source;
+    source.bytes = found->bytes;
+    Theme theme;
+    ThemeSummary summary;
+    std::string error;
+    Package loading(source), checking(source);
+    CHECK(loading.load(theme, error) && checking.validate(summary, error), "'%s' does not load: %s", h.name, error.c_str());
+    CHECK(locationHosts(theme) == h.hosts && summary.hosts == h.hosts, "'%s': load's theme says '%s', validate says '%s', expected '%s'", h.name,
+          locationHosts(theme).c_str(), summary.hosts.c_str(), h.hosts);
+    ++hostCasesChecked;
+  }
+  {
+    // 97 bytes is no host of a location source: refused by both, with the same text, and nothing of it in the summary
+    cases::MemSource source;
+    for (const cases::Case& c : all)
+      if (c.name == "a location host of 97 bytes") source.bytes = c.bytes;
+    Theme theme;
+    ThemeSummary summary;
+    std::string loadError, validateError;
+    Package loading(source), checking(source);
+    CHECK(!source.bytes.empty() && !loading.load(theme, loadError) && !checking.validate(summary, validateError) && loadError == validateError && summary.hosts.empty(),
+          "a host of 97 bytes: load says '%s', validate says '%s', hosts '%s'", loadError.c_str(), validateError.c_str(), summary.hosts.c_str());
+  }
   size_t files = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string bytes = slurp(argv[i]);
@@ -208,9 +263,12 @@ int main(int argc, char** argv) {
   const int swept = compared - before;
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   printf("validate parity: %d made-up packages, %d files, %d sweep cases; verdict and text equal in %d of %d (%d load, %d refused); "
-         "%d layers and %d show rules the same as a load keeps them; %d failures; %.1f s\n",
-         madeUpCompared, filesCompared, swept, compared - failures, compared, bothLoad, bothRefuse, layersCompared, rulesCompared, failures, seconds);
+         "%d layers and %d show rules the same as a load keeps them; the hosts of %d loaded packages the same as a load's theme says "
+         "(%d with hosts), %d of them by name; %d failures; %.1f s\n",
+         madeUpCompared, filesCompared, swept, compared - failures, compared, bothLoad, bothRefuse, layersCompared, rulesCompared, hostsCompared, hostsSeen,
+         hostCasesChecked, failures, seconds);
   CHECK(layersCompared > 200 && rulesCompared > 30, "only %d layers and %d rules compared", layersCompared, rulesCompared);
+  CHECK(hostsSeen >= 5 && hostCasesChecked == 9, "hosts seen with a value in %d packages, %d named cases checked", hostsSeen, hostCasesChecked);
   (void)files;
   if (failures) return 1;
   puts("validate parity tests passed");

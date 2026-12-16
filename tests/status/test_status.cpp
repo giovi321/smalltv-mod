@@ -452,8 +452,10 @@ int main() {
     StringSink none;
     { PieceWriter<128> out(none); writeStatusFetch(out, 0, 0); out.flush(); }
     assert(none.text.empty());
-    const char* const lastNames[] = {"ok", "refused", "failed"};
-    for (uint8_t last = 1; last <= 3; ++last) {
+    // nolocation: a "location" source with no device location; noconsent: a "location" source
+    // of a theme the user has not allowed to send the location
+    const char* const lastNames[] = {"ok", "refused", "failed", "nolocation", "noconsent"};
+    for (uint8_t last = 1; last <= 5; ++last) {
       StringSink s;
       { PieceWriter<5> out(s); writeStatusFetch(out, 7, last); out.flush(); }
       assert(s.text == std::string(",\"fetchRefused\":7,\"fetchLast\":\"") + lastNames[last - 1] + "\"");
