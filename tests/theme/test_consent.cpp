@@ -212,11 +212,25 @@ static void testLocationHosts() {
   assert(locationHosts(t) == "a.example.org,a.example,example.org");
   assert(parse({{"a", "http://a.example/?x={lat}", true}, {"b", "http://a.example.org/?x={lat}", true}, {"c", "http://a.exam/?x={lat}", true}}, t, error));
   assert(locationHosts(t) == "a.example,a.example.org,a.exam");
-  // a URL with a port and no name has an empty host (the validator lets it through): it is one host, once
-  assert(parse({{"a", "http://:80/?x={lat}", true}}, t, error));
-  assert(locationHosts(t).empty());
-  assert(parse({{"a", "http://h1.example/?x={lat}", true}, {"b", "http://:80/?x={lat}", true}, {"c", "http://:81/?x={lon}", true}}, t, error));
-  assert(locationHosts(t) == "h1.example,");
+  // a URL with a port and no name has no host: the validator refuses it for a "location" source (one with nothing to
+  // show and nothing to agree to), with a text of its own
+  assert(!parse({{"a", "http://:80/?x={lat}", true}}, t, error));
+  assert(error == "data[0].url: the host of a \"location\" source is empty");
+  assert(!parse({{"a", "http://h1.example/?x={lat}", true}, {"b", "http://:80/?x={lat}", true}}, t, error));
+  assert(error == "data[1].url: the host of a \"location\" source is empty");
+  // locationHosts() itself still counts an empty host as one host, once, in a theme that was not built by the parser:
+  // what it does not depend on is the validator's rule
+  Theme built;
+  for (const char* url : {"http://:80/?x={lat}", "http://h1.example/?x={lat}", "http://:81/?x={lon}"}) {
+    ThemeDataSource source;
+    source.id = "s";
+    source.url = url;
+    source.location = true;
+    built.data.push_back(source);
+  }
+  assert(locationHosts(built) == "h1.example,");   // an empty host that comes first is the empty list, one that comes after a name is added
+  built.data.erase(built.data.begin() + 1);
+  assert(locationHosts(built).empty());
 }
 
 // ---- the host rule of the validator ------------------------------------------------------------

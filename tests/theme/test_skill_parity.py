@@ -308,6 +308,11 @@ MANIFESTS = {
     'location query no path': manifest(data=[dict(LOC, url='http://wx.example?q={lat}')]),
     'location ipv6': manifest(data=[dict(LOC, url='http://[2001:db8::1]:8080/f?q={lat}')]),
     'location port': manifest(data=[dict(LOC, url='http://wx.example:8080/f?q={lat}')]),
+    # A port and no name: no host to show and none for the user to agree to. A source that sends nothing keeps the URL it had.
+    'location empty host port': manifest(data=[dict(LOC, url='http://:80/f?q={lat}')]),
+    'location empty host colon': manifest(data=[dict(LOC, url='http://:/f?q={lat}')]),
+    'location empty host https': manifest(data=[dict(LOC, url='https://:443/f?q={lat}', insecureTls=True)]),
+    'plain empty host port': manifest(data=[dict(SOURCE, url='http://:80/f')]),
     'location at and brackets after the path': manifest(data=[dict(LOC, url='http://wx.example/f?x=a@b.example&q={lat}&y[0]=1#t')]),
     'plain query then at': manifest(data=[dict(SOURCE, url='http://good.example?@evil.example/w')]),
     'plain user info': manifest(data=[dict(SOURCE, url='http://u:p@wx.example/f')]),
@@ -399,7 +404,7 @@ MANIFESTS = {
 @needs_native
 class ManifestParityTests(unittest.TestCase):
     def test_validators_agree(self):
-        self.assertEqual(len(MANIFESTS), 138)
+        self.assertEqual(len(MANIFESTS), 142)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'theme.json'
             for name, theme in MANIFESTS.items():
@@ -819,6 +824,20 @@ class LocationTests(unittest.TestCase):
         # a source that does not send the location is checked as before
         self.assertEqual(stheme.validate(manifest(data=[dict(SOURCE, url='http://a,b.example/f')])), [])
 
+    EMPTY_HOST = 'data[0].url: the host of a "location" source is empty'
+
+    def test_the_host_of_a_location_source_is_not_empty(self):
+        # a port and no name: the firmware says so (tests/theme/test_location_host.cpp), and so does the packer
+        for url in ('http://:80/x?lat={lat}', 'http://:80/f?q={lat}', 'http://:/f?q={lat}', 'http://:8080/{lat}/{lon}'):
+            with self.subTest(url=url):
+                self.assertEqual(stheme.validate(self.source(url=url)), [self.EMPTY_HOST])
+        self.assertEqual(stheme.validate(self.source(url='https://:443/f?q={lat}', insecureTls=True)), [self.EMPTY_HOST])
+        # the second source is told with its own number
+        second = manifest(data=[dict(LOC, id='first'), dict(LOC, id='second', url='http://:80/f?q={lat}')])
+        self.assertEqual(stheme.validate(second), [self.EMPTY_HOST.replace('data[0]', 'data[1]')])
+        # a source that does not send the location is checked as before
+        self.assertEqual(stheme.validate(manifest(data=[dict(SOURCE, url='http://:80/f')])), [])
+
     CASE = re.compile(r'^  \{"([^"]*)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", (true|false)\},$')
 
     def table(self):
@@ -834,7 +853,7 @@ class LocationTests(unittest.TestCase):
 
     def test_the_host_the_user_approves_is_the_host_the_client_connects_to(self):
         rows = self.table()
-        self.assertEqual(len(rows), 36)   # the rows of the C++ table were all read
+        self.assertEqual(len(rows), 40)   # the rows of the C++ table were all read
         for label, url, host, accepted in rows:
             theme = self.source(url=url, insecureTls=True)
             with self.subTest(case=label, url=url):

@@ -37,6 +37,7 @@ static bool parseUrl(const std::string& url, bool location, Theme& theme, std::s
 // The text the validator gives for a URL whose authority has a character that is not allowed.
 static const char* const Authority = "data[0].url: the host of a \"location\" source is the text before the first /, and it has none of @ ? # \\ { } [ ]";
 static const char* const HostChars = "data[0].url: the host of a \"location\" source has a character that is not allowed in a host name";
+static const char* const EmptyHost = "data[0].url: the host of a \"location\" source is empty";
 
 struct Case {
   const char* label;
@@ -84,12 +85,18 @@ static const Case cases[] = {
   {"a port", "http://wx.example:8080/f?q={lat}", "wx.example", true},
   {"an IPv4 address and a port", "http://198.51.100.7:81/f?q={lon}", "198.51.100.7", true},
   {"name characters", "http://a_b-c.example/f?q={lat}", "a_b-c.example", true},
+  {"a name of one character", "http://a/f?q={lat}", "a", true},
   {"@ after the path", "http://wx.example/f?x=a@b.example&q={lat}", "wx.example", true},
   {"# after the path", "http://wx.example/f?q={lat}#a@b", "wx.example", true},
   {"? after the path", "http://wx.example/f?q={lat}?x=1", "wx.example", true},
   {": after the path", "http://wx.example/f?t=12:30&q={lat}", "wx.example", true},
   {"[ ] after the path", "http://wx.example/f?q={lat}&x[0]=1", "wx.example", true},
-  {"a port and no name", "http://:80/f?q={lat}", "", true},
+  // --- no host at all: nothing for the list to show and nothing for the user to agree to (the client fails to connect
+  // on its own, but the rule says it: review of #230, optional item 1)
+  {"a port and no name", "http://:80/f?q={lat}", "", false},
+  {"a port and no name, a path of coordinates", "http://:80/{lat}/{lon}", "", false},
+  {"a colon and no name", "http://:/f?q={lat}", "", false},
+  {"https, a port and no name", "https://:443/f?q={lat}", "", false},
 };
 
 static void testCases() {
@@ -128,7 +135,22 @@ static void testMessages() {
     CHECKF(!parseUrl(url, true, theme, error), "%s is accepted", url);
     CHECKF(error == HostChars, "%s: the message is \"%s\"", url, error.c_str());
   }
-  // a name is letters, digits, - . _ and nothing else (no braces, no brackets: those never come here)
+  // a URL that has a port and no name: the host is empty, and the message says that, not that a character is wrong
+  for (const char* url : {"http://:80/x?lat={lat}", "http://:80/f?q={lat}", "http://:/f?q={lat}", "https://:443/f?q={lat}", "http://:8080/{lat}/{lon}"}) {
+    CHECKF(!parseUrl(url, true, theme, error), "%s is accepted", url);
+    CHECKF(error == EmptyHost, "%s: the message is \"%s\"", url, error.c_str());
+  }
+  // the second source is told with its own number
+  {
+    const std::string json = std::string("{\"spec\":2,\"theme\":{\"id\":\"test\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
+                                         "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"data\":["
+                                         "{\"id\":\"w\",\"url\":\"http://wx.example/f?q={lat}\",\"interval\":300,\"location\":true,\"fields\":[{\"id\":\"temp\",\"path\":\"t\"}]},"
+                                         "{\"id\":\"v\",\"url\":\"http://:80/f?q={lat}\",\"interval\":300,\"location\":true,\"fields\":[{\"id\":\"temp\",\"path\":\"t\"}]}],"
+                                         "\"layers\":[{\"id\":\"t00\",\"type\":\"text\",\"x\":8,\"y\":8,\"anchor\":\"top-left\",\"value\":\"{w.temp}\",\"size\":16,\"color\":\"#101010\"}]}");
+    CHECKF(!parseTheme(json, theme, error) && error == "data[1].url: the host of a \"location\" source is empty", "the second source: \"%s\"", error.c_str());
+  }
+  // a name is letters, digits, - . _ and nothing else (no braces, no brackets: those never come here); that no name at all is refused
+  // is a rule apart (above), so the character test still says yes to ""
   CHECKF(locationHostChars("wx.example") && locationHostChars("a_b-c.example") && locationHostChars("198.51.100.7") && locationHostChars(""), "a plain name");
   CHECKF(locationHostChars("abcdefghijklmnopqrstuvwxyz0123456789-._"), "every character of a name");   // a, z, 0, 9 and the three signs are the ends of the ranges
   CHECKF(!locationHostChars("`") && !locationHostChars("{") && !locationHostChars("/") && !locationHostChars(":") && !locationHostChars("@") &&
