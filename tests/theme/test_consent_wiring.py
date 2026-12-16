@@ -96,7 +96,7 @@ class RouteTests(unittest.TestCase):
         self.assertIn("return;", answer)
         # the verdict compares the hosts of the package it read, after the check that the theme has any
         verdict = body(CATALOG, "inline GrantVerdict grantVerdict(")
-        self.assertIn("if (hosts != shown) return GrantVerdict::HostsChanged;", verdict)
+        self.assertIn("if (summary->hosts != shown) return GrantVerdict::HostsChanged;", verdict)
         self.assertLess(verdict.index("GrantVerdict::NoLocation"), verdict.index("GrantVerdict::HostsChanged"))
 
     def test_a_grant_reads_the_package_and_refuses_a_theme_with_no_location_source(self):
@@ -122,28 +122,29 @@ class RouteTests(unittest.TestCase):
     def test_the_hosts_compared_are_those_of_the_package_read_now_not_of_the_index(self):
         # The index line of a package can say other hosts than the package does (another tab replaced the file, or a
         # power cut came between the rename and the index write: tests/theme/test_location_route.cpp makes one), so the
-        # grant takes the hosts from the package: the verdict reads it with Package::load(), and neither the verdict
-        # nor the handler before it reads the index.
+        # grant takes the hosts from the package: the verdict reads it with Package::validate(), and neither the
+        # verdict nor the handler before it reads the index.
         handler = body(WEB, "void setLocationConsent()")
         before = handler[: handler.index("smalltv::grantVerdict(")]
         verdict = body(CATALOG, "inline GrantVerdict grantVerdict(")
         for text in ("indexPath", "ThemeIndexReader", "fillFromIndex", "loadConsent"):
             self.assertNotIn(text, before)
             self.assertNotIn(text, verdict)
-        self.assertIn("package.load(*theme, error)", verdict)
-        self.assertIn("locationHosts(*theme)", verdict)
+        self.assertIn("package.validate(*summary, error)", verdict)
+        self.assertIn("summary->hosts", verdict)
         # and the file is read after the running theme was freed, as for the list
         self.assertLess(before.index("g_themeMode.release(UINT32_MAX)"), len(before))
 
-    def test_the_parsed_theme_of_a_grant_is_not_on_the_loop_stack(self):
-        # 192 bytes of the loop stack (tests/theme/check_grant_stack.sh measures the whole chain). The nothrow form
-        # (this core has no exceptions, and a plain new that fails restarts the device) and the answer for a refusal
-        # are the 503 of a check that ran out of memory.
+    def test_the_summary_of_a_grant_is_not_on_the_loop_stack(self):
+        # A summary in the frame of the verdict makes the grant 128 B deeper than the select (tests/theme/check_grant_stack.sh
+        # measures the whole chain, and fails at that). The nothrow form (this core has no exceptions, and a plain new
+        # that fails restarts the device) and the answer for a refusal are the 503 of a check that ran out of memory.
         verdict = body(CATALOG, "inline GrantVerdict grantVerdict(")
-        self.assertIn("std::unique_ptr<Theme> theme(new (std::nothrow) Theme);", verdict)
-        self.assertIn("if (!theme) return GrantVerdict::MemoryError;", verdict)
+        self.assertIn("std::unique_ptr<ThemeSummary> summary(new (std::nothrow) ThemeSummary);", verdict)
+        self.assertIn("if (!summary) return GrantVerdict::MemoryError;", verdict)
+        self.assertNotIn("ThemeSummary summary;", verdict)
         self.assertNotIn("Theme theme;", verdict)
-        self.assertLess(verdict.index("new (std::nothrow) Theme"), verdict.index("package.load("))
+        self.assertLess(verdict.index("new (std::nothrow) ThemeSummary"), verdict.index("package.validate("))
 
     def test_the_index_is_written_with_the_changed_line_through_the_copy(self):
         self.assertRegex(WEB, r"copyThemeIndex\(from, sink, id\.c_str\(\), added, consentId, consent, allOff\)")
@@ -179,9 +180,9 @@ class InstallAndDeleteTests(unittest.TestCase):
         self.assertIn("g_themeMode.forgetRefusal(entry.id.c_str())", install)   # ThemeMode drops the ID's switch there
         self.assertIn("updateIndex(entry.id.c_str(), &entry)", install)
         self.assertNotIn("consent", install)   # the new line is never made with a switch on
-        # but with the hosts, so the list can show them: copied out of the theme where it is still parsed
+        # but with the hosts, so the list can show them: copied out of the summary that validate() gives, where it is still there
         staged = body(WEB, "bool validateStaged(")
-        self.assertIn("entry.hosts = smalltv::locationHosts(theme)", staged)
+        self.assertIn("entry.hosts = theme.hosts;", staged)
         self.assertNotIn("consent", staged)   # and the entry made there never carries a switch either
 
     def test_a_delete_drops_the_line_and_the_switch(self):

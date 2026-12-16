@@ -1,8 +1,9 @@
 // Which code asks Package::validate() and which asks Package::load() (a check on the sources: the handlers need the
 // device's web server and file system, so the host cannot run them; test_validate_heap.cpp runs the two catalog
 // functions for real).
-//   - install (validateStaged in ThemeWeb.cpp), select (selectVerdict) and the theme list and delete
-//     (inspectInstalledTheme, in ThemeCatalog.h) only check a package, so they run validate() and hold no Theme;
+//   - install (validateStaged in ThemeWeb.cpp), select (selectVerdict), the theme list and delete
+//     (inspectInstalledTheme, in ThemeCatalog.h) and the grant of the device location (grantVerdict, the same file)
+//     only check a package, so they run validate() and hold no Theme;
 //   - the loop's load (ThemeMode::service) is the one that keeps a theme: it runs load().
 #include <cstdio>
 #include <fstream>
@@ -34,7 +35,8 @@ int main() {
   const std::string staged = body(web, "bool validateStaged(");
   const std::string select = body(catalog, "inline SelectVerdict selectVerdict(");
   const std::string inspect = body(catalog, "inline InstalledTheme inspectInstalledTheme(");
-  CHECK(!staged.empty() && !select.empty() && !inspect.empty() && !mode.empty(), "a function was not found");
+  const std::string grant = body(catalog, "inline GrantVerdict grantVerdict(");
+  CHECK(!staged.empty() && !select.empty() && !inspect.empty() && !grant.empty() && !mode.empty(), "a function was not found");
 
   CHECK(has(staged, "package.validate("), "the install does not call validate()");
   CHECK(has(select, "package.validate("), "selectVerdict() does not call validate()");
@@ -44,6 +46,14 @@ int main() {
   CHECK(has(select, "ThemeSummary theme;") && !has(select, " Theme theme;"), "selectVerdict() holds a theme");
   CHECK(has(inspect, "ThemeSummary theme;") && !has(inspect, " Theme theme;"), "inspectInstalledTheme() holds a theme");
   CHECK(!has(staged, ".load(") && !has(select, ".load(") && !has(inspect, ".load("), "a check still loads the package");
+  // The grant (POST /api/themes/location with "allow": true) is a check too: it needs the hosts and the identity of the
+  // package, which validate() gives (ThemeSummary::hosts), so it holds a summary and not a Theme (a load keeps every layer
+  // on the heap: the bundled theme took 528 B more heap than the select, the test of the heap says so). Its summary is
+  // taken from the heap with the nothrow new, not on the 4 KB loop stack (tests/theme/check_grant_stack.sh).
+  CHECK(has(grant, "package.validate("), "grantVerdict() does not call validate()");
+  CHECK(!has(grant, ".load("), "grantVerdict() loads the package");
+  CHECK(has(grant, "ThemeSummary") && !has(grant, "<Theme>") && !has(grant, "Theme theme"), "grantVerdict() holds a theme, not a summary");
+  CHECK(has(grant, "new (std::nothrow) ThemeSummary"), "grantVerdict() does not take its summary from the heap with the nothrow new");
   // Only the loop keeps a theme.
   CHECK(has(mode, "package_->load("), "ThemeMode::service() does not load the package");
   CHECK(!has(mode, "package_->validate(") && !has(mode, ".validate("), "ThemeMode runs validate()");
