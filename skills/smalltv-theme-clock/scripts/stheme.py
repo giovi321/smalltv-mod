@@ -490,7 +490,9 @@ def validate(theme, assets=None):
                         fail(f'{p}.url', 'the host of a "location" source is the text before the first /, and it has none of @ ? # \\ { } [ ]')
                     else:   # the theme list shows the host: the user decides whether the location may go there
                         host = url_host(url)
-                        if nbytes(host) > 96:
+                        if not host and url_authority(url):   # `http://:80/f?q={lat}`: a port and no name (another scheme is told above)
+                            fail(f'{p}.url', 'the host of a "location" source is empty')
+                        elif nbytes(host) > 96:
                             fail(f'{p}.url', 'the host of a "location" source is at most 96 bytes')
                         elif not LOCATION_HOST_RE.fullmatch(host):
                             fail(f'{p}.url', 'the host of a "location" source has a character that is not allowed in a host name')

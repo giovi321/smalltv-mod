@@ -335,7 +335,8 @@ without being repacked:
   unknown key `location`) rather than sending `{lat}` as text. The feature
   needs the first release after v3.17.0.
 - The host of such a source is the part of the URL after the scheme, up to the first `/` (or
-  the first `:` of a port). It is at most 96 bytes and holds only letters, digits, `-`, `.`, `_`.
+  the first `:` of a port). It is not empty (`http://:80/f?q={lat}` has a port and no name), at most
+  96 bytes, and holds only letters, digits, `-`, `.`, `_`.
   The device shows the host to the user, see below. So that the host in the list is the one
   the device connects to, the part of the URL before its first `/` may not hold `@` (no user
   info), `?`, `#`, `\`, `{`, `}`, `[` or `]`. In particular `{lat}` and `{lon}` cannot be in the

@@ -812,6 +812,7 @@ static const char urlNeedsPlaceholder[] PROGMEM = "\"location\" needs {lat} or {
 static const char urlNeedsLocation[] PROGMEM = "add \"location\": true to use {lat} or {lon}";
 static const char urlTooLong[] PROGMEM = "too long once {lat} and {lon} are filled in (at most 200 bytes)";
 static const char urlAuthorityChars[] PROGMEM = "the host of a \"location\" source is the text before the first /, and it has none of @ ? # \\ { } [ ]";
+static const char urlHostEmpty[] PROGMEM = "the host of a \"location\" source is empty";
 static const char urlHostTooLong[] PROGMEM = "the host of a \"location\" source is at most 96 bytes";
 static const char urlHostChars[] PROGMEM = "the host of a \"location\" source has a character that is not allowed in a host name";
 static const char sizeWithFont[] PROGMEM = "not allowed with a font, which sets the size";
@@ -1217,6 +1218,8 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
         // the URL could read in two ways (no user info, no {lat}, no IPv6 brackets: locationAuthorityChars).
         if (!locationAuthorityChars(data.url)) return sf.fail("url", fromFlash(urlAuthorityChars));
         const std::string host = urlHost(data.url);
+        // `http://:80/f?q={lat}` has a port and no name: nothing for the list to show, nothing for the user to agree to.
+        if (host.empty()) return sf.fail("url", fromFlash(urlHostEmpty));
         if (host.size() > MaxLocationHost) return sf.fail("url", fromFlash(urlHostTooLong));
         if (!locationHostChars(host)) return sf.fail("url", fromFlash(urlHostChars));
       } else if (lats + lons != 0) return sf.fail("url", fromFlash(urlNeedsLocation));
