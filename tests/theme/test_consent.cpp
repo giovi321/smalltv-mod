@@ -314,10 +314,12 @@ static InstalledTheme readOne(const std::string& text, IndexEntry want = IndexEn
 }
 
 static void testIndexLine() {
-  // a theme without a location source: the line has neither key (as before the feature)
+  // a theme without a location source: the line has an empty list of hosts and no switch. The list is on every line:
+  // it is what tells a line of this firmware from one whose hosts are not known (3.18.0 and older write the same
+  // revision and no list on any line, 3.19.0 writes no list for a theme without hosts)
   const std::string plain = line(entry("plain", "", false));
-  assert(plain.find("\"loc\"") == std::string::npos && plain.find("\"ok\"") == std::string::npos);
-  assert(plain == "{\"revision\":1,\"id\":\"plain\",\"bytes\":1234,\"name\":\"Name of plain\",\"author\":\"Me\",\"version\":\"1\"}\n");
+  assert(plain.find("\"loc\":[]") != std::string::npos && plain.find("\"ok\"") == std::string::npos);
+  assert(plain == "{\"revision\":1,\"id\":\"plain\",\"bytes\":1234,\"name\":\"Name of plain\",\"author\":\"Me\",\"version\":\"1\",\"loc\":[]}\n");
   // hosts, switch off: "loc" only
   const std::string off = line(entry("loc", "a.example,b.example", false));
   assert(off.find("\"loc\":[\"a.example\",\"b.example\"]") != std::string::npos && off.find("\"ok\"") == std::string::npos);
@@ -334,11 +336,15 @@ static void testIndexLine() {
   assert(e.hosts == "a.example,b.example" && !e.consent);
   e = readOne(plain);
   assert(e.hosts.empty() && !e.consent && e.valid);
-  // a line of an older firmware (hand written, the old keys only) reads as: no hosts, off
-  e = readOne("{\"revision\":1,\"id\":\"old\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\"}\n");
-  assert(e.id == "old" && e.hosts.empty() && !e.consent);
-  // "ok" without hosts is not a consent
-  e = readOne("{\"revision\":1,\"id\":\"old\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\",\"ok\":true}\n");
+  // a line with the old keys only (as 3.18.0 and older write it, and 3.19.0 for a theme without hosts) is unusable: it does
+  // not say the theme has no hosts, so the package is read again (and the line is written with its hosts). The second line, with "ok" and no list, no firmware
+  // writes; it is here to show that a switch without a list is not read either.
+  readOne("{\"revision\":1,\"id\":\"old\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\"}\n", IndexEntry::Unusable);
+  readOne("{\"revision\":1,\"id\":\"old\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\",\"ok\":true}\n", IndexEntry::Unusable);
+  // an empty list is a theme with no hosts, and "ok" with no hosts is not a consent
+  e = readOne("{\"revision\":1,\"id\":\"old\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\",\"loc\":[]}\n");
+  assert(e.id == "old" && e.hosts.empty() && !e.consent && e.valid);
+  e = readOne("{\"revision\":1,\"id\":\"old\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\",\"loc\":[],\"ok\":true}\n");
   assert(e.hosts.empty() && !e.consent);
   // "ok" that is not the boolean true is off
   e = readOne("{\"revision\":1,\"id\":\"o\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\",\"loc\":[\"h.example\"],\"ok\":1}\n");
@@ -422,6 +428,21 @@ static void testIndexCopy() {
     Memory nothing;
     Text empty;
     assert(copyThemeIndex(nothing, empty, "none", nullptr, nullptr, false, true) && empty.data.empty());
+  }
+  // a line with the old keys only (3.19.0 and older, see testIndexLine()) is not copied: its package is read when the list is next
+  // read, and the line is written then, with its hosts. The lines of this firmware around it are the same bytes.
+  {
+    const std::string old = "{\"revision\":1,\"id\":\"old\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\"}\n";
+    assert(copy(a + old + c, "none", nullptr) == a + c);
+    InstalledTheme fresh2 = entry("e", "e.example", false);
+    assert(copy(a + old + c, "none", &fresh2) == a + c + line(fresh2));
+    // it cannot hold a switch: "ok" with no list is not read
+    Memory withOk;
+    withOk.data = "{\"revision\":1,\"id\":\"old\",\"bytes\":10,\"name\":\"N\",\"author\":\"A\",\"version\":\"1\",\"ok\":true}\n";
+    LocationConsent none;
+    none.set("old", true);
+    loadConsent(withOk, none);
+    assert(none.ids().empty());
   }
   // the set at boot: only lines with hosts and the switch
   LocationConsent set;

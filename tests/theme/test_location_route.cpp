@@ -8,7 +8,10 @@
 //   - the same with "allow": false answers 500 when the index cannot be written, and the switch is off in RAM
 //     all the same;
 //   - a factory reset switches every consent off, in RAM and in the index that the next boot reads
-//     (themeLocationConsentOff(), which handleFactory() in WebPortal.cpp calls).
+//     (themeLocationConsentOff(), which handleFactory() in WebPortal.cpp calls);
+//   - GET /api/themes does not trust an index line that has no list of hosts (3.18.0 and older write their lines with the
+//     same revision and no hosts, and rewrite the index on every install and delete; 3.19.0 writes no list for a theme
+//     without hosts): the package is read again once, the list shows its hosts, and the line is written with them.
 //
 // Build (tests/theme/run.sh has the same line):
 // c++ -m32 -malign-double -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -DSMALLTV_ESP8266
@@ -504,9 +507,190 @@ static void testFactoryResetThatCannotWriteTheIndex() {
   CHECK(LittleFS.files.count("/themes/loc-01.stheme") == 1);   // the themes stay
 }
 
+// ---- GET /api/themes reads the index of the firmware that wrote it ------------------------------
+// 3.18.0 and older refuse a theme with a location source (an unknown key), so nobody installs one there. The path to a line
+// without hosts is: a theme with a location source is installed with 3.19.0 (the line has "loc"); an older firmware runs
+// later and installs or deletes any theme, which writes the whole index again without the hosts (the same revision, no
+// "loc"); the device is back on 3.19.0 or later. The line then says nothing about the hosts of its theme. It is not a line
+// of a theme without hosts, and the list must not trust it as one: the package is read again, once, and the line is written
+// with its hosts. 3.19.0 itself writes no "loc" on the line of a theme without hosts, so a device that comes from 3.19.0 has
+// such lines too: they are read again once, and nothing changes in the list.
+struct Listed {
+  bool found = false, valid = false, hasHosts = false, consent = false;
+  std::string hosts;
+};
+static int g_packageReads = 0;   // how often the list opened a package to inspect it
+// GET /api/themes, and what it says of `id`. The reads of packages it made are added to g_packageReads.
+static Listed list(const std::string& id) {
+  std::string sent;
+  clientBody() = &sent;
+  LittleFS.onCall = [](const char* op, const std::string& path) {
+    if (!strcmp(op, "open-r") && path.size() > 7 && path.compare(path.size() - 7, 7, ".stheme") == 0) ++g_packageReads;
+  };
+  web.done["/api/themes"]();
+  LittleFS.onCall = nullptr;
+  clientBody() = nullptr;
+  Listed out;
+  JsonDocument doc;
+  if (deserializeJson(doc, sent)) {
+    CHECKF(false, "the reply is not JSON: %s", sent.c_str());
+    return out;
+  }
+  for (JsonObject t : doc["themes"].as<JsonArray>()) {
+    if (id != t["id"].as<const char*>()) continue;
+    out.found = true;
+    out.valid = t["valid"].as<bool>();
+    out.hasHosts = !t["locationHosts"].isNull();
+    out.hosts = out.hasHosts ? t["locationHosts"].as<const char*>() : "";
+    out.consent = t["locationConsent"].as<bool>();
+  }
+  return out;
+}
+// The line 3.18.0 and older write for an installed theme (the keys and their order as themeIndexLine() has them there: no
+// "loc", no "ok"), again for every line of the index when they install or delete a theme. 3.19.0 writes the same line for a
+// theme without hosts.
+static std::string lineWithoutHosts(const std::string& id) {
+  return "{\"revision\":1,\"id\":\"" + id + "\",\"bytes\":" + std::to_string(LittleFS.files["/themes/" + id + ".stheme"].size()) +
+         ",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"}\n";
+}
+// A theme with a location source whose line an older firmware wrote again without the hosts, the device now on 3.19.0 or
+// later: the list shows the hosts, and the switch can be ticked.
+static void testLineWithoutHostsShowsTheHosts() {
+  freshDevice();
+  LittleFS.files["/themes/loc-01.stheme"] = package("loc-01", OneHost);
+  LittleFS.files["/themes/.index"] = lineWithoutHosts("loc-01");
+  boot();
+  g_packageReads = 0;
+  const Listed first = list("loc-01");
+  CHECKF(first.found && first.valid, "listed: found %d, valid %d", first.found, first.valid);
+  CHECKF(first.hasHosts && first.hosts == "a.example", "the list says the hosts are [%s] (shown: %d)", first.hosts.c_str(), first.hasHosts);
+  CHECK(!first.consent);
+  CHECKF(g_packageReads == 1, "the package was read %d times", g_packageReads);
+  CHECKF(lineOf("loc-01").find("\"loc\":[\"a.example\"]") != std::string::npos, "the line is: %s", lineOf("loc-01").c_str());
+  // the package is not read again on the next lists: the line is written, and it is used
+  const Listed again = list("loc-01");
+  CHECKF(again.hasHosts && again.hosts == "a.example", "the second list says [%s]", again.hosts.c_str());
+  CHECKF(g_packageReads == 1, "after the second list the package was read %d times", g_packageReads);
+  // and the switch can be ticked, with the hosts the page showed
+  const Answer a = location("loc-01", true, first.hosts.c_str());
+  CHECKF(a.code == 200, "the grant answered %d: %s", a.code, a.body.c_str());
+  CHECK(g_themeMode.locationConsent().allowed("loc-01"));
+  const Listed ticked = list("loc-01");
+  CHECK(ticked.hasHosts && ticked.consent);
+  CHECKF(g_packageReads == 1, "after the grant the package was read %d times", g_packageReads);
+}
+// The same line of a theme without a location source: read once, and then used. Never read again on every list.
+static void testLineWithoutHostsOfAPlainThemeIsReadOnce() {
+  freshDevice();
+  LittleFS.files["/themes/plain-01.stheme"] = package("plain-01", NoLocation);
+  LittleFS.files["/themes/.index"] = lineWithoutHosts("plain-01");
+  boot();
+  g_packageReads = 0;
+  for (int i = 0; i < 3; ++i) {
+    const Listed t = list("plain-01");
+    CHECK(t.found && t.valid && !t.hasHosts && !t.consent);
+  }
+  CHECKF(g_packageReads <= 1, "three lists read the package %d times", g_packageReads);
+}
+// A line written by this firmware is used as it is, with and without hosts, the switch on or off: no package is read. An
+// old line next to them is the only one that is.
+static void testLinesOfThisFirmwareAreUsed() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  install("loc-02", TwoHosts, true);
+  install("plain-01", NoLocation, false);
+  LittleFS.files["/themes/old-01.stheme"] = package("old-01", OtherHost);
+  LittleFS.files["/themes/.index"] += lineWithoutHosts("old-01");
+  boot();
+  g_packageReads = 0;
+  const Listed one = list("loc-01"), two = list("loc-02"), plain = list("plain-01"), old = list("old-01");
+  CHECK(one.valid && one.hasHosts && one.hosts == "a.example" && !one.consent);
+  CHECK(two.valid && two.hasHosts && two.hosts == "a.example,b.example" && two.consent);
+  CHECK(plain.valid && !plain.hasHosts && !plain.consent);
+  CHECK(old.valid && old.hasHosts && old.hosts == "b.example" && !old.consent);
+  CHECKF(g_packageReads == 1, "the old line and the three lines of this firmware: %d packages were read, not one (the old one)", g_packageReads);
+  g_packageReads = 0;
+  list("loc-01");
+  list("old-01");
+  CHECKF(g_packageReads == 0, "once the index is written again, a list reads %d packages", g_packageReads);
+  CHECK(g_themeMode.locationConsent().allowed("loc-02") && lineHasSwitch("loc-02"));   // the switch is kept through the rewrite
+}
+
+// What the fix costs after an update: every line without hosts is read again, once. These tests count the packages the lists
+// open. Three old lines and one package that is refused (it is not a package, so it never gets a line and every list reads it,
+// as before the fix): the first list opens all four, the next ones only the refused one.
+static void testCostWithARefusedPackageIsOnce() {
+  freshDevice();
+  LittleFS.files["/themes/loc-01.stheme"] = package("loc-01", OneHost);
+  LittleFS.files["/themes/loc-02.stheme"] = package("loc-02", TwoHosts);
+  LittleFS.files["/themes/plain-01.stheme"] = package("plain-01", NoLocation);
+  LittleFS.files["/themes/bad-01.stheme"] = "this is not a package";
+  LittleFS.files["/themes/.index"] = lineWithoutHosts("loc-01") + lineWithoutHosts("loc-02") + lineWithoutHosts("plain-01");
+  boot();
+  int reads[5] = {0, 0, 0, 0, 0};
+  Listed one;
+  for (int i = 0; i < 5; ++i) {
+    g_packageReads = 0;
+    one = list("loc-02");
+    reads[i] = g_packageReads;
+    CHECKF(one.valid && one.hasHosts && one.hosts == "a.example,b.example", "list %d: loc-02 says [%s]", i + 1, one.hosts.c_str());
+  }
+  CHECKF(reads[0] == 4, "the first list opened %d packages, not the three old lines and the refused one", reads[0]);
+  for (int i = 1; i < 5; ++i) CHECKF(reads[i] == 1, "list %d opened %d packages, not only the refused one", i + 1, reads[i]);
+  CHECK(!list("bad-01").valid);
+  CHECK(lineOf("loc-01").find("\"loc\":[") != std::string::npos && lineOf("plain-01").find("\"loc\":[]") != std::string::npos);
+  CHECK(lineOf("bad-01").empty());
+}
+// The index cannot be written (publishIndex() leaves no index then): every list reads every package, as a list does when
+// there is no index. Once the write works, one more list reads them and the ones after it read none.
+static void testCostWhenTheIndexCannotBeWritten() {
+  freshDevice();
+  LittleFS.files["/themes/loc-01.stheme"] = package("loc-01", OneHost);
+  LittleFS.files["/themes/plain-01.stheme"] = package("plain-01", NoLocation);
+  LittleFS.files["/themes/.index"] = lineWithoutHosts("loc-01") + lineWithoutHosts("plain-01");
+  boot();
+  LittleFS.failOpenWrite = "/themes/.index.new";
+  for (int i = 0; i < 2; ++i) {
+    g_packageReads = 0;
+    const Listed t = list("loc-01");
+    CHECKF(t.valid && t.hasHosts && t.hosts == "a.example", "failing write, list %d: [%s]", i + 1, t.hosts.c_str());
+    CHECKF(g_packageReads == 2, "failing write, list %d opened %d packages (the index is gone: both are read)", i + 1, g_packageReads);
+    CHECK(LittleFS.files.count("/themes/.index") == 0 && LittleFS.files.count("/themes/.index.new") == 0);
+  }
+  LittleFS.failOpenWrite.clear();
+  g_packageReads = 0;
+  list("loc-01");
+  CHECKF(g_packageReads == 2, "the list after the write came back opened %d packages", g_packageReads);
+  CHECK(LittleFS.files.count("/themes/.index") == 1 && lineOf("loc-01").find("\"loc\":[\"a.example\"]") != std::string::npos);
+  for (int i = 0; i < 3; ++i) {
+    g_packageReads = 0;
+    list("loc-01");
+    CHECKF(g_packageReads == 0, "list %d after the index was written opened %d packages", i + 1, g_packageReads);
+  }
+}
+// A device that never had an old line: no list reads a package (the price is paid by the old lines only).
+static void testNoCostWithoutOldLines() {
+  freshDevice();
+  install("loc-01", OneHost, false);
+  install("plain-01", NoLocation, false);
+  boot();
+  for (int i = 0; i < 3; ++i) {
+    g_packageReads = 0;
+    CHECK(list("loc-01").valid);
+    CHECKF(g_packageReads == 0, "list %d opened %d packages", i + 1, g_packageReads);
+  }
+}
+
 int main() {
   boot();
   CHECK(web.done.count("/api/themes/location") == 1);
+  CHECK(web.done.count("/api/themes") == 1);
+  testCostWithARefusedPackageIsOnce();
+  testCostWhenTheIndexCannotBeWritten();
+  testNoCostWithoutOldLines();
+  testLineWithoutHostsShowsTheHosts();
+  testLineWithoutHostsOfAPlainThemeIsReadOnce();
+  testLinesOfThisFirmwareAreUsed();
   testGrantWithTheHostsShown();
   testGrantForOtherHostsIs409();
   testGrantForAnyOtherListIs409();
