@@ -520,12 +520,16 @@ struct Listed {
   std::string hosts;
 };
 static int g_packageReads = 0;   // how often the list opened a package to inspect it
+static int g_dropHeapAtRead = 0;   // if not 0: the heap is nearly gone once the list has opened this many packages
 // GET /api/themes, and what it says of `id`. The reads of packages it made are added to g_packageReads.
 static Listed list(const std::string& id) {
   std::string sent;
   clientBody() = &sent;
   LittleFS.onCall = [](const char* op, const std::string& path) {
-    if (!strcmp(op, "open-r") && path.size() > 7 && path.compare(path.size() - 7, 7, ".stheme") == 0) ++g_packageReads;
+    if (!strcmp(op, "open-r") && path.size() > 7 && path.compare(path.size() - 7, 7, ".stheme") == 0 && ++g_packageReads == g_dropHeapAtRead) {
+      ESP.freeHeap = 100;
+      ESP.maxBlock = 50;
+    }
   };
   web.done["/api/themes"]();
   LittleFS.onCall = nullptr;
@@ -668,6 +672,24 @@ static void testCostWhenTheIndexCannotBeWritten() {
     CHECKF(g_packageReads == 0, "list %d after the index was written opened %d packages", i + 1, g_packageReads);
   }
 }
+// The floor is asked once per list, after the running theme is freed and before the first package that has to be checked
+// (as the select asks it before its check). What the first check takes from the heap does not make the next package refused:
+// here the heap is nearly gone as soon as the first package is opened, and the list still checks the other two.
+static void testTheFloorIsAskedOnceBeforeTheFirstCheck() {
+  freshDevice();
+  for (const char* id : {"loc-01", "loc-02", "plain-01"}) {
+    LittleFS.files[std::string("/themes/") + id + ".stheme"] = package(id, id[0] == 'l' ? OneHost : NoLocation);
+    LittleFS.files["/themes/.index"] += lineWithoutHosts(id);
+  }
+  boot();
+  g_dropHeapAtRead = 1;
+  g_packageReads = 0;
+  const Listed second = list("loc-02");
+  g_dropHeapAtRead = 0;
+  CHECKF(second.found && second.valid && second.hasHosts, "the list after the heap fell: found %d, valid %d, hosts shown %d", second.found, second.valid, second.hasHosts);
+  CHECKF(g_packageReads == 3, "the list opened %d packages, not the three", g_packageReads);
+  CHECK(lineOf("plain-01").find("\"loc\":[]") != std::string::npos && lineOf("loc-01").find("\"loc\":[\"a.example\"]") != std::string::npos);
+}
 // A device that never had an old line: no list reads a package (the price is paid by the old lines only).
 static void testNoCostWithoutOldLines() {
   freshDevice();
@@ -681,13 +703,59 @@ static void testNoCostWithoutOldLines() {
   }
 }
 
+// ---- GET /api/themes lists what the directory holds ----------------------------------------------
+// The list is made from the directory first (listPackages()): every file `<id>.stheme` whose ID is an ID, with its size, and at
+// most MaxThemes of them; a file of another kind, and a name that is no ID, are not packages. Then each one is read, so the
+// rows hold what the check of the package says (the packages here are valid), and the size is the file's.
+static std::vector<std::pair<std::string, long>> listedPackages() {
+  std::string sent;
+  clientBody() = &sent;
+  web.done["/api/themes"]();
+  clientBody() = nullptr;
+  std::vector<std::pair<std::string, long>> out;
+  JsonDocument doc;
+  if (deserializeJson(doc, sent)) {
+    CHECKF(false, "the reply is not JSON: %s", sent.c_str());
+    return out;
+  }
+  for (JsonObject t : doc["themes"].as<JsonArray>()) out.emplace_back(t["id"].as<const char*>(), t["bytes"].as<long>());
+  return out;
+}
+static void testTheListIsMadeFromTheDirectory() {
+  freshDevice();
+  LittleFS.files["/themes/loc-01.stheme"] = package("loc-01", OneHost);
+  LittleFS.files["/themes/readme.txt"] = "not a package";
+  LittleFS.files["/themes/Bad Name.stheme"] = package("loc-01", OneHost);
+  LittleFS.files["/themes/.index.stheme"] = "a name that is no ID";
+  LittleFS.files["/themes/folder.stheme/"] = "";   // a directory whose name looks like a package's
+  boot();
+  const auto one = listedPackages();
+  CHECKF(one.size() == 1 && one[0].first == "loc-01", "the list has %zu rows: the first is '%s'", one.size(), one.empty() ? "" : one[0].first.c_str());
+  CHECKF(!one.empty() && one[0].second == long(LittleFS.files["/themes/loc-01.stheme"].size()), "the size shown is %ld, the file's is %zu", one.empty() ? -1L : one[0].second,
+         LittleFS.files["/themes/loc-01.stheme"].size());
+  // more packages than the list holds: the first 16 in the order of the directory
+  freshDevice();
+  for (int i = 0; i < 18; ++i) {
+    char id[16];
+    std::snprintf(id, sizeof id, "pack-%02d", i);
+    LittleFS.files[std::string("/themes/") + id + ".stheme"] = package(id, OneHost);
+  }
+  boot();
+  const auto many = listedPackages();
+  CHECKF(many.size() == 16, "the list has %zu rows, not 16", many.size());
+  CHECKF(many.size() == 16 && many.front().first == "pack-00" && many.back().first == "pack-15", "the rows run from '%s' to '%s'", many.empty() ? "" : many.front().first.c_str(),
+         many.empty() ? "" : many.back().first.c_str());
+}
+
 int main() {
   boot();
   CHECK(web.done.count("/api/themes/location") == 1);
   CHECK(web.done.count("/api/themes") == 1);
+  testTheListIsMadeFromTheDirectory();
   testCostWithARefusedPackageIsOnce();
   testCostWhenTheIndexCannotBeWritten();
   testNoCostWithoutOldLines();
+  testTheFloorIsAskedOnceBeforeTheFirstCheck();
   testLineWithoutHostsShowsTheHosts();
   testLineWithoutHostsOfAPlainThemeIsReadOnce();
   testLinesOfThisFirmwareAreUsed();

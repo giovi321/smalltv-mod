@@ -26,6 +26,8 @@ inline std::function<bool(const std::string&, uint32_t, size_t)>& fsReadFault() 
   static std::function<bool(const std::string&, uint32_t, size_t)> fault;
   return fault;
 }
+// The name of the directory that the last openNextFile() returned (see File::name()).
+inline std::string& walkedDirName() { static std::string name; return name; }
 struct FSInfo { size_t totalBytes = 0, usedBytes = 0, blockSize = 0, pageSize = 0, maxOpenFiles = 0, maxPathLength = 0; };
 struct File {
   File() {}
@@ -58,10 +60,20 @@ struct File {
   File openNextFile() {
     if (!all_ || next_ == all_->end() || next_->first.compare(0, prefix_->size(), *prefix_) != 0) return File();
     const auto at = next_++;
-    return File(const_cast<std::string*>(&at->second), false, &at->first);
+    File f(const_cast<std::string*>(&at->second), false, &at->first);
+    // A key that ends in '/' stands for a directory below the one that is walked (a test puts one in `files`): it says it
+    // is a directory, and its name is the key without the '/'.
+    if (!at->first.empty() && at->first.back() == '/') {
+      NoHeapCount skip;
+      f.dir_ = true;
+      walkedDirName() = at->first.substr(0, at->first.size() - 1);
+    }
+    return f;
   }
-  bool isDirectory() const { return false; }
-  const char* name() const { return path_ ? path_->c_str() : ""; }
+  bool isDirectory() const { return dir_; }
+  // The name of a directory is kept outside the File: a longer File would change the frames that tests/theme/check_grant_stack.sh
+  // measures on the host (a File is on the stack of the install, the delete and the list).
+  const char* name() const { return dir_ ? walkedDirName().c_str() : path_ ? path_->c_str() : ""; }
  private:
   std::string* data_ = nullptr;   // a node of FSClass::files: stays put while other files change
   const std::string* path_ = nullptr;   // its key
@@ -69,7 +81,7 @@ struct File {
   const std::string* prefix_ = nullptr;
   std::map<std::string, std::string>::const_iterator next_;
   size_t pos_ = 0;
-  bool open_ = false, writing_ = false;
+  bool open_ = false, writing_ = false, dir_ = false;
 };
 struct Dir {
   std::vector<std::string> names;

@@ -552,6 +552,61 @@ static void testGrantVerdict() {
   assert(grantVerdict(p, "loc", "a.example,b.example", found) == GrantVerdict::Ok && std::string(found.hosts()) == "a.example,b.example");
 }
 
+// ---- the check of the list ---------------------------------------------------------------------------
+// The list checks a package it has no index line for with inspectListed(): the verdict and the texts of
+// inspectInstalledTheme(), filled into the listed row (what the list had made of the directory: the ID in every
+// field, the size), and the summary of the package on the heap, not in the 4 KB loop stack's frame
+// (tests/theme/check_grant_stack.sh). For every package here the row holds what inspectInstalledTheme() gives, field by field.
+static void testListedCheck() {
+  const std::string two = package("loc", {{"a", "http://a.example/f?x={lat}", true}, {"b", "http://b.example/f?y={lon}", true}, {"c", "http://a.example/g?z={lat}", true}});
+  struct Case { const char* what; std::string data, id; bool valid; };
+  const std::vector<Case> cases = {
+      {"one host", package("loc", {{"a", "http://api.example/f?x={lat}", true}, {"b", "http://plain.example/f", false}}), "loc", true},
+      {"two hosts, one twice", two, "loc", true},
+      {"no location source", package("plain", {{"a", "http://plain.example/f", false}}), "plain", true},
+      {"not a package", "broken package", "broken", false},
+      {"an empty file", "", "loc", false},
+      {"a truncated package", two.substr(0, two.size() - 30), "loc", false},
+      {"another ID inside", package("loc", {{"a", "http://api.example/f?x={lat}", true}}), "other", false},
+      {"an ID that is not an ID", package("loc", {{"a", "http://api.example/f?x={lat}", true}}), "Not An ID", false},
+  };
+  size_t valid = 0, invalid = 0;
+  for (const Case& c : cases) {
+    Memory p;
+    p.data = c.data;
+    const InstalledTheme e = inspectInstalledTheme(p, c.id);
+    ListedTheme row;
+    row.set(c.id.c_str(), c.id.c_str(), "", "", "");   // as the list makes the row from the directory
+    row.bytes = 4242;
+    const bool answer = inspectListed(p, row);
+    if (answer != e.valid || row.valid != e.valid) {
+      std::cout << "FAIL " << c.what << ": the list's check says " << answer << "/" << row.valid << ", inspectInstalledTheme() says " << e.valid << std::endl;
+      assert(false);
+    }
+    if (c.valid != e.valid) {
+      std::cout << "FAIL " << c.what << ": the case expects valid=" << c.valid << std::endl;
+      assert(false);
+    }
+    const bool same = std::string(row.id()) == e.id && std::string(row.name()) == e.name && std::string(row.author()) == e.author &&
+                      std::string(row.version()) == e.version && std::string(row.error()) == e.error && std::string(row.hosts()) == e.hosts;
+    if (!same || row.bytes != 4242 || row.consent) {
+      std::cout << "FAIL " << c.what << ": the row is [" << row.id() << "|" << row.name() << "|" << row.author() << "|" << row.version() << "|" << row.error() << "|" << row.hosts()
+                << "], inspectInstalledTheme() gives [" << e.id << "|" << e.name << "|" << e.author << "|" << e.version << "|" << e.error << "|" << e.hosts << "]" << std::endl;
+      assert(false);
+    }
+    // a package that is refused is never taken for one that could not be checked, and a valid one has no error
+    assert(isMemoryError(row.error()) == e.unchecked && (!e.valid || *row.error() == 0));
+    (answer ? valid : invalid)++;
+  }
+  assert(valid == 3 && invalid == 5);   // 8 packages
+  // the hosts of a package that sends the location, and nothing else of the index line, are in the row
+  Memory p;
+  p.data = two;
+  ListedTheme row;
+  row.set("loc", "loc", "", "", "");
+  assert(inspectListed(p, row) && std::string(row.hosts()) == "a.example,b.example" && !row.consent);
+}
+
 // ---- GET /api/themes -----------------------------------------------------------------------------
 static std::string replyOf(const BlockList<ListedTheme>& themes) {
   Text out;
@@ -611,6 +666,7 @@ int main() {
   testIndexCopy();
   testInspect();
   testGrantVerdict();
+  testListedCheck();
   testListing();
   std::cout << "location consent tests passed\n";
   return 0;
