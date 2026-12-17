@@ -339,6 +339,56 @@ inline GrantVerdict grantVerdict(Source& source, const char* id, const char* sho
   found.valid = true;
   return GrantVerdict::Ok;
 }
+// What the list's check of a package keeps while the package is read: the summary of the theme and the text of a
+// refusal. They are taken from the heap (one block, with the nothrow new) and not kept in the frame of the check,
+// which sits above Package::validate() on the 4 KB loop stack (see inspectListed()).
+struct ListedCheck {
+  ThemeSummary summary;
+  std::string error;
+};
+// What the check puts into the row, whatever it found. (The pointers may be the row's own fields: set() puts the new text
+// together before the old one goes.)
+inline void fillListed(ListedTheme& row, const char* id, const char* name, const char* author, const char* version, const char* hosts,
+                       const char* error, bool valid) {
+  row.set(id, name, author, version, error);
+  row.setHosts(hosts);
+  row.valid = valid;
+}
+// The check of GET /api/themes for a package its index has no line for (the first list after an update, a package
+// that was put on the device by other means): what inspectInstalledTheme() finds (the same Package::validate(), the
+// same verdict and the same texts), put into `row`, which the list made from the directory (the ID in every field, and the
+// size, which stays). True when the package is valid. A package that could not be read for lack of memory is a row
+// with a text that isMemoryError() knows, and no index line is written for it, so it is checked again at the next
+// list (UP26): never a package that is invalid for no reason, and never one that sends no location.
+// Not inspectInstalledTheme() itself: its entry (five strings and more, about 150 B) next to the reader in a frame of
+// the list left 368 bytes of the loop stack on a device (1,104 bytes were free before the list, which checked 6 packages
+// because the lines of its index had no hosts); the grant had the same case (grantVerdict(),
+// tests/theme/check_grant_stack.sh holds both to the select's depth). The summary and the error text are taken from the
+// heap with the nothrow new (the core has no exceptions: a plain new that fails restarts the device); a refusal of the
+// heap is the row of a package that could not be checked.
+inline bool inspectListed(Source& source, ListedTheme& row) {
+  const char* id = row.id();
+  if (!validId(id)) {
+    fillListed(row, id, id, "", "", "", "Invalid installed filename", false);
+    return false;
+  }
+  std::unique_ptr<ListedCheck> check(new (std::nothrow) ListedCheck);
+  if (!check) {
+    fillListed(row, id, id, "", "", "", "Not enough memory to check this package now (NoMemory)", false);
+    return false;
+  }
+  Package package(source);
+  if (!package.validate(check->summary, check->error)) {
+    fillListed(row, id, id, "", "", "", check->error.c_str(), false);
+    return false;
+  }
+  if (check->summary.id != id) {
+    fillListed(row, id, id, "", "", "", "Theme ID does not match installed filename", false);
+    return false;
+  }
+  fillListed(row, id, check->summary.name.c_str(), check->summary.author.c_str(), check->summary.version.c_str(), check->summary.hosts.c_str(), "", true);
+  return true;
+}
 namespace listing = jsonout;   // raw(), text() and number(), shared with the status reply
 // The reply of GET /api/themes, written straight to `to` in pieces of
 // `Piece` bytes (the last one shorter), never whole in one block of heap:
