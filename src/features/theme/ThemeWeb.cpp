@@ -239,6 +239,14 @@ void receiveUpload() {
     uploadError = "Upload aborted";
   }
 }
+// Whether the heap holds a check of a package (ThemeMode::ValidateFreeHeap and
+// ValidateLargestBlock, sized for Package::validate()). Asked by install, select,
+// the list and the grant of the device location after they have freed the theme
+// that runs, and before they read the package: below it they answer 503 and
+// change nothing, instead of trying.
+bool roomToCheck() {
+  return ESP.getFreeHeap() >= ThemeMode::ValidateFreeHeap && platformMaxFreeBlock() >= ThemeMode::ValidateLargestBlock;
+}
 // The validation, in a function of its own and not inlined: the checked theme
 // and the package reader are on the stack and the heap only while this runs,
 // so the rename, the index write and the reply in finishUpload() have neither.
@@ -289,6 +297,14 @@ void finishUpload() {
   uploadHeap = uint16_t(std::min<uint32_t>(ESP.getFreeHeap(), 65535u));
   uploadBlk = uint16_t(std::min<uint32_t>(platformMaxFreeBlock(), 65535u));
 #endif
+  // The body is in the staging file, not in the heap, so this is the heap the
+  // check will have. Refused as any install is that is not accepted: the staged
+  // upload goes (resetUpload) and nothing else was touched.
+  if (!roomToCheck()) {
+    reply(503, F("Not enough memory to check this package now; nothing was installed. Try again, or restart the device first."));
+    resetUpload();
+    return;
+  }
   smalltv::InstalledTheme entry;
   std::string error;
   if (!validateStaged(entry, error)) {
@@ -522,6 +538,13 @@ void listThemes() {
       // would show a valid package as invalid (UP26).
       g_themeMode.release(UINT32_MAX);
       released = true;
+      // Only a package that has to be checked needs the room: a list whose
+      // packages are all in the index is made below the floor too. Refused
+      // before the first check, so the index and the files stay as they are.
+      if (!roomToCheck()) {
+        reply(503, F("Not enough memory to check the installed themes now; nothing was changed. Try again."));
+        return;
+      }
     }
     if (inspectInto(list[i])) rewrite = true;
     yield();
@@ -550,6 +573,12 @@ void selectTheme() {
     std::string error;
     if (!file.open("/themes/" + id + ".stheme")) {
       reply(404, "Theme not installed");
+      return;
+    }
+    // Below the floor the package is not read: nothing is changed, as for the
+    // three answers below.
+    if (!roomToCheck()) {
+      reply(503, F("Not enough memory to check this theme now; nothing was changed. Try again, or restart the device first."));
       return;
     }
     // Nothing is changed by any of the three answers below: the selection and
@@ -629,6 +658,12 @@ void setLocationConsent() {
     return;
   }
   g_themeMode.release(UINT32_MAX);
+  // Below the floor the package is not read: nothing is changed, as for the answers below (the switch and the
+  // index stay as they are). A revoke, above, reads no package and does not ask.
+  if (!roomToCheck()) {
+    reply(503, F("Not enough memory to check this theme now; nothing was changed. Try again, or restart the device first."));
+    return;
+  }
   smalltv::ListedTheme found;
   smalltv::GrantVerdict verdict;
   {

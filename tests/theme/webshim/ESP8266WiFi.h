@@ -3,10 +3,17 @@
 // tests/theme/test_install_scope.cpp drives).
 #pragma once
 #include "Arduino.h"
+#include <functional>
 #include <memory>
+#include <string>
+// Where a test can have what a reply writes to the client collected (null: dropped).
+inline std::string*& clientBody() { static std::string* body = nullptr; return body; }
 struct WiFiClient {
   virtual ~WiFiClient() {}
-  size_t write(const uint8_t*, size_t n) { return n; }
+  size_t write(const uint8_t* data, size_t n) {
+    if (clientBody()) clientBody()->append(reinterpret_cast<const char*>(data), n);
+    return n;
+  }
   void setTimeout(unsigned) {}
   void abort() {}
   void stop() {}
@@ -41,9 +48,10 @@ struct EspClass {
   rst_info* getResetInfoPtr() { return nullptr; }
   unsigned freeHeap = 0;               // what getFreeHeap() reports
   unsigned maxBlock = 0;               // what getMaxFreeBlockSize() reports
-  unsigned getMaxFreeBlockSize() { return maxBlock; }
+  std::function<void()> beforeRead;    // if set, runs before each of the two readings: the test may change the numbers
+  unsigned getMaxFreeBlockSize() { if (beforeRead) beforeRead(); return maxBlock; }
   unsigned getFreeContStack() { return 0; }
-  unsigned getFreeHeap() { return freeHeap; }
+  unsigned getFreeHeap() { if (beforeRead) beforeRead(); return freeHeap; }
   void wdtFeed() {}
 };
 extern EspClass ESP;
