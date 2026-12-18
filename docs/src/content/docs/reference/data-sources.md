@@ -43,7 +43,7 @@ Notes:
 
 cash.ch's CDN requires a modern TLS handshake (ECDHE). The ESP32 boards handle it easily. The ESP8266 can do it too, but its memory is tight for the handshake, so the firmware adapts the cash.ch path:
 
-- only cash.ch is offered ECDHE (Yahoo and the GitHub source stay on the older, cheaper handshake)
+- only cash.ch and Yahoo are offered ECDHE, which both require (the GitHub source stays on the older, cheaper handshake)
 - the connection uses small buffers and resumes the TLS session, so only the first fetch per session is expensive
 - a fetch is skipped when the heap is briefly too fragmented, and retried a few seconds later
 
