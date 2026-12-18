@@ -36,16 +36,19 @@ constexpr size_t DataParseBudget = DataParseBudgetEsp8266;
 // fetch short of heap is refused instead (the source stays as it was and is
 // tried again, see fetchWaitMs).
 //  - FetchFreeHeap: the Wi-Fi reserve (WifiReserveFreeHeap) plus what one
-//    fetch takes from the heap while it runs (FetchMeasuredCost), so a fetch
-//    that starts at the floor ends at the reserve and not under it.
-//  - FetchMeasuredCost: 4,392 B. The largest drop of free heap during a fetch,
-//    measured on an ESP8266 (SmallTV-Ultra, plain HTTP, the lowest free heap
-//    from the core's allocator counter, ten fetches per reply): a reply of
-//    2,048 B, the largest the client accepts, 4,392 B; 550 B in one write
-//    2,736 B; a 404 1,464 B. Not covered: replies with about 2 KB of headers
-//    (5,512 B) and replies over the parse budget (4,792 to 5,512 B). A weather
-//    theme with 36 layers and real replies (headers of 165 to 493 B) cost at
-//    most 3,120 B in 5 fetches.
+//    fetch takes from the heap while it runs (FetchMeasuredCost). A fetch that
+//    starts at the floor and costs no more than that ends at the reserve and
+//    not under it. A reply near the 2,048 B limit costs more (see next).
+//  - FetchMeasuredCost: 3,120 B. This is the largest drop of free heap
+//    measured during a real fetch on an ESP8266 (SmallTV-Ultra, plain HTTP,
+//    the lowest free heap from the core's allocator counter): a weather theme
+//    with 36 layers, real replies with headers of 165 to 493 B, 5 fetches.
+//    The other measurements: a reply of 2,048 B, the largest the client
+//    accepts, 4,392 B. Such a reply that starts right at the floor can go
+//    about 1.3 KB (4,392 - 3,120 = 1,272 B) into the reserve while it is
+//    read. 550 B in one write 2,736 B; a 404 1,464 B. Not covered: replies
+//    with about 2 KB of headers (5,512 B) and replies over the parse budget
+//    (4,792 to 5,512 B).
 //  - FetchLargestBlock: the largest single block a fetch asks for. The reply
 //    is not held (it goes from the socket into a filtered parse), so this is
 //    ArduinoJson's first pool, 1,024 B plus 8 of the allocator's. Measured on
@@ -57,8 +60,8 @@ constexpr size_t DataParseBudget = DataParseBudgetEsp8266;
 //    document and the values) is 1,792 B for a 6-field weather reply and
 //    1,376 B for a 2-field one; a worst-case reply is stopped by
 //    DataParseBudget. Tied in test_memory.cpp, at most 1,024 over.
-constexpr uint32_t FetchMeasuredCost = 4392;
-constexpr uint32_t FetchFreeHeap = WifiReserveFreeHeap + FetchMeasuredCost;   // 9,512 B
+constexpr uint32_t FetchMeasuredCost = 3120;
+constexpr uint32_t FetchFreeHeap = WifiReserveFreeHeap + FetchMeasuredCost;   // 8,240 B
 constexpr uint32_t FetchLargestBlock = 1536;
 constexpr uint32_t FetchParseHeap = 2048;
 // What the fill of a "location" URL holds for a moment, above the request: the filled URL, at most

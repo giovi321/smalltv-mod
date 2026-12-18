@@ -18,8 +18,8 @@ Use only when the clock shows live values. The TV polls each URL itself.
   which happens on the ESP8266 boards; prefer `http://` for LAN endpoints.
 - Plain GET only: no headers, no auth tokens, no POST. Response ≤ 2 KiB. One request at a
   time, 3 s deadline. `interval` 10–86400 s.
-- On the ESP8266 a fetch needs 9,512 bytes of free heap. A theme that leaves less than about
-  9.5 KB free gets no data (`fetchLast` is `refused` in `/api/status`).
+- On the ESP8266 a fetch needs 8,240 bytes of free heap. A theme that leaves less than about
+  8.2 KB free gets no data (`fetchLast` is `refused` in `/api/status`).
 - `path` is a dotted path through objects (`main.temp`, `current.weather_code`). In a spec 2
   theme a number picks a list element (`daily.temperature_2m_max.0`; 0 to 23, no leading
   zero; needs firmware 3.10.0 or later). A spec 1 theme cannot index lists. A list a path goes
