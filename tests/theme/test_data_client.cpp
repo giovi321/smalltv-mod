@@ -56,11 +56,12 @@ static void scenario(const Case& c) {
 }
 
 // ---- The heap gate: what is free before a fetch may start ----
-// The floor is the Wi-Fi reserve plus what a fetch costs. 4,392 B is the largest cost measured on a
-// device (the lowest free heap during a fetch of a 2,048 B reply, the largest the client accepts, ten
-// fetches), so a fetch that starts at the floor ends at the reserve, not under it.
-static const uint32_t kMeasuredFetchCost = 4392;
-static const uint32_t kFloor = 5120 + 4392;                  // 9,512 B
+// The floor is the Wi-Fi reserve plus what a fetch costs. 3,120 B is the largest drop of free heap
+// measured during a real fetch on a device (a weather theme with 36 layers, real replies with headers
+// of 165 to 493 B, 5 fetches). A reply near the 2,048 B limit measured 4,392 B, so one that starts
+// right at the floor can go about 1.3 KB (4,392 - 3,120 = 1,272 B) into the reserve while it is read.
+static const uint32_t kMeasuredFetchCost = 3120;
+static const uint32_t kFloor = 5120 + 3120;                  // 8,240 B
 
 struct GateRun {
   bool started = false;
@@ -96,11 +97,15 @@ static GateRun gateRun(unsigned freeHeap, unsigned maxBlock) {
 }
 static void testTheFloorIsTheReservePlusTheMeasuredCost() {
   // The floor is built from the reserve, so a change of the reserve moves it. The numbers are pinned here:
-  // 5,120 B of reserve (WifiReserve.h) and 4,392 B of cost make 9,512 B.
+  // 5,120 B of reserve (WifiReserve.h) and 3,120 B of cost make 8,240 B. A source with a "location" URL
+  // asks for UrlFillRoom (217 B) more, so it needs 8,457 B (9,729 B before).
   CHECK(WifiReserveFreeHeap == 5120, "the reserve is %u B", unsigned(WifiReserveFreeHeap));
   CHECK(smalltv::FetchFreeHeap == WifiReserveFreeHeap + kMeasuredFetchCost, "FetchFreeHeap is %u B, the reserve and the measured cost make %u B",
         unsigned(smalltv::FetchFreeHeap), unsigned(WifiReserveFreeHeap + kMeasuredFetchCost));
   CHECK(smalltv::FetchFreeHeap == kFloor, "FetchFreeHeap is %u B, expected %u B", unsigned(smalltv::FetchFreeHeap), unsigned(kFloor));
+  CHECK(smalltv::UrlFillRoom == 217, "UrlFillRoom is %u B, expected 217 B", unsigned(smalltv::UrlFillRoom));
+  CHECK(smalltv::FetchFreeHeap + smalltv::UrlFillRoom == 8457, "a source with a location URL needs %u B, expected 8457 B",
+        unsigned(smalltv::FetchFreeHeap + smalltv::UrlFillRoom));
   // The block limit and the parse limit are not changed by the measurement (see the report).
   CHECK(smalltv::FetchLargestBlock == 1536 && smalltv::FetchParseHeap == 2048, "block %u B, parse %u B", unsigned(smalltv::FetchLargestBlock),
         unsigned(smalltv::FetchParseHeap));
