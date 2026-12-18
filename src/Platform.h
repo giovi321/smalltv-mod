@@ -134,9 +134,9 @@ using TlsSession = BearSSL::Session;
 //    the first handshake stores its params; later connects to the same server
 //    resume without the costly ECDHE/RSA math (cash.ch resumes for ~23 h).
 //  - cheapCiphers: offer ONLY the old static-RSA suites. Hosts that accept them
-//    (Yahoo, raw.githubusercontent.com) then skip ECDHE entirely, keeping those
-//    handshakes as light as the old BASIC build. Only cash.ch, which needs
-//    ECDHE, is left on the full (heavy) suite list.
+//    (raw.githubusercontent.com) then skip ECDHE entirely, keeping those
+//    handshakes as light as the old BASIC build. cash.ch and Yahoo, which need
+//    ECDHE (#239), are left on the full (heavy) suite list.
 // cash.ch honors MFLN so 512/512 keeps the whole TLS footprint small.
 static inline SecureClient* platformMakeSecureClient(uint16_t rxBuf,
                                                      TlsSession* session = nullptr,
