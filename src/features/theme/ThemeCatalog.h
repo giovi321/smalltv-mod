@@ -96,11 +96,13 @@ inline SelectVerdict selectVerdict(Source& source, const char* id, std::string& 
 // then reads that instead of loading each package again next to the running
 // theme (issue #30). One file, not one per theme: on the ESP8266 every file
 // takes at least one 8 KB block of storage. An entry is trusted only for a
-// package of exactly the size it records and for the same MetaRevision. Bump
-// MetaRevision whenever Package::load() (and so Package::validate(), which
-// answers as load() does: tests/theme/test_validate_parity.cpp) starts rejecting
-// something it used to accept, so packages checked by an older firmware are
-// validated again instead of keeping their old result.
+// package of exactly the size it records, for the same MetaRevision, and with
+// the list of hosts ("loc", which only a firmware that knows the device
+// location writes). Bump MetaRevision whenever Package::load() (and so
+// Package::validate(), which answers as load() does:
+// tests/theme/test_validate_parity.cpp) starts rejecting something it used to
+// accept, so packages checked by an older firmware are validated again instead
+// of keeping their old result.
 constexpr int MetaRevision = 1;
 // The longest line the limits below allow is about 600 bytes (a name made of
 // quotes doubles in JSON); a longer one is skipped unread.
@@ -117,10 +119,12 @@ inline std::string themeIndexLine(const InstalledTheme& entry) {
   doc["name"] = entry.name;
   doc["author"] = entry.author;
   doc["version"] = entry.version;
-  // Only a theme that sends the device location has the two keys; the switch is written only
-  // with hosts to show (the user switched on what was listed).
+  // The hosts the theme sends the device location to, on every line: an empty list for a theme that sends
+  // nothing. The list is what tells this line from one that 3.18.0 or older wrote again (they write the same
+  // revision and no list, every time they install or delete a theme) and from one of 3.19.0, which writes no
+  // list for a theme without hosts: the reader does not trust a line without the list (see fill()). The switch is written only with hosts to show (the user switched on what was listed).
+  JsonArray loc = doc["loc"].to<JsonArray>();
   if (!entry.hosts.empty()) {
-    JsonArray loc = doc["loc"].to<JsonArray>();
     for (size_t at = 0; at <= entry.hosts.size();) {
       size_t end = entry.hosts.find(',', at);
       if (end == std::string::npos) end = entry.hosts.size();
@@ -238,18 +242,22 @@ class ThemeIndexReader {
     entry.bytes = root["bytes"].as<uint32_t>();
     // The hosts the theme sends the location to: a list of at most MaxDataSources names of at most
     // MaxLocationHost bytes, none empty and none with a comma (a validated theme has such hosts);
-    // anything else makes the line unusable, so the package is read again. A line of an older
-    // firmware has no list, and no switch.
+    // anything else makes the line unusable, so the package is read again. A line without the list was
+    // written by 3.18.0 or older, or by 3.19.0 for a theme without hosts, with the same revision. 3.18.0 and
+    // older refuse a theme with a location source, so nobody installs one there; but a theme installed with
+    // 3.19.0 loses its hosts when an older firmware runs later and installs or deletes any theme (it writes
+    // every line again, without them). The line alone cannot tell the two cases apart, so it is unusable
+    // too: the package is read once and the line is written with its hosts. (Not a new MetaRevision: that
+    // would drop the switch of every line 3.19.0 wrote already, and share a counter with whatever else bumps
+    // it.) An empty list is a theme with no hosts.
     JsonVariantConst loc = root["loc"];
-    if (!loc.isNull()) {
-      if (!loc.is<JsonArrayConst>()) return false;
-      size_t count = 0;
-      for (JsonVariantConst host : loc.as<JsonArrayConst>()) {
-        const char* name = host.as<const char*>();
-        if (!name || !*name || strlen(name) > MaxLocationHost || strchr(name, ',') || ++count > MaxDataSources) return false;
-        if (!entry.hosts.empty()) entry.hosts += ',';
-        entry.hosts += name;
-      }
+    if (!loc.is<JsonArrayConst>()) return false;
+    size_t count = 0;
+    for (JsonVariantConst host : loc.as<JsonArrayConst>()) {
+      const char* name = host.as<const char*>();
+      if (!name || !*name || strlen(name) > MaxLocationHost || strchr(name, ',') || ++count > MaxDataSources) return false;
+      if (!entry.hosts.empty()) entry.hosts += ',';
+      entry.hosts += name;
     }
     entry.consent = !entry.hosts.empty() && root["ok"].is<bool>() && root["ok"].as<bool>();
     entry.valid = true;
@@ -330,6 +338,56 @@ inline GrantVerdict grantVerdict(Source& source, const char* id, const char* sho
   found.bytes = source.size();
   found.valid = true;
   return GrantVerdict::Ok;
+}
+// What the list's check of a package keeps while the package is read: the summary of the theme and the text of a
+// refusal. They are taken from the heap (one block, with the nothrow new) and not kept in the frame of the check,
+// which sits above Package::validate() on the 4 KB loop stack (see inspectListed()).
+struct ListedCheck {
+  ThemeSummary summary;
+  std::string error;
+};
+// What the check puts into the row, whatever it found. (The pointers may be the row's own fields: set() puts the new text
+// together before the old one goes.)
+inline void fillListed(ListedTheme& row, const char* id, const char* name, const char* author, const char* version, const char* hosts,
+                       const char* error, bool valid) {
+  row.set(id, name, author, version, error);
+  row.setHosts(hosts);
+  row.valid = valid;
+}
+// The check of GET /api/themes for a package its index has no line for (the first list after an update, a package
+// that was put on the device by other means): what inspectInstalledTheme() finds (the same Package::validate(), the
+// same verdict and the same texts), put into `row`, which the list made from the directory (the ID in every field, and the
+// size, which stays). True when the package is valid. A package that could not be read for lack of memory is a row
+// with a text that isMemoryError() knows, and no index line is written for it, so it is checked again at the next
+// list (UP26): never a package that is invalid for no reason, and never one that sends no location.
+// Not inspectInstalledTheme() itself: its entry (five strings and more, about 150 B) next to the reader in a frame of
+// the list left 368 bytes of the loop stack on a device (1,104 bytes were free before the list, which checked 6 packages
+// because the lines of its index had no hosts); the grant had the same case (grantVerdict(),
+// tests/theme/check_grant_stack.sh holds both to the select's depth). The summary and the error text are taken from the
+// heap with the nothrow new (the core has no exceptions: a plain new that fails restarts the device); a refusal of the
+// heap is the row of a package that could not be checked.
+inline bool inspectListed(Source& source, ListedTheme& row) {
+  const char* id = row.id();
+  if (!validId(id)) {
+    fillListed(row, id, id, "", "", "", "Invalid installed filename", false);
+    return false;
+  }
+  std::unique_ptr<ListedCheck> check(new (std::nothrow) ListedCheck);
+  if (!check) {
+    fillListed(row, id, id, "", "", "", "Not enough memory to check this package now (NoMemory)", false);
+    return false;
+  }
+  Package package(source);
+  if (!package.validate(check->summary, check->error)) {
+    fillListed(row, id, id, "", "", "", check->error.c_str(), false);
+    return false;
+  }
+  if (check->summary.id != id) {
+    fillListed(row, id, id, "", "", "", "Theme ID does not match installed filename", false);
+    return false;
+  }
+  fillListed(row, id, check->summary.name.c_str(), check->summary.author.c_str(), check->summary.version.c_str(), check->summary.hosts.c_str(), "", true);
+  return true;
 }
 namespace listing = jsonout;   // raw(), text() and number(), shared with the status reply
 // The reply of GET /api/themes, written straight to `to` in pieces of

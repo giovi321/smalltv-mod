@@ -402,20 +402,36 @@ __attribute__((noinline)) uint32_t fillFromIndex(Listing& list, bool& rewrite) {
   }
   return listed;
 }
+// Opens the file of an installed package. A function of its own: the strings that put the path together are then not in
+// the frame of inspectInto(), which is on the loop stack for as long as the package is read.
+__attribute__((noinline)) void openInstalled(ThemeFile& file, const char* id) { file.open("/themes/" + String(id) + ".stheme"); }
 // Fills a listed package from the package itself, the way a selection
-// checks it. True when it is valid.
+// checks it (inspectListed()). True when it is valid. Only the file is in
+// this frame: the rest of the check is in inspectListed()'s, and its
+// answer goes straight into the listed package.
 __attribute__((noinline)) bool inspectInto(smalltv::ListedTheme& t) {
-  String id = t.id();
-  smalltv::InstalledTheme info;
-  {
-    ThemeFile file;
-    file.open("/themes/" + id + ".stheme");
-    info = smalltv::inspectInstalledTheme(file, id.c_str());
+  ThemeFile file;
+  openInstalled(file, t.id());
+  return smalltv::inspectListed(file, t);
+}
+// The packages on the device, from the directory alone: each one's id and size; the other fields as a package that
+// does not load has them, until something better is known. A function of its own, so that the directory walk (two
+// files and three strings) is not in the frame of listThemes(), under the check of every package.
+__attribute__((noinline)) void listPackages(Listing& list) {
+  File dir = LittleFS.open("/themes", "r");
+  for (File entry = dir.openNextFile(); entry && list.size() < MaxThemes; entry = dir.openNextFile()) {
+    String name = entry.name();
+    if (entry.isDirectory() || !name.endsWith(".stheme")) continue;
+    int slash = name.lastIndexOf('/');
+    if (slash >= 0) name = name.substring(slash + 1);
+    String id = name.substring(0, name.length() - 7);
+    if (!smalltv::validId(id.c_str())) continue;
+    smalltv::ListedTheme& t = list.emplace_back();
+    t.set(id.c_str(), id.c_str(), "", "", "");
+    t.bytes = entry.size();
+    yield();
   }
-  t.set(id.c_str(), info.name.c_str(), info.author.c_str(), info.version.c_str(), info.error.c_str());
-  t.setHosts(info.hosts.c_str());
-  t.valid = info.valid;
-  return info.valid;
+  dir.close();
 }
 // The index from a listing: one line per valid package.
 __attribute__((noinline)) void writeIndex(const Listing& list) {
@@ -495,7 +511,7 @@ __attribute__((noinline)) void sendList(const Listing& list, const String& error
 // GET /api/themes: every installed package's metadata and validity, without
 // requiring any of them to be the currently active theme. A package with a
 // matching line in the index (written at install, see ThemeIndexReader) is
-// listed from it; any other one goes through inspectInstalledTheme(), the
+// listed from it; any other one goes through inspectListed(), which asks the
 // same validator a selection would use, so an invalid or corrupt package
 // still gets listed (with its error), just not selectable. When that finds a
 // valid package, or the index has a line that matches no package, the index
@@ -507,23 +523,8 @@ void listThemes() {
   const size_t storage = freeBytes();
   Listing list;
   list.reserve(MaxThemes);
-  // First each package's id and size, from the directory alone; the other
-  // fields as inspectInstalledTheme() gives them for a package that does not
-  // load, until something better is known.
-  File dir = LittleFS.open("/themes", "r");
-  for (File entry = dir.openNextFile(); entry && list.size() < MaxThemes; entry = dir.openNextFile()) {
-    String name = entry.name();
-    if (entry.isDirectory() || !name.endsWith(".stheme")) continue;
-    int slash = name.lastIndexOf('/');
-    if (slash >= 0) name = name.substring(slash + 1);
-    String id = name.substring(0, name.length() - 7);
-    if (!smalltv::validId(id.c_str())) continue;
-    smalltv::ListedTheme& t = list.emplace_back();
-    t.set(id.c_str(), id.c_str(), "", "", "");
-    t.bytes = entry.size();
-    yield();
-  }
-  dir.close();
+  // First each package's id and size, from the directory alone.
+  listPackages(list);
   // Then the index; any package it does not cover is inspected. Inspecting
   // a package parses it; before the first one that needs it, free the
   // running theme (issue #30, UP26). Its error is already copied above.

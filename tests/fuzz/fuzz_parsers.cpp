@@ -173,6 +173,20 @@ void fuzzPackage(const Bytes& input, uint64_t seed) {
       abort();
     }
   }
+  // The list's own check (inspectListed(): the summary on the heap, the answer put into the listed row) says what
+  // inspectInstalledTheme() says, field by field, whatever the package holds.
+  {
+    source.reads = 0;
+    ListedTheme row;
+    row.set(id.c_str(), id.c_str(), "", "", "");
+    row.bytes = 31;
+    const bool ok = inspectListed(source, row);
+    if (ok != inspected.valid || row.valid != inspected.valid || row.bytes != 31 || row.consent) abort();
+    if (std::string(row.id()) != id || std::string(row.name()) != inspected.name || std::string(row.author()) != inspected.author ||
+        std::string(row.version()) != inspected.version || std::string(row.error()) != inspected.error || std::string(row.hosts()) != inspected.hosts)
+      abort();
+    if (isMemoryError(row.error()) != inspected.unchecked) abort();
+  }
 }
 
 struct NoAssets : Assets {

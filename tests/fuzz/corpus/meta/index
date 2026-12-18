@@ -1,2 +1,2 @@
-{"revision":1,"id":"pixel-room","bytes":1234,"name":"Pixel Room","author":"Example","version":"1.0"}
-{"revision":1,"id":"live-status","bytes":56789,"name":"Live \"Status\"","author":"Example","version":"2"}
+{"revision":1,"id":"pixel-room","bytes":1234,"name":"Pixel Room","author":"Example","version":"1.0","loc":[]}
+{"revision":1,"id":"live-status","bytes":56789,"name":"Live \"Status\"","author":"Example","version":"2","loc":["api.example","feed.example"],"ok":true}
