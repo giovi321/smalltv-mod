@@ -492,7 +492,7 @@ enum ParseKind : uint8_t { PARSE_WEBHOOK, PARSE_YAHOO, PARSE_CASH_QUOTE, PARSE_C
 // session resumes the rest (cash.ch for ~23 h).
 static TlsSession g_cashSession;
 // An ECDHE handshake needs this much in one block, on top of the TLS gate
-// (cash.ch's check from before the gate, kept, and now Yahoo's too).
+// (cash.ch's check from before the gate, kept).
 static const uint32_t ECDHE_LARGEST_BLOCK = 16000;
 // Yahoo keeps the session ID of the last handshake: later fetches resume
 // instead of repeating the key exchange.
@@ -565,7 +565,7 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
     // Per-source TLS shaping (ESP8266; the ESP32 ignores the hints):
     //  - cash.ch and Yahoo: must do ECDHE (#239 for Yahoo). Keep it cheap: 512 B
     //    buffers where the host honours MFLN, and session resumption. The full
-    //    cipher list (default) is left on, and the heap needs a 16 KB block.
+    //    cipher list (default) is left on. cash.ch's fetch needs a 16 KB block.
     //  - GitHub / webhook: forced to the cheap static-RSA suites, so those
     //    handshakes stay as light as the old BASIC build.
     // Every source passes the TLS gate first: total heap and largest block,
@@ -584,7 +584,10 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
       rx = (kind == PARSE_GITHUB) ? GH_QUOTES_RXBUF
          : (kind == PARSE_YAHOO)  ? yahooRxGuess() : 2048;
       const bool yahoo = (kind == PARSE_YAHOO);
-      const uint32_t block = yahoo ? ECDHE_LARGEST_BLOCK : TLS_LARGEST_BLOCK;
+      // Yahoo's ECDHE handshake (an ECDSA certificate) is asked for the usual
+      // TLS block, not cash.ch's 16 KB: the standard image with a theme keeps
+      // about 13.8 KB at most, so 16 KB skipped every Yahoo fetch (#239).
+      const uint32_t block = TLS_LARGEST_BLOCK;
       if (!tlsHeapReady(rx, block)) { d.lowHeap = true; return false; }
       if (yahoo) {
         // The MFLN probe opens a connection of its own, so it runs only once
