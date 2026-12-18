@@ -434,6 +434,8 @@ bool writeThemeList(const char* selected, const char* error, uint32_t freeBytes,
 }
 // Install and delete rewrite the index through a copy: every usable entry
 // except the one for `id`, then `added` if given. False if a write fails.
+// A line without `loc` (from 3.19.0 or older) is not usable, so a copy before
+// the first list drops it; that list checks the package and writes it again.
 // A change of the user's switch is the same copy: the line of `consentId` (if there is one, with
 // hosts to show) is written with the switch `consent`, the others as they are. With `allOff` every line
 // is written with the switch off (a factory reset).

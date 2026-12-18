@@ -646,7 +646,9 @@ void setLocationConsent() {
   if (!requestId(id, &allow, &shown)) return;
   if (!allow) {
     g_themeMode.locationConsent().set(id.c_str(), false);
-    if (!updateIndex("", nullptr, id.c_str(), false)) {   // no line is dropped; this one is written without the switch
+    // The copy keeps every usable line, and this one is written without the switch. A line without `loc`
+    // (from 3.19.0 or older) is not usable, so it is dropped here; the next list writes it again.
+    if (!updateIndex("", nullptr, id.c_str(), false)) {
       reply(500, F("The switch is off, but it could not be saved"));
       return;
     }
