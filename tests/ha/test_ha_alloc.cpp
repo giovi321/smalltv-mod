@@ -285,6 +285,37 @@ static void testBeginBeforeStore() {
   CHECK(liveBlocks() == 0, "begin first: store given back");
 }
 
+// A colour is exactly "#RRGGBB". strtol used to take white space, a sign and "0x"
+// too, so "#-00001" drew white (#243). A bad bg keeps black; a bad c drops the primitive.
+static void testColors() {
+  Settings s; s.setDefaults();
+  mqttBegin(s);
+  boot(s, "", false);
+  CHECK(haScreensAlloc(), "colors: store taken");
+  haScreensBegin();
+  static const struct { const char* c; bool ok; uint16_t rgb; } kCases[] = {
+    {"#FFFFFF", true, 0xFFFF}, {"#00ff00", true, 0x07E0}, {"#123456", true, 0x11AA},
+    {"#-00001", false, 0}, {"# 12345", false, 0}, {"#0x1234", false, 0},
+    {"#+12345", false, 0}, {"#12345G", false, 0}, {"#1234", false, 0}, {"123456", false, 0},
+  };
+  for (const auto& k : kCases) {
+    char json[160];
+    snprintf(json, sizeof(json),
+             "{\"bg\":\"%s\",\"draw\":[{\"t\":\"rect\",\"x\":0,\"y\":0,\"w\":4,\"h\":4,"
+             "\"c\":\"%s\"}]}", k.c, k.c);
+    haScreensApply("color", (const uint8_t*)json, strlen(json));
+    const HaScreen* sc = haScreenAt(0);
+    CHECK(sc != nullptr, "colors: %s stored a screen", k.c);
+    if (!sc) continue;
+    CHECK(sc->bg == k.rgb, "colors: bg %s gave 0x%04X, expected 0x%04X", k.c, sc->bg, k.rgb);
+    CHECK(sc->primCount == (k.ok ? 1 : 0), "colors: c %s kept %u primitives", k.c, sc->primCount);
+    if (k.ok && sc->primCount)
+      CHECK(sc->prims[0].color == k.rgb, "colors: c %s gave 0x%04X", k.c, sc->prims[0].color);
+  }
+  haScreensFree();
+  CHECK(liveBlocks() == 0, "colors: store given back");
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);   // a crash must not swallow the lines before it
   testOff();
@@ -296,6 +327,7 @@ int main() {
   testClientWithoutStore();
   testRetryAfterFailure();
   testBeginBeforeStore();
+  testColors();
   if (g_failed) {
     printf("ha alloc tests: %d of %d checks FAILED\n", g_failed, g_checks);
     return 1;
