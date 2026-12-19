@@ -95,7 +95,9 @@ void noteFetch(Outcome outcome) { g_fetchStats.note(static_cast<int>(outcome)); 
 // The request and the parse in one call: the reply goes from the socket
 // straight into the filtered parse (readDataValues), so it is never held as a
 // string. The network objects stay alive for the parse; they hold the heap
-// FetchFreeHeap guesses at, and the parse takes at most DataParseBudget more.
+// FetchMeasuredCost counts (the largest real fetch measured took 3,120 B in all,
+// the parse included; a reply of 2,048 B took 4,392 B, so it can go about 1.3 KB
+// into the reserve), and the parse takes at most DataParseBudget of that.
 __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   if (request.cancelled()) return Outcome::Failed;
   Deadline deadline(request);

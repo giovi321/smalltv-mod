@@ -1713,6 +1713,7 @@ int main() {
   testNoLocationMakesNoRequest();
   testAPlainSourceIsNeverFilled();
   testALocationFetchRefusedByTheClientIsNotNoted();
+  testARefusedSourceIsAskedAgainOnTheBackoffNotInATightLoop();
   testNoConsentMakesNoRequest();
   testNoConsentIsSaidBeforeNoLocation();
   testTheConsentOfAnotherThemeIsNotThisThemes();
