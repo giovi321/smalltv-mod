@@ -67,6 +67,7 @@ The seven `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0
 | `WITH_USAGE=0` | The Claude usage meter and its mascot | 768 B |
 | `WITH_NOTIFY=0` | Notification overlays | 824 B |
 | `WITH_RAIN=0` | The rain radar | not measured |
+| `WITH_CALENDAR=0` | The calendar screen | not measured |
 
 Each figure is one flag measured on its own against the standard build of its time. The `WITH_TICKER=0` and `WITH_NOTIFY=0` figures were measured again on 3.15.3 with the ticker's prices and the notification items on the heap (46,404 B standard build against 45,756 B and 45,576 B). `WITH_TICKER=0` was 3,360 B with the prices still static (49,344 B against 45,984 B), and `WITH_NOTIFY=0` was 1,044 B with the items still static (49,344 B against 48,300 B). The other figures date from 3.12.0 (48,288 B standard build) and were not measured again. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: on 3.12.0 the three flags of the lean image saved 7,232 B one by one, and lean saved 7,240 B (on 3.15.3 lean saves 7,660 B). The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
 

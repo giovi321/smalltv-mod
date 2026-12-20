@@ -74,19 +74,26 @@ void* operator new(size_t n) {
 }
 void operator delete(void* p) noexcept { free(p); }
 void operator delete(void* p, size_t) noexcept { free(p); }
+// The core's nothrow forms: null when malloc says no, no abort (the summary of the list's check, as the grant's, is taken with them).
+void* operator new(size_t n, const std::nothrow_t&) noexcept { return malloc(n); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { free(p); }
 
 // What a child reports, as its exit code.
 // WrongHosts: the check said the package is fine but kept other hosts than its location sources give, "" for a package that has
 // some above all (a theme with hosts reported as a theme without: the switch for the location would not be offered).
 enum Outcome { Accepted = 10, MemoryRefusal = 11, OtherRefusal = 12, WrongId = 13, WrongHosts = 14, Aborted = 77 };
-// Select and Inspect are the two catalog functions; Check is Package::validate() itself, whose summary also holds the hosts;
-// Load is the comparison.
-enum Which { Select, Inspect, Load, Check };
-static const int Kinds = 4;
-static const char* nameOf(Which which) { return which == Select ? "select" : which == Inspect ? "list" : which == Check ? "validate" : "load"; }
+// Select and Inspect are two catalog functions (Inspect is inspectInstalledTheme(), the one the delete uses); Listed is
+// inspectListed(), the one the list uses (the row it fills is the list's row); Check is Package::validate() itself, whose
+// summary also holds the hosts; Load is the comparison.
+enum Which { Select, Inspect, Load, Check, Listed };
+static const int Kinds = 5;
+static const char* nameOf(Which which) {
+  return which == Select ? "select" : which == Inspect ? "delete" : which == Check ? "validate" : which == Listed ? "list" : "load";
+}
 // The hosts of the package under test as its load gives them (locationHosts() of the theme), set before a call.
 static std::string expectedHosts;
 static size_t hostsAllocations = 0;   // the failure points of one locationHosts() call for it (see main())
+static size_t rowAllocations = 0;     // the failure points of filling the list's row (set(), setHosts()) for it (see main())
 
 static int answer(Which which, cases::MemSource& source, const std::string& id) {
   std::string error;
@@ -103,6 +110,16 @@ static int answer(Which which, cases::MemSource& source, const std::string& id) 
     InstalledTheme entry = inspectInstalledTheme(source, id);
     if (entry.valid) return entry.hosts == expectedHosts ? Accepted : WrongHosts;
     return entry.unchecked && isMemoryError(entry.error) ? MemoryRefusal : OtherRefusal;
+  }
+  if (which == Listed) {
+    // The row as the list makes it from the directory (not a failure point: it is there before the check), and the check.
+    ListedTheme row;
+    const bool was = counting;
+    counting = false;
+    row.set(id.c_str(), id.c_str(), "", "", "");
+    counting = was;
+    if (inspectListed(source, row)) return row.valid && std::string(row.id()) == id && std::string(row.hosts()) == expectedHosts ? Accepted : WrongHosts;
+    return !row.valid && isMemoryError(row.error()) ? MemoryRefusal : OtherRefusal;
   }
   if (which == Check) {
     Package package(source);
@@ -176,10 +193,21 @@ int main(int argc, char** argv) {
       { const std::string hosts = locationHosts(theme); }
       counting = false;
       hostsAllocations = allocations;
+      // How many allocations filling the list's row takes on its own (the other thing the list's check has that validate() has not:
+      // set() and setHosts() put the text of the row together in a new string each).
+      ListedTheme row;
+      row.set(id.c_str(), id.c_str(), "", "", "");
+      allocations = 0;
+      failAt = 0;
+      counting = true;
+      row.set(id.c_str(), "name", "author", "version", "");
+      row.setHosts(expectedHosts.c_str());
+      counting = false;
+      rowAllocations = allocations;
     }
     ++packages;
-    size_t calls[Kinds] = {0, 0, 0, 0}, aborted[Kinds] = {0, 0, 0, 0}, memory[Kinds] = {0, 0, 0, 0}, accepted[Kinds] = {0, 0, 0, 0}, died[Kinds] = {0, 0, 0, 0};
-    for (Which which : {Select, Inspect, Load, Check}) {
+    size_t calls[Kinds] = {0, 0, 0, 0, 0}, aborted[Kinds] = {0, 0, 0, 0, 0}, memory[Kinds] = {0, 0, 0, 0, 0}, accepted[Kinds] = {0, 0, 0, 0, 0}, died[Kinds] = {0, 0, 0, 0, 0};
+    for (Which which : {Select, Inspect, Load, Check, Listed}) {
       // The number of allocations of one call with all the memory there is, and its answer.
       allocations = 0;
       failAt = 0;
@@ -201,15 +229,16 @@ int main(int argc, char** argv) {
                      : code == WrongHosts ? "accepted, with other hosts than its location sources give" : "?");
       }
     }
-    printf("%-34s select: %4zu allocations, %4zu memory error, %4zu abort, %3zu accepted, %3zu killed | list: %4zu, %4zu, %4zu, %3zu, %3zu | load (for comparison): %4zu, %4zu, %4zu, %3zu, %3zu\n",
+    printf("%-34s select: %4zu allocations, %4zu memory error, %4zu abort, %3zu accepted, %3zu killed | delete: %4zu, %4zu, %4zu, %3zu, %3zu | load (for comparison): %4zu, %4zu, %4zu, %3zu, %3zu\n",
            strrchr(argv[i], '/') ? strrchr(argv[i], '/') + 1 : argv[i], calls[Select], memory[Select], aborted[Select], accepted[Select], died[Select], calls[Inspect],
            memory[Inspect], aborted[Inspect], accepted[Inspect], died[Inspect], calls[Load], memory[Load], aborted[Load], accepted[Load], died[Load]);
+    printf("%-34s list: %4zu allocations, %4zu memory error, %4zu abort, %3zu accepted, %3zu killed\n", "", calls[Listed], memory[Listed], aborted[Listed], accepted[Listed], died[Listed]);
     // validate() with its summary (hosts '%s'): what a failing allocation of the hosts string does. A failed operator new is a
     // restart, as everywhere else in the check; what the check must never do is answer with other hosts (WrongHosts, above).
     printf("%-34s validate with its hosts ('%s'): %4zu allocations, %4zu memory error, %4zu abort, %3zu accepted, %3zu killed\n", "", expectedHosts.c_str(), calls[Check],
            memory[Check], aborted[Check], accepted[Check], died[Check]);
     // The outcomes are all there is: nothing was called invalid, no wrong ID, no other hosts (checked above, as they happen).
-    for (Which which : {Select, Inspect, Load, Check})
+    for (Which which : {Select, Inspect, Load, Check, Listed})
       CHECK(memory[which] + aborted[which] + accepted[which] + died[which] == calls[which], "%s: the outcomes do not add up", argv[i]);
     // The check is no worse a place to run out of memory than the load it stands for: it makes no more allocations,
     // and not more of them end in a restart (an operator new that fails). No allocation ends in a signal, for any of
@@ -223,16 +252,27 @@ int main(int argc, char** argv) {
     CHECK(aborted[Select] <= aborted[Load] + extra, "%s: %zu allocations of validate abort when they fail, %zu of load (and %zu for the hosts)", argv[i],
           aborted[Select], aborted[Load], extra);
     CHECK(died[Select] <= died[Load], "%s: %zu allocations of validate end in a crash when they fail, %zu of load", argv[i], died[Select], died[Load]);
-    CHECK(died[Inspect] <= died[Load] && aborted[Inspect] <= aborted[Load] + listExtra, "%s: the list check is worse than load (%zu aborts, load %zu, and %zu for the hosts)",
+    CHECK(died[Inspect] <= died[Load] && aborted[Inspect] <= aborted[Load] + listExtra, "%s: the delete's check is worse than load (%zu aborts, load %zu, and %zu for the hosts)",
           argv[i], aborted[Inspect], aborted[Load], listExtra);
-    printf("%-34s the hosts cost validate %zu allocations (list %zu), of which every one that fails is a restart: validate %+d, list %+d aborts against load\n", "", extra,
-           listExtra, int(aborted[Select]) - int(aborted[Load]), int(aborted[Inspect]) - int(aborted[Load]));
-    // No failure point of any of the three ends in a signal (a real bug if one does: stop and trace it).
-    for (Which which : {Select, Inspect, Load, Check})
+    // The list's check has what validate() has, and the filling of the row (rowAllocations: a restart when one fails, like
+    // the strings of the entry that inspectInstalledTheme() builds). Its summary is the one allocation that is not a restart: the
+    // nothrow new answers null, and the row then says the package could not be checked (a memory error, counted in memory[]).
+    CHECK(died[Listed] <= died[Load] && aborted[Listed] <= aborted[Load] + extra + rowAllocations,
+          "%s: the list's check is worse than load (%zu aborts, load %zu, and %zu for the hosts, %zu for the row)", argv[i], aborted[Listed], aborted[Load], extra, rowAllocations);
+    CHECK(calls[Listed] <= calls[Load] + extra + rowAllocations + 1, "%s: the list's check makes %zu allocations, load %zu (and %zu for the hosts, %zu for the row, 1 for the summary)",
+          argv[i], calls[Listed], calls[Load], extra, rowAllocations);
+    printf("%-34s the hosts cost validate %zu allocations (delete %zu, list %zu, the row %zu), of which every one that fails is a restart: validate %+d, delete %+d, list %+d aborts against load\n", "",
+           extra, listExtra, extra + rowAllocations, rowAllocations, int(aborted[Select]) - int(aborted[Load]), int(aborted[Inspect]) - int(aborted[Load]),
+           int(aborted[Listed]) - int(aborted[Load]));
+    // No failure point of any of them ends in a signal (a real bug if one does: stop and trace it).
+    for (Which which : {Select, Inspect, Load, Check, Listed})
       CHECK(died[which] == 0, "%s, %s: %zu of %zu failing allocations end in a signal", argv[i], nameOf(which), died[which], calls[which]);
     // And every other failed allocation of the check is a memory error that isMemoryError() knows (select answers 503,
     // the list marks the theme unchecked), or leaves the answer right: memory[] counts exactly those.
-    CHECK(memory[Select] > 0 && memory[Inspect] > 0, "%s: no allocation gave a memory error", argv[i]);
+    CHECK(memory[Select] > 0 && memory[Inspect] > 0 && memory[Listed] > 0, "%s: no allocation gave a memory error", argv[i]);
+    // The one failed allocation of the list's own that is no restart (the summary): exactly one point gives the memory error of
+    // the row, of the ones that are not the parser's: the row says it could not be checked, and is never invalid.
+    CHECK(memory[Listed] >= memory[Select], "%s: the list's check gives fewer memory errors (%zu) than the select (%zu)", argv[i], memory[Listed], memory[Select]);
   }
   CHECK(packages > 0, "no package given");
   printf("validate out of memory: %zu packages, %d failures\n", packages, failures);
