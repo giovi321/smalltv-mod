@@ -487,18 +487,19 @@ __attribute__((noinline)) static bool parseCashChart(const Settings& s, StockDat
 // ---- one HTTP(S) GET + parse ----------------------------------------------
 enum ParseKind : uint8_t { PARSE_WEBHOOK, PARSE_YAHOO, PARSE_CASH_QUOTE, PARSE_CASH_CHART, PARSE_GITHUB };
 
-// cash.ch is the only host we let negotiate ECDHE, and only the first handshake
-// pays for it: this session resumes the rest for ~23 h.
+// cash.ch and Yahoo negotiate ECDHE (Yahoo refuses every static-RSA suite
+// since December 2026, #239), and only the first handshake pays for it: the
+// session resumes the rest (cash.ch for ~23 h).
 static TlsSession g_cashSession;
-// cash.ch's ECDHE handshake needs this much in one block, on top of the TLS
-// gate (the check it had before the gate, kept).
-static const uint32_t CASH_LARGEST_BLOCK = 16000;
+// An ECDHE handshake needs this much in one block, on top of the TLS gate
+// (cash.ch's check from before the gate, kept).
+static const uint32_t ECDHE_LARGEST_BLOCK = 16000;
 // Yahoo keeps the session ID of the last handshake: later fetches resume
-// instead of repeating the RSA key exchange.
+// instead of repeating the key exchange.
 static TlsSession g_yahooSession;
 
-// Yahoo's receive buffer. Yahoo honours TLS max_fragment_length with the
-// static-RSA suites, so 512 B is enough (1.5 KB less heap per handshake than
+// Yahoo's receive buffer. Yahoo honours TLS max_fragment_length with ECDHE,
+// so 512 B is enough (1.5 KB less heap per handshake than
 // 2048). Probed like OtaUpdate.cpp's probeMfln(): a host that does not accept
 // 512 gets the old 2048. The ESP32 ignores the size.
 //  - A no is asked again up to three times in a row, since a probe also fails
@@ -562,10 +563,11 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   uint16_t rx = 0;
   if (https) {
     // Per-source TLS shaping (ESP8266; the ESP32 ignores the hints):
-    //  - cash.ch: must do ECDHE. Keep it cheap — 512 B buffers (it honors MFLN)
-    //    and session resumption. The full cipher list (default) is left on.
-    //  - Yahoo / GitHub / webhook: forced to the cheap static-RSA suites, so
-    //    those handshakes stay as light as the old BASIC build.
+    //  - cash.ch and Yahoo: must do ECDHE (#239 for Yahoo). Keep it cheap: 512 B
+    //    buffers where the host honours MFLN, and session resumption. The full
+    //    cipher list (default) is left on. cash.ch's fetch needs a 16 KB block.
+    //  - GitHub / webhook: forced to the cheap static-RSA suites, so those
+    //    handshakes stay as light as the old BASIC build.
     // Every source passes the TLS gate first: total heap and largest block,
     // with room left for the Wi-Fi SDK (TlsGate.h). Short: skipped like any
     // failed fetch, retried on the backoff, and shown as "not enough memory
@@ -574,23 +576,28 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
       // The ECDHE math also needs a large CONTIGUOUS block, so a fragmented
       // heap skips the fetch instead of crashing inside the handshake.
       rx = 512;
-      if (!tlsHeapReady(rx, CASH_LARGEST_BLOCK)) { d.lowHeap = true; return false; }
+      if (!tlsHeapReady(rx, ECDHE_LARGEST_BLOCK)) { d.lowHeap = true; return false; }
       client.reset(platformMakeSecureClient(rx, &g_cashSession, 512, /*cheapCiphers=*/false));
     } else {
       // raw.githubusercontent.com sends a ~4 KB cert record and won't negotiate
       // MFLN, so it needs a bigger receive buffer than Yahoo's small records.
       rx = (kind == PARSE_GITHUB) ? GH_QUOTES_RXBUF
          : (kind == PARSE_YAHOO)  ? yahooRxGuess() : 2048;
-      if (!tlsHeapReady(rx)) { d.lowHeap = true; return false; }
-      if (kind == PARSE_YAHOO) {
+      const bool yahoo = (kind == PARSE_YAHOO);
+      // Yahoo's ECDHE handshake (an ECDSA certificate) is asked for the usual
+      // TLS block, not cash.ch's 16 KB: the standard image with a theme keeps
+      // about 13.8 KB at most, so 16 KB skipped every Yahoo fetch (#239).
+      const uint32_t block = TLS_LARGEST_BLOCK;
+      if (!tlsHeapReady(rx, block)) { d.lowHeap = true; return false; }
+      if (yahoo) {
         // The MFLN probe opens a connection of its own, so it runs only once
         // the gate has passed; a no means 2048, checked again.
         const uint16_t probed = yahooRxBuf();
-        if (probed > rx && !tlsHeapReady(probed)) { d.lowHeap = true; return false; }
+        if (probed > rx && !tlsHeapReady(probed, block)) { d.lowHeap = true; return false; }
         rx = probed;
       }
-      client.reset(platformMakeSecureClient(rx, (kind == PARSE_YAHOO) ? &g_yahooSession : nullptr,
-                                            512, /*cheapCiphers=*/true));
+      client.reset(platformMakeSecureClient(rx, yahoo ? &g_yahooSession : nullptr,
+                                            512, /*cheapCiphers=*/!yahoo));
     }
   } else {
     client.reset(new WiFiClient());

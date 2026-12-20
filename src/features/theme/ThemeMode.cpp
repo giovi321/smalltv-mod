@@ -64,10 +64,9 @@ void ThemeMode::unload() {
   file_.reset();
   dataNextMs_.clear();
   dataTries_.clear();
-  dataValues_.clear();
+  engine_.dropValues();   // the list and its block: the next theme starts with no value
   dataAges_.reset(0);
   dataCursor_ = 0;
-  engine_.setValues({});
   engine_.setTheme(smalltv::Theme{}, millis());
   loadedId_ = "";
   attempted_ = messageDrawn_ = keepData_ = false;
@@ -87,7 +86,7 @@ __attribute__((noinline)) void ThemeMode::dropPackage() {
   dataRequests_.take();
   package_.reset();
   file_.reset();
-  engine_.setValues({});
+  // The engine's list of fetched values stays: it is the data the reload reuses (keepData_).
   engine_.setTheme(smalltv::Theme{}, millis());
   // The flag "message drawn" stays: dropping a package draws nothing, so a
   // message on the screen is still there (a retry that is refused again does
@@ -106,24 +105,52 @@ void ThemeMode::release(uint32_t needFree, uint32_t needLargestBlock) {
 // Collects a finished fetch (if any) and, with at most one request in flight
 // at a time, starts the next source whose interval has elapsed, round-robin
 // over sources so no single slow/failing one starves the others.
-void ThemeMode::refreshData() {
+// A "location" source gets the device location in its URL for this fetch
+// ({lat}, {lon}): written into the request's own copy of the source, which
+// lives until the fetch is collected, so the theme's template stays as it was
+// and no heap outlives the fetch. A sibling of refreshData, with its buffers
+// off the loop stack when it returns (T12/T13). Not Ok: the fetch is not made.
+// The fill holds the template and the filled URL together for a moment (UrlFillRoom bytes more), and the
+// heap gate of startThemeDataFetch runs only after it. So the gate is asked first, with that room: a heap
+// that would not pass the gate with the fill's bytes taken refuses the fetch before the URL is built (and
+// the fill is checked against UrlFillRoom in test_mode_flow.cpp). A plain source fills nothing and asks nothing.
+__attribute__((noinline)) static smalltv::UrlFill fillRequestUrl(smalltv::DataFetch& request, const Settings& s) {
+  if (!request.source.location) return smalltv::UrlFill::Ok;
+  if (!themeFetchRoom(smalltv::UrlFillRoom)) return smalltv::UrlFill::NoRoom;
+  return smalltv::fillLocationUrl(request.source.url, s.clock.lat, s.clock.lon);
+}
+void ThemeMode::refreshData(const Settings& s) {
   const auto& sources = engine_.theme().data;
   // The "<source>.age" values (DataAges): move the ages on, and a fetch that
   // just ended sets or leaves its source's age. millis() only; no wall clock.
   dataAges_.tick(millis());
-  bool changed = false;
+  // `changed`: a fetch was applied or an age moved (the memory watch looks at that).
+  // `differs`: a text is new or changed (collectFetch only adds and changes), or an age value is new,
+  // changed or removed (DataAges::publish); the engine must look at its list again.
+  bool changed = false, differs = false;
   if (auto result = dataRequests_.take()) {
-    // A success merges its values into the running set and sets the age to 0.
-    changed = smalltv::collectFetch(*result, dataAges_, dataValues_);
+    // The first values of a load: the list becomes one block of exactly the slots the theme can
+    // fill. Not at load time: a fetch may fail, and a block made then would be held from the first
+    // frame on (the memory watch looks at those frames) for nothing. Push_back alone would end in a
+    // block of the next power of two (16 slots for 11 values) after blocks of 1, 2, 4 and 8 slots
+    // were made and freed. A reload finds its block (the kept values) and makes none.
+    if (result->success && !result->values.empty()) {
+      auto& list = engine_.editValues();
+      const size_t slots = smalltv::fetchedValueSlots(sources, engine_.theme().spec >= 2);
+      if (list.capacity() < slots) list.reserve(slots);
+    }
+    // A success merges its values into the engine's own list and sets the age to 0.
+    changed = smalltv::collectFetch(*result, dataAges_, engine_.editValues(), &differs);
     // Schedule from completion, preserving the interval even for slow sources.
     // A failure is tried again sooner (1, 2, 4, 8 minutes, never beyond the
     // interval); a success returns to the interval.
     dataNextMs_[result->index] = millis() + smalltv::fetchWaitMs(sources[result->index].interval, result->success, dataTries_[result->index]);
   }
-  // The ages change once a minute. The engine gets the values only when they
-  // changed: a fetch's new values, or a new age.
-  if (dataAges_.publish(sources, dataValues_)) changed = true;
-  if (changed) engine_.setValues(dataValues_);
+  // The ages change once a minute. The engine is told only when a text changed:
+  // a fetch's new values, or a new age. A fetch that brings the same texts does
+  // no work (no resolve pass, no restart of a scroll's pause).
+  if (dataAges_.publish(sources, engine_.editValues())) changed = differs = true;
+  if (differs) engine_.valuesEdited();
 #if defined(SMALLTV_FAMILY_ESP8266)
   // The first values of a load change the texts, and so the heap: watch again.
   if (changed && !fetchWatched_) {
@@ -138,10 +165,32 @@ void ThemeMode::refreshData() {
   for (size_t offset = 0; offset < sources.size(); ++offset) {
     size_t i = (dataCursor_ + offset) % sources.size();
     if (!smalltv::fetchDue(dataTries_[i], dataNextMs_[i], millis())) continue;
+    // A "location" source that cannot be fetched now is skipped here, before the request exists
+    // (no copy of the source, no heap): the user has not allowed the theme to send the device
+    // location, or the device has none. The consent is asked first, and the location is not
+    // read without it. No request is made and the old values stay. It is no failed fetch (no
+    // 1, 2, 4, 8 minute steps, the count of failures is not touched): the source is looked at
+    // again soon, so the request goes out within seconds of the tick or of the location. The
+    // status says "noconsent" or "nolocation". The scan goes on to the next source.
+    if (sources[i].location) {
+      const bool noConsent = !locationConsent_.allowed(loadedId_.c_str());
+      if (noConsent || !smalltv::hasLocation(s.clock.lat, s.clock.lon)) {
+        themeFetchNote(noConsent ? 4 : 3);
+        dataNextMs_[i] = millis() + smalltv::fetchSkipped(dataTries_[i]);
+        continue;
+      }
+    }
     auto request = dataRequests_.start(sources[i], i);
     // A fetch refused for lack of memory counts as a failure: it ends here and
     // the take() above collects it on the next call.
-    if (!startThemeDataFetch(request)) request->finish(false);
+    // A URL that cannot be filled (too long, a bad placeholder) is a failed fetch too: the
+    // status says "failed", the retry steps apply. No room for the fill is a refusal for memory,
+    // as the gate's own ("refused"), with the same retry steps.
+    const smalltv::UrlFill fill = fillRequestUrl(*request, s);
+    if (fill != smalltv::UrlFill::Ok) {
+      themeFetchNote(fill == smalltv::UrlFill::NoRoom ? 1 : 2);
+      request->finish(false);
+    } else if (!startThemeDataFetch(request)) request->finish(false);
     smalltv::fetchStarted(dataTries_[i]);
     dataCursor_ = (i + 1) % sources.size();
     break;
@@ -209,10 +258,9 @@ __attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
   file_.reset();
   dataNextMs_.clear();
   dataTries_.clear();
-  dataValues_.clear();
+  engine_.dropValues();
   dataAges_.reset(0);
   dataCursor_ = 0;
-  engine_.setValues({});
   engine_.setTheme(smalltv::Theme{}, millis());
   // The screen says why, and the refusal is kept (GET /api/themes,
   // /api/status) until a new pick, an install or a delete of this theme.
@@ -331,21 +379,20 @@ void ThemeMode::service(const Settings& s) {
 #endif
     else {
       // After a release the same package loads again, so its sources match.
-      // The kept values are given to the engine just below, before its first
-      // update. So they are known at the first frame of a reload (unlike a
-      // first load, where the values come later), and the estimate before
+      // The engine kept the values of a released theme (its list). setTheme() resolves every layer
+      // against them and makes the first update() a full one, which reads every value, so they are
+      // known at the first frame of a reload (unlike a first load, where the values come later), and the estimate before
       // the build (ThemeFootprint.h) does not count them. The check after the
       // load (checkMargin) covers that.
       if (!keepData_ || dataNextMs_.size() != theme.data.size()) {
         dataNextMs_.assign(theme.data.size(), 0);
         dataTries_.assign(theme.data.size(), 0);
-        dataValues_.clear();
+        engine_.dropValues();
         // Only a spec 2 theme can use "<source>.age"; a spec 1 theme gets none.
         dataAges_.reset(theme.data.size(), theme.spec >= 2);
         dataCursor_ = 0;
       }
       engine_.setTheme(std::move(theme), millis());
-      engine_.setValues(dataValues_);
       error_ = "";
 #if defined(SMALLTV_FAMILY_ESP8266)
       // The texts of the layers are allocated by the first update() below; the
@@ -362,7 +409,7 @@ void ThemeMode::service(const Settings& s) {
     }
     return;
   }
-  refreshData();
+  refreshData(s);
   tm t{};
   bool valid = clockNow(t);
   Panel panel;

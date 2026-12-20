@@ -743,6 +743,9 @@ static void handleCrashClear() {
 static void handleFactory() {
   if (!requireAuth()) return;
   factoryReset(*S);
+#if WITH_THEME
+  themeLocationConsentOff();   // nothing keeps the old choices: no theme may send the device location until it is allowed again
+#endif
   saveSettings(*S);
   server.send(200, "application/json", "{\"ok\":true}");
   scheduleReboot(400);

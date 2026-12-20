@@ -83,23 +83,34 @@ struct FileSink : smalltv::Sink {
 // fails, no index is left that could be out of date: a missing one only
 // costs a full inspection of each package at the next list, which writes it
 // again.
-void publishIndex(bool written) {
+bool publishIndex(bool written) {
   LittleFS.remove(indexPath);
-  if (!written || !LittleFS.rename(indexNext, indexPath)) LittleFS.remove(indexNext);
+  const bool published = written && LittleFS.rename(indexNext, indexPath);
+  if (!published) LittleFS.remove(indexNext);
   forgetFreeBytes();
+  return published;
 }
 // After an install or a delete: the index without `id`'s old line, plus
-// `added` if given.
-void updateIndex(const String& id, const smalltv::InstalledTheme* added) {
+// `added` if given. The line of `consentId` (a change of the user's switch for the
+// device location) is written with `consent`; with `allOff` every line is written with the switch off.
+// False if the index could not be written (and then no index is left, see publishIndex).
+bool updateIndex(const String& id, const smalltv::InstalledTheme* added, const char* consentId = nullptr, bool consent = false, bool allOff = false) {
   bool written;
   {
     ThemeFile from;
     from.open(indexPath);   // none yet: copies nothing
     File to = LittleFS.open(indexNext, "w");
     FileSink sink(to);
-    written = to && smalltv::copyThemeIndex(from, sink, id.c_str(), added);
+    written = to && smalltv::copyThemeIndex(from, sink, id.c_str(), added, consentId, consent, allOff);
   }
-  publishIndex(written);
+  return publishIndex(written);
+}
+// At boot: the themes the user has allowed to send the device location are the lines of the
+// index with the switch. A missing or unreadable index allows none.
+void loadConsentFromIndex() {
+  ThemeFile file;
+  file.open(indexPath);
+  smalltv::loadConsent(file, g_themeMode.locationConsent());
 }
 // Firmware 3.1.0 and 3.1.1 kept one `<id>.meta` file per theme, each in an
 // 8 KB block of storage; the index replaces them. Removed at boot, a few
@@ -228,29 +239,39 @@ void receiveUpload() {
     uploadError = "Upload aborted";
   }
 }
-// The validation, in a function of its own and not inlined: the parsed theme
+// Whether the heap holds a check of a package (ThemeMode::ValidateFreeHeap and
+// ValidateLargestBlock, sized for Package::validate()). Asked by install, select,
+// the list and the grant of the device location after they have freed the theme
+// that runs, and before they read the package: below it they answer 503 and
+// change nothing, instead of trying.
+bool roomToCheck() {
+  return ESP.getFreeHeap() >= ThemeMode::ValidateFreeHeap && platformMaxFreeBlock() >= ThemeMode::ValidateLargestBlock;
+}
+// The validation, in a function of its own and not inlined: the checked theme
 // and the package reader are on the stack and the heap only while this runs,
 // so the rename, the index write and the reply in finishUpload() have neither.
 // What they need is copied into `entry`. As a block inside finishUpload() the
 // frame there was 64 B larger on the ESP8266 (#205).
 __attribute__((noinline)) bool validateStaged(smalltv::InstalledTheme& entry, std::string& error) {
-  smalltv::Theme theme;
+  smalltv::ThemeSummary theme;
   ThemeFile file;
   if (!file.open(staging)) {
     error = "Cannot read uploaded package";
     return false;
   }
   smalltv::Package package(file);
-  if (!package.load(theme, error)) return false;
+  if (!package.validate(theme, error)) return false;
   entry.id = theme.id;
   entry.name = theme.name;
   entry.author = theme.author;
   entry.version = theme.version;
+  entry.hosts = theme.hosts;   // the list shows them
   return true;
 }
 // Runs once the multipart body is fully received: validates the staged file
-// with the same Package::load() the device uses at runtime (so an accepted
-// upload is guaranteed installable), then publishes it under a filename
+// with Package::validate(), which gives the verdict and the text of the
+// Package::load() the device makes at runtime (so an accepted upload is a
+// package that loads, memory allowing), then publishes it under a filename
 // derived from the theme's own declared ID.
 void finishUpload() {
   // The upload's own check at its start stands for the whole request; a request
@@ -276,6 +297,14 @@ void finishUpload() {
   uploadHeap = uint16_t(std::min<uint32_t>(ESP.getFreeHeap(), 65535u));
   uploadBlk = uint16_t(std::min<uint32_t>(platformMaxFreeBlock(), 65535u));
 #endif
+  // The body is in the staging file, not in the heap, so this is the heap the
+  // check will have. Refused as any install is that is not accepted: the staged
+  // upload goes (resetUpload) and nothing else was touched.
+  if (!roomToCheck()) {
+    reply(503, F("Not enough memory to check this package now; nothing was installed. Try again, or restart the device first."));
+    resetUpload();
+    return;
+  }
   smalltv::InstalledTheme entry;
   std::string error;
   if (!validateStaged(entry, error)) {
@@ -307,8 +336,10 @@ void finishUpload() {
 // well-formed theme ID before either route touches the filesystem.
 // `id.length() != strlen(id.c_str())` catches an embedded NUL byte ArduinoJson
 // would otherwise pass through silently.
-bool requestId(String& id) {
-  if (!server->hasArg("plain") || server->arg("plain").length() > 128) {
+// The location route (`allow`) also holds the hosts the page showed, up to 4 of 96 bytes: its body is read up to
+// 512 bytes, the others' up to 128.
+bool requestId(String& id, int* allow = nullptr, String* hosts = nullptr) {
+  if (!server->hasArg("plain") || server->arg("plain").length() > (allow ? 512u : 128u)) {
     reply(400, "Expected JSON with id");
     return false;
   }
@@ -321,6 +352,20 @@ bool requestId(String& id) {
   if (!smalltv::validId(id.c_str()) || id.length() != strlen(id.c_str())) {
     reply(400, "Invalid theme ID");
     return false;
+  }
+  if (allow) {   // the location route also wants a boolean `allow`
+    if (!doc["allow"].is<bool>()) {
+      reply(400, F("Expected JSON with id and allow"));   // F(): a message in flash, not in the ESP8266's RAM
+      return false;
+    }
+    *allow = doc["allow"].as<bool>();
+    if (*allow && hosts) {   // a grant says which hosts the user was shown (a revoke has no use for them)
+      if (!doc["hosts"].is<const char*>()) {
+        reply(400, F("Expected JSON with id, allow and hosts"));
+        return false;
+      }
+      *hosts = doc["hosts"].as<String>();
+    }
   }
   return true;
 }
@@ -351,6 +396,7 @@ __attribute__((noinline)) uint32_t fillFromIndex(Listing& list, bool& rewrite) {
     }
     smalltv::ListedTheme& t = list[match];
     t.set(t.id(), line.name.c_str(), line.author.c_str(), line.version.c_str(), t.error());
+    t.setHosts(line.hosts.c_str());
     t.valid = true;
     listed |= 1u << match;
   }
@@ -367,6 +413,7 @@ __attribute__((noinline)) bool inspectInto(smalltv::ListedTheme& t) {
     info = smalltv::inspectInstalledTheme(file, id.c_str());
   }
   t.set(id.c_str(), info.name.c_str(), info.author.c_str(), info.version.c_str(), info.error.c_str());
+  t.setHosts(info.hosts.c_str());
   t.valid = info.valid;
   return info.valid;
 }
@@ -386,6 +433,8 @@ __attribute__((noinline)) void writeIndex(const Listing& list) {
       entry.author = t.author();
       entry.version = t.version();
       entry.bytes = t.bytes;
+      entry.hosts = t.hosts();
+      entry.consent = t.consent;
       std::string line = smalltv::themeIndexLine(entry);
       written = sink.write(line.data(), line.size());
     }
@@ -489,10 +538,20 @@ void listThemes() {
       // would show a valid package as invalid (UP26).
       g_themeMode.release(UINT32_MAX);
       released = true;
+      // Only a package that has to be checked needs the room: a list whose
+      // packages are all in the index is made below the floor too. Refused
+      // before the first check, so the index and the files stay as they are.
+      if (!roomToCheck()) {
+        reply(503, F("Not enough memory to check the installed themes now; nothing was changed. Try again."));
+        return;
+      }
     }
     if (inspectInto(list[i])) rewrite = true;
     yield();
   }
+  // The user's switch for the device location, as the device holds it now, for the reply and for an
+  // index that is written again below. Only a theme with hosts has one.
+  for (smalltv::ListedTheme& t : list) t.consent = *t.hosts() && g_themeMode.locationConsent().allowed(t.id());
   if (rewrite) writeIndex(list);
   sendList(list, error, storage);
 }
@@ -514,6 +573,12 @@ void selectTheme() {
     std::string error;
     if (!file.open("/themes/" + id + ".stheme")) {
       reply(404, "Theme not installed");
+      return;
+    }
+    // Below the floor the package is not read: nothing is changed, as for the
+    // three answers below.
+    if (!roomToCheck()) {
+      reply(503, F("Not enough memory to check this theme now; nothing was changed. Try again, or restart the device first."));
       return;
     }
     // Nothing is changed by any of the three answers below: the selection and
@@ -544,6 +609,89 @@ void selectTheme() {
   clockReapply(*settings);
   g_themeMode.clearRefusal(id.c_str());   // a new pick may try again, even the refused theme
   appInvalidate();
+  reply(200, id);
+}
+// The index line of a granted theme: the fields grantVerdict() kept, with the switch on. A step of its own and
+// not inlined, so the entry (about 150 B) is on the loop stack only while the line is written, and not while the
+// package is read.
+__attribute__((noinline)) bool writeGrant(const String& id, const smalltv::ListedTheme& found) {
+  smalltv::InstalledTheme info;
+  info.id = id.c_str();
+  info.name = found.name();
+  info.author = found.author();
+  info.version = found.version();
+  info.bytes = found.bytes;
+  info.hosts = found.hosts();
+  info.consent = true;
+  return updateIndex(id, &info);
+}
+// POST /api/themes/location: the user's switch for a theme that sends the device
+// location (a data source with "location": true). JSON `{"id":...,"allow":true|false}`, and
+// with `true` also `"hosts":"<the hosts the list showed, as it showed them>"`.
+// A revoke needs no memory and always works: the switch goes off at once, so the next
+// fetch is skipped, and then the index line is written; if that write fails the reply is 500
+// (the switch is off all the same, and no index is left that a boot could read it from). A
+// request already running when the user unticks still completes. A grant reads the package
+// with grantVerdict() (the running theme is freed first, as for the list; the index is not
+// asked, it can be stale), so the hosts are those of the package as it is, and a theme that
+// sends nothing has nothing to switch on. The user agreed to the
+// hosts the page showed: if the package has other ones now (the same ID installed again from
+// another tab), the answer is 409 and nothing is switched on. The package itself is not
+// changed and the theme is not reloaded.
+void setLocationConsent() {
+  if (!auth()) return;
+  String id, shown;
+  int allow;
+  if (!requestId(id, &allow, &shown)) return;
+  if (!allow) {
+    g_themeMode.locationConsent().set(id.c_str(), false);
+    if (!updateIndex("", nullptr, id.c_str(), false)) {   // no line is dropped; this one is written without the switch
+      reply(500, F("The switch is off, but it could not be saved"));
+      return;
+    }
+    reply(200, id);
+    return;
+  }
+  const String path = "/themes/" + id + ".stheme";
+  if (!LittleFS.exists(path)) {
+    reply(404, "Theme not installed");
+    return;
+  }
+  g_themeMode.release(UINT32_MAX);
+  // Below the floor the package is not read: nothing is changed, as for the answers below (the switch and the
+  // index stay as they are). A revoke, above, reads no package and does not ask.
+  if (!roomToCheck()) {
+    reply(503, F("Not enough memory to check this theme now; nothing was changed. Try again, or restart the device first."));
+    return;
+  }
+  smalltv::ListedTheme found;
+  smalltv::GrantVerdict verdict;
+  {
+    ThemeFile file;
+    file.open(path);
+    verdict = smalltv::grantVerdict(file, id.c_str(), shown.c_str(), found);
+  }
+  switch (verdict) {
+    case smalltv::GrantVerdict::MemoryError:
+      reply(503, F("Not enough memory to check this theme; nothing was changed. Try again."));
+      return;
+    case smalltv::GrantVerdict::Invalid:
+      reply(400, "Invalid installed theme");
+      return;
+    case smalltv::GrantVerdict::NoLocation:
+      reply(400, F("This theme does not use the device location"));
+      return;
+    case smalltv::GrantVerdict::HostsChanged:
+      reply(409, F("The hosts of this theme have changed since the list was loaded; check them in the new list"));
+      return;
+    case smalltv::GrantVerdict::Ok:
+      break;
+  }
+  if (!writeGrant(id, found)) {
+    reply(500, F("Could not save the switch"));
+    return;
+  }
+  g_themeMode.locationConsent().set(id.c_str(), true);
   reply(200, id);
 }
 // POST /api/themes/delete: refuses to remove a package that is both selected
@@ -618,6 +766,14 @@ void themeUploadReading(uint16_t& heap, uint16_t& blk) {
 // without the final handler, and an open latch would then let the next install
 // through without a login.
 void themeWebCloseLatch() { uploadLatch.abort(); }
+// A factory reset: nothing keeps the old choices, so every consent for the device location goes
+// off, in RAM (the fetch asks it) and in the index (the next boot reads it). The reset reboots the
+// device soon after. The installed themes stay. If the index cannot be written, no index is left
+// (publishIndex removes the old one first), so the boot allows nothing either.
+void themeLocationConsentOff() {
+  g_themeMode.locationConsent().reset();
+  updateIndex("", nullptr, nullptr, false, true);
+}
 void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)(), bool (*uploadInProgress)()) {
   server = &web;
   settings = &s;
@@ -625,10 +781,12 @@ void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool
   allowed = requestAllowed;
   loginOk = loginValid;
   uploadActive = uploadInProgress;
+  loadConsentFromIndex();
   web.on("/api/themes", HTTP_GET, listThemes);
   web.on("/api/themes/install", HTTP_POST, finishUpload, receiveUpload);
   web.on("/api/themes/select", HTTP_POST, selectTheme);
   web.on("/api/themes/delete", HTTP_POST, deleteTheme);
+  web.on("/api/themes/location", HTTP_POST, setLocationConsent);
   removeSidecars();
 #if defined(SMALLTV_ESP8266)
   // The web server reserves its upload buffer (1 KB here) before the first call to

@@ -102,6 +102,8 @@ void gfxMessage(const char*, const char*, uint16_t) {}
 bool clockNow(struct tm&) { return false; }
 void clockReapply(const Settings&) {}
 bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>&) { return false; }
+void themeFetchNote(int) {}   // ThemeMode::refreshData tells the status how a fetch ended
+bool themeFetchRoom(uint32_t) { return true; }   // ... and asks the heap gate for the room of a filled URL
 size_t settingsStoredSize() { return 0; }
 bool saveSettings(const Settings&) { return true; }
 static Settings cfg;

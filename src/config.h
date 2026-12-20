@@ -13,7 +13,7 @@
 // Firmware identity
 // ---------------------------------------------------------------------------
 #define FW_NAME     "smalltv-mod"
-#define FW_VERSION  "3.17.0"
+#define FW_VERSION  "3.19.1"
 
 // Project / update references (shown in the web UI; used by the GitHub self-update)
 #define REPO_URL      "https://github.com/giovi321/smalltv-mod"
@@ -327,8 +327,8 @@
 // `valor-marketId-currencyId` (see the docs for how to find it).
 // cash.ch's CDN requires ECDHE. The ESP32 targets (mbedTLS) do this easily. The
 // ESP8266 (BearSSL) can too, but the handshake is memory-tight, so the cash
-// path is shaped to fit: only cash.ch is offered ECDHE (Yahoo and the GitHub
-// source are pinned to the cheap static-RSA suites), the connection uses 512 B
+// path is shaped to fit: only cash.ch and Yahoo are offered ECDHE (the GitHub
+// source is pinned to the cheap static-RSA suites), the connection uses 512 B
 // buffers + TLS session resumption, and StockClient skips a fetch unless a
 // large enough contiguous heap block is free. The GitHub source below is a
 // zero-crash fallback if a device ever proves too tight for the direct path.
@@ -336,7 +336,7 @@
 // GitHub source (SRC_GHUB): static quote JSON published to a git repo's `data`
 // branch and read from raw.githubusercontent.com, which — unlike cash.ch —
 // still accepts the ESP8266's static-RSA handshake (the same one GitHub
-// self-update and Yahoo use). The file is the same JSON the webhook parser
+// self-update uses; Yahoo stopped accepting it in December 2026, #239). The file is the same JSON the webhook parser
 // accepts, and the symbol is the cash.ch listing key. You publish the files
 // yourself from a fork: .github/scripts/fetch-quotes.mjs + quotes-config.json
 // are the example fetcher and symbol list, and the docs

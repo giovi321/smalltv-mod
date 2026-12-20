@@ -807,6 +807,14 @@ static const char everyTimeOnly[] PROGMEM = "only for a time.* source";
 static const char showSourceKind[] PROGMEM = "expected a declared data field or a time.* source";
 static const char reservedId[] PROGMEM = "time and device are the names of built-in sources";
 static const char fontNeedsSpec2[] PROGMEM = "needs \"spec\": 2";
+static const char urlOnlyLatLon[] PROGMEM = "only {lat} and {lon} may be used in the URL";
+static const char urlNeedsPlaceholder[] PROGMEM = "\"location\" needs {lat} or {lon} in the URL";
+static const char urlNeedsLocation[] PROGMEM = "add \"location\": true to use {lat} or {lon}";
+static const char urlTooLong[] PROGMEM = "too long once {lat} and {lon} are filled in (at most 200 bytes)";
+static const char urlAuthorityChars[] PROGMEM = "the host of a \"location\" source is the text before the first /, and it has none of @ ? # \\ { } [ ]";
+static const char urlHostEmpty[] PROGMEM = "the host of a \"location\" source is empty";
+static const char urlHostTooLong[] PROGMEM = "the host of a \"location\" source is at most 96 bytes";
+static const char urlHostChars[] PROGMEM = "the host of a \"location\" source has a character that is not allowed in a host name";
 static const char sizeWithFont[] PROGMEM = "not allowed with a font, which sets the size";
 static const char tooManyFonts[] PROGMEM = "expected at most 4 fonts per theme";
 static const char pauseNeedsLoop[] PROGMEM = "only for looping animations";
@@ -985,23 +993,25 @@ static bool isShowKey(const std::string& key, const ThemeDataSource& source, uin
   if (key.size() != dot + 1 + length || key.compare(0, dot, source.id) != 0 || key[dot] != '.') return false;
   return (name ? key.compare(dot + 1, length, *name) : key.compare(dot + 1, length, "age")) == 0;
 }
-// Parses the last parsed layer's `show` list into t.show (see ShowRule): 1 to
+// Parses the `show` list of layer `layer` into t.show (see ShowRule): 1 to
 // 4 rules, each a declared data field (or a time.* source, with an optional
 // "every") and 1 to 4 inclusive [low, high] ranges, where null is an open end;
-// spec 2 only, and at most MaxShowRules rules in all.
-__attribute__((noinline)) static bool parseShow(JsonObjectConst object, Theme& t, const std::string& path, std::string& error) {
-  Fields layer(object, path, error);
-  if (t.spec < 2) return layer.fail("show", fromFlash(fontNeedsSpec2));
+// spec 2 only, and at most MaxShowRules rules in all. The rules are put on
+// layer 0: parseLayer() gives them their layer (a call with one argument
+// fewer, which the stack of the load's loop needs).
+__attribute__((noinline)) static bool parseShow(JsonObjectConst object, Theme& t, Layer& layer, const std::string& path, std::string& error) {
+  Fields field(object, path, error);
+  if (t.spec < 2) return field.fail("show", fromFlash(fontNeedsSpec2));
   JsonArrayConst rules = object["show"].as<JsonArrayConst>();
-  if (rules.isNull() || rules.size() == 0 || rules.size() > 4) return layer.fail("show", fromFlash(showRulesMsg));
-  if (t.show.size() + rules.size() > MaxShowRules) return layer.fail("show", fromFlash(showTooManyMsg));
+  if (rules.isNull() || rules.size() == 0 || rules.size() > 4) return field.fail("show", fromFlash(showRulesMsg));
+  if (t.show.size() + rules.size() > MaxShowRules) return field.fail("show", fromFlash(showTooManyMsg));
   for (size_t i = 0; i < rules.size(); ++i) {
     const std::string rulePath = path + ".show[" + std::to_string(i) + "]";
     JsonObjectConst item = rules[i].as<JsonObjectConst>();
     Fields fields(item, rulePath, error);
     if (item.isNull()) return fields.fail("", "expected an object");
     ShowRule& rule = t.show.emplace_back();
-    rule.layer = static_cast<uint8_t>(t.layers.size() - 1);
+    rule.layer = 0;
     std::string source;
     if (!fields.keys(showKeys) || !fields.text("source", source, 64) || !fields.boolean("missing", rule.missing, false)) return false;
     if (source.compare(0, 5, "time.") == 0) {
@@ -1009,7 +1019,7 @@ __attribute__((noinline)) static bool parseShow(JsonObjectConst object, Theme& t
       rule.builtin = builtInSource(source);
       if (rule.builtin == BuiltIn::None) return fields.fail("source", fromFlash(unknownTimeName));
       if (fields.has("every") && !fields.number("every", 2, 3600, rule.every)) return false;
-      t.layers[t.layers.size() - 1].timeBound = true;   // update() checks the layer again as the clock moves
+      layer.timeBound = true;   // update() checks the layer again as the clock moves
     } else {
       if (fields.has("every")) return fields.fail("every", fromFlash(everyTimeOnly));
       if (!validFieldToken(source, t, &rule.source, &rule.field)) return fields.fail("source", fromFlash(showSourceKind));
@@ -1107,7 +1117,7 @@ bool parseTheme(const std::string& json, Theme& out, std::string& error) {
   StringManifest source(json);
   return parseTheme(source, out, error);
 }
-__attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, BlockList<std::string>& ids, std::string& error);
+__attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, Layer& l, BlockList<std::string>& ids, std::string& error);
 // A JSON pass's failure as a diagnostic: an unreadable source, or the
 // ArduinoJson error with the absolute byte it stopped at.
 // `overflowed`: the filter ran out of memory. ArduinoJson then reports success
@@ -1181,7 +1191,8 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
       ThemeDataSource data;
       Fields sf(source, "data[" + std::to_string(t.data.size()) + "]", error);
       int interval = 0;
-      if (!sf.keys("|id|url|interval|insecureTls|fields|") || !sf.text("id", data.id, 32) || !sf.text("url", data.url, 200) || !sf.number("interval", 10, 86400, interval) || !sf.boolean("insecureTls", data.insecureTls, false)) return false;
+      if (!sf.keys("|id|url|interval|insecureTls|location|fields|") || !sf.text("id", data.id, 32) || !sf.text("url", data.url, MaxDataUrl) || !sf.number("interval", 10, 86400, interval) || !sf.boolean("insecureTls", data.insecureTls, false) || !sf.boolean("location", data.location, false)) return false;
+      if (data.location && t.spec < 2) return sf.fail("location", fromFlash(fontNeedsSpec2));
       if (!validId(data.id) || data.id.find('.') != std::string::npos) return sf.fail("id", "use ASCII letters, digits, '-' or '_'");
       if (t.spec >= 2 && (data.id == "time" || data.id == "device")) return sf.fail("id", fromFlash(reservedId));
       // The embedded TLS client cannot validate a server certificate, so an
@@ -1192,6 +1203,26 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
       if (hostStart == 8 && !data.insecureTls) return sf.fail("insecureTls", "set true to acknowledge that HTTPS certificate validation is unavailable");
       size_t hostEnd = data.url.find('/', hostStart);
       if (hostStart == data.url.size() || (hostEnd == hostStart) || (data.url[hostStart] == '?' || data.url[hostStart] == '#')) return sf.fail("url", "URL must include a host");
+      // {lat} and {lon} (the device location, filled in at each fetch) belong to a
+      // source that says so; the width counts each one at its longest value
+      // (-90.00 is 6 bytes, -180.00 is 7). Without the key the URL is read as it always was,
+      // except for the two names that only a "location" source may use.
+      size_t lats, lons;
+      const bool clean = urlPlaceholders(data.url, lats, lons);
+      if (data.location) {
+        if (!clean) return sf.fail("url", fromFlash(urlOnlyLatLon));
+        if (lats + lons == 0) return sf.fail("url", fromFlash(urlNeedsPlaceholder));
+        if (data.url.size() + (LocationLatBytes - 5) * lats + (LocationLonBytes - 5) * lons > MaxDataUrl) return sf.fail("url", fromFlash(urlTooLong));
+        // The theme list shows the host to the user, who decides whether the location may go there: it
+        // must be the host the client connects to, so the authority has no character that two readers of
+        // the URL could read in two ways (no user info, no {lat}, no IPv6 brackets: locationAuthorityChars).
+        if (!locationAuthorityChars(data.url)) return sf.fail("url", fromFlash(urlAuthorityChars));
+        const std::string host = urlHost(data.url);
+        // `http://:80/f?q={lat}` has a port and no name: nothing for the list to show, nothing for the user to agree to.
+        if (host.empty()) return sf.fail("url", fromFlash(urlHostEmpty));
+        if (host.size() > MaxLocationHost) return sf.fail("url", fromFlash(urlHostTooLong));
+        if (!locationHostChars(host)) return sf.fail("url", fromFlash(urlHostChars));
+      } else if (lats + lons != 0) return sf.fail("url", fromFlash(urlNeedsLocation));
       data.interval = static_cast<uint32_t>(interval);
       data.listIndexes = t.spec >= 2;
       auto fields = source["fields"].as<JsonArrayConst>();
@@ -1264,18 +1295,37 @@ __attribute__((noinline)) static bool reserveCounted(ManifestSource& json, const
   t.show.reserve(rules < MaxShowRules ? rules : MaxShowRules);
   return true;
 }
+// A layer in the same place, as new: the one layer a check keeps is used
+// again for each layer of the manifest, so no block is given back and asked
+// for again.
+static Layer& renew(Layer& layer) {
+  layer.~Layer();
+  return *new (&layer) Layer();
+}
 // The second pass: each layer `scan` found, parsed on its own and its JSON
-// freed before the next.
-__attribute__((noinline)) static bool parseLayers(ManifestSource& json, const ManifestLayout& scan, Theme& t, std::string& error) {
-  t.layers.reserve(scan.layerRanges.size());
+// freed before the next. A load keeps the layers in `t`. A check (`check` is
+// set) keeps one: the first goes into a list that has room for one, each
+// later layer takes its place, and each is shown to `check` with its JSON
+// already freed. What the layers share stays in `t` as in a load (the data
+// sources, the fonts, the IDs, the show rules and the translations that
+// count against the theme's limits), so the answer is the same, and so is the
+// error text of a manifest that is refused. The frame of this function is on
+// every chain of the load's loop stack: it holds no more than it did.
+__attribute__((noinline)) static bool parseLayers(ManifestSource& json, const ManifestLayout& scan, Theme& t, LayerCheck* check, std::string& error) {
+  t.layers.reserve(check ? 1 : scan.layerRanges.size());
   if (t.spec >= 2 && !reserveCounted(json, scan, t, error)) return false;
   // The layer IDs seen so far, for the duplicate check; Layer does not keep
   // its ID, so they exist only while the layers are parsed.
   BlockList<std::string> ids;
   ids.reserve(scan.layerRanges.size());
-  for (const auto& range : scan.layerRanges) {
-    JsonDocument doc;
-    if (!readLayer(json, range, doc, error) || !parseLayer(doc.as<JsonObjectConst>(), t, ids, error)) return false;
+  for (size_t index = 0; index < scan.layerRanges.size(); ++index) {
+    {
+      JsonDocument doc;
+      if (!readLayer(json, scan.layerRanges[index], doc, error)) return false;
+      Layer& layer = check && index ? renew(t.layers[0]) : t.layers.emplace_back();
+      if (!parseLayer(doc.as<JsonObjectConst>(), t, layer, ids, error)) return false;
+    }
+    if (check) check->layer(index, t.layers[0], t);
   }
   return true;
 }
@@ -1284,7 +1334,10 @@ __attribute__((noinline)) static bool parseLayers(ManifestSource& json, const Ma
 // everything except the layers; the scanner then finds each layer's bytes,
 // and every layer is parsed on its own. This function holds only what the
 // passes share, so its own stack frame stays small.
-bool parseTheme(ManifestSource& json, Theme& out, std::string& error) {
+// With `check` set (Package::validate()) the layers are not kept: see
+// parseLayers(). Everything else is the same function, so a check and a load
+// give the same answer and the same text.
+bool parseTheme(ManifestSource& json, Theme& out, std::string& error, LayerCheck* check) {
   error.clear();
   if (json.size() == 0 || json.size() > MaxManifest) {
     error = "theme.json: expected 1 to 16384 bytes";
@@ -1303,7 +1356,7 @@ bool parseTheme(ManifestSource& json, Theme& out, std::string& error) {
     // filtered pass cannot see (see ManifestScanner's own comment).
     if (!scanManifest(json, scan, error) || !parseHeader(doc.as<JsonObjectConst>(), scan, *t, error)) return false;
   }
-  if (!parseLayers(json, scan, *t, error)) return false;
+  if (!parseLayers(json, scan, *t, check, error)) return false;
   out = std::move(*t);
   error.clear();
   return true;
@@ -1364,16 +1417,17 @@ __attribute__((noinline)) static bool parseTextValue(JsonObjectConst o, Theme& t
   }
   return english || f.fail("value", "the en text is required");
 }
-// Parses one element of the root `layers` array and appends it to `t`, whose
-// data sources it is checked against; `ids` holds the earlier layers' IDs.
-// The layer is built in place in the list rather than in a local copy: a
+// Parses one element of the root `layers` array into `l`, which parseLayers()
+// made in place (in the theme's list, or where a check keeps its one layer): a
 // Layer is over 100 bytes, too many for the ESP8266's loop stack this deep in
-// a parse. A failure leaves it half-filled, which is harmless because
-// parseTheme() then discards `t`.
-__attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, BlockList<std::string>& ids, std::string& error) {
+// a parse. The layer is checked against the data sources of `t`; `ids` holds
+// the earlier layers' IDs, so its size is this layer's number. A failure
+// leaves the layer half-filled, which is harmless because the parse then ends
+// and its theme is discarded.
+__attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, Layer& l, BlockList<std::string>& ids, std::string& error) {
   std::string type, id;
-  std::string layerPath = "layers[" + std::to_string(t.layers.size()) + "]";
-  Layer& l = t.layers.emplace_back();
+  const size_t index = ids.size();
+  std::string layerPath = "layers[" + std::to_string(index) + "]";
   Fields f(o, layerPath, error);
   if (o.isNull()) return f.fail("", "expected an object");
   if (!f.text("id", id, 48)) return false;
@@ -1482,7 +1536,11 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, Bl
     if (!parseScroll(o, layerPath, error, l)) return false;
   }
   if (f.has("bind") && !parseBindings(o, t, layerPath, error, l)) return false;
-  if (f.has("show") && !parseShow(o, t, layerPath, error)) return false;
+  if (f.has("show")) {
+    const size_t first = t.show.size();
+    if (!parseShow(o, t, l, layerPath, error)) return false;
+    for (size_t rule = first; rule < t.show.size(); ++rule) t.show[rule].layer = static_cast<uint8_t>(index);
+  }
   // A frame picked by a value never runs past its last frame, and a group has
   // no "after the last frame" of its own, so there is nothing to pause.
   if (l.frameBound && l.pauseFrames) return f.fail("pause", fromFlash(pauseFrameBound));
@@ -2317,6 +2375,8 @@ void Engine::setTheme(Theme theme, uint32_t now) {
     }
     resolveLayer(i);
   }
+  // The next update() is a full one: it expands every text from values_ whatever it was told. ThemeMode
+  // relies on that for the reload of a released theme (the list stays, and nothing announces it again).
   full_ = true;
 }
 // The device language for {MON}, {WD} and the text of localized layers; the
