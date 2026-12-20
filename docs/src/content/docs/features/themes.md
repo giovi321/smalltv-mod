@@ -73,7 +73,11 @@ since every file takes at least one 8 KB block of storage on the ESP8266).
 The list reads that index instead of validating every package again, so it
 never needs to free the running theme. A package without a matching line
 (installed by an older firmware, or changed since) is validated once, the
-next time the list is opened, like any other package parse; a package that
+next time the list is opened, like any other package parse. So is a package
+whose line has no list of location hosts. Firmware 3.19.0 and older writes such
+lines, so the first list after an update from them checks those packages once.
+Firmware 3.18.0 and older also drops the hosts of every theme whenever it
+installs or deletes one; that check brings them back. A package that
 fails is listed with its error and checked again each time. Selecting a theme
 always runs the full validation. The `<id>.meta` files that firmware 3.1.0
 and 3.1.1 wrote, one per theme, are removed when the device starts.

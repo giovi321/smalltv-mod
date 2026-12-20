@@ -211,8 +211,13 @@ class ListAndBootTests(unittest.TestCase):
         # the hosts come from the index line, or from the package when there is no line
         fill = body(WEB, "__attribute__((noinline)) uint32_t fillFromIndex(")
         self.assertIn("setHosts(line.hosts.c_str())", fill)
+        # the list's check of a package is inspectListed(), which fills the row: the hosts of the package come from its summary
         inspect = body(WEB, "__attribute__((noinline)) bool inspectInto(")
-        self.assertIn("setHosts(info.hosts.c_str())", inspect)
+        self.assertIn("smalltv::inspectListed(", inspect)
+        listed = body(CATALOG, "inline bool inspectListed(")
+        fill = body(CATALOG, "inline void fillListed(")
+        self.assertIn("check->summary.hosts.c_str()", listed)
+        self.assertIn("row.setHosts(hosts)", fill)
 
     def test_a_rewrite_of_the_index_from_the_list_keeps_hosts_and_switch(self):
         write = body(WEB, "__attribute__((noinline)) void writeIndex(")
