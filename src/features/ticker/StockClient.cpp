@@ -224,9 +224,9 @@ static String buildGithubUrl(const char* symbol) {
 }
 
 // ---- parse: custom webhook contract ---------------------------------------
-__attribute__((noinline)) static bool parseWebhook(const Settings& s, StockData& d, Stream& stream) {
-  // Filter so unexpected/large fields don't blow up the heap.
-  JsonDocument filter;
+// Split out of parseWebhook (#144): built and done before the parse starts, so
+// its frame is not on the loop stack under the TLS read.
+__attribute__((noinline)) static void webhookFilter(JsonDocument& filter) {
   filter["symbol"] = true;
   filter["name"] = true;
   filter["price"] = true;
@@ -236,12 +236,11 @@ __attribute__((noinline)) static bool parseWebhook(const Settings& s, StockData&
   filter["range"] = true;
   filter["ok"] = true;
   filter["spark"] = true;
+}
 
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(
-      doc, stream, DeserializationOption::Filter(filter));
-  if (err) return false;
-
+// Runs after the parse has returned (#144).
+__attribute__((noinline)) static bool webhookApply(const Settings& s, StockData& d,
+                                                   const JsonDocument& doc) {
   if (doc["ok"].is<bool>() && doc["ok"].as<bool>() == false) return false;
   if (!doc["price"].is<float>() && !doc["price"].is<int>()) return false;
 
@@ -285,11 +284,21 @@ __attribute__((noinline)) static bool parseWebhook(const Settings& s, StockData&
   return true;
 }
 
-// ---- parse: Yahoo Finance chart payload -----------------------------------
-__attribute__((noinline)) static bool parseYahoo(const Settings& s, StockData& d, Stream& stream) {
-  // Keep only the handful of fields we need; the full payload is large and the
-  // `meta` object alone has many nested members we don't care about.
+__attribute__((noinline)) static bool parseWebhook(const Settings& s, StockData& d, Stream& stream) {
+  // Filter so unexpected/large fields don't blow up the heap.
   JsonDocument filter;
+  webhookFilter(filter);
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(
+      doc, stream, DeserializationOption::Filter(filter));
+  if (err) return false;
+  return webhookApply(s, d, doc);
+}
+
+// ---- parse: Yahoo Finance chart payload -----------------------------------
+// Split out of parseYahoo (#144): built and done before the parse starts, so
+// its frame is not on the loop stack under the TLS read.
+__attribute__((noinline)) static void yahooFilter(JsonDocument& filter) {
   JsonObject fmeta = filter["chart"]["result"][0]["meta"].to<JsonObject>();
   fmeta["regularMarketPrice"] = true;
   fmeta["chartPreviousClose"] = true;
@@ -298,12 +307,11 @@ __attribute__((noinline)) static bool parseYahoo(const Settings& s, StockData& d
   fmeta["shortName"]          = true;
   fmeta["longName"]           = true;
   filter["chart"]["result"][0]["indicators"]["quote"][0]["close"] = true;
+}
 
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(
-      doc, stream, DeserializationOption::Filter(filter));
-  if (err) return false;
-
+// Runs after the parse has returned (#144).
+__attribute__((noinline)) static bool yahooApply(const Settings& s, StockData& d,
+                                                 const JsonDocument& doc) {
   JsonObjectConst res  = doc["chart"]["result"][0];
   JsonObjectConst meta = res["meta"];
   if (meta.isNull()) return false;                 // bad symbol => result null
@@ -379,12 +387,25 @@ __attribute__((noinline)) static bool parseYahoo(const Settings& s, StockData& d
   return true;
 }
 
+__attribute__((noinline)) static bool parseYahoo(const Settings& s, StockData& d, Stream& stream) {
+  // Keep only the handful of fields we need; the full payload is large and the
+  // `meta` object alone has many nested members we don't care about.
+  JsonDocument filter;
+  yahooFilter(filter);
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(
+      doc, stream, DeserializationOption::Filter(filter));
+  if (err) return false;
+  return yahooApply(s, d, doc);
+}
+
 // ---- parse: cash.ch quote ---------------------------------------------------
 // {"data":{"quoteList":{"quoteList":{"edges":[{"node":{"lval":"1086.51",
 //  "iNetVperprV":"7.36","perfPercentage":"0.68","mCur":"USD",...}}]}}}}
 // Numeric fields arrive as JSON *strings*, so read them as text and atof().
-__attribute__((noinline)) static bool parseCashQuote(const Settings& s, StockData& d, Stream& stream) {
-  JsonDocument filter;
+// Split out of parseCashQuote (#144): built and done before the parse starts, so
+// its frame is not on the loop stack under the TLS read.
+__attribute__((noinline)) static void cashQuoteFilter(JsonDocument& filter) {
   JsonObject node =
       filter["data"]["quoteList"]["quoteList"]["edges"][0]["node"].to<JsonObject>();
   node["lval"]           = true;   // last value (price)
@@ -392,12 +413,11 @@ __attribute__((noinline)) static bool parseCashQuote(const Settings& s, StockDat
   node["perfPercentage"] = true;   // day change in %
   node["mCur"]           = true;
   node["mShortName"]     = true;
+}
 
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(
-      doc, stream, DeserializationOption::Filter(filter));
-  if (err) return false;
-
+// Runs after the parse has returned (#144).
+__attribute__((noinline)) static bool cashQuoteApply(const Settings& s, StockData& d,
+                                                     const JsonDocument& doc) {
   JsonObjectConst n = doc["data"]["quoteList"]["quoteList"]["edges"][0]["node"];
   const char* lval = n["lval"] | "";       // empty => unknown key / no fix yet
   if (!lval[0]) return false;
@@ -434,19 +454,29 @@ __attribute__((noinline)) static bool parseCashQuote(const Settings& s, StockDat
   return true;
 }
 
-// ---- parse: cash.ch daily-close series --------------------------------------
-// {"data":{"integration":{"solid":{"chart":{"timeserie":{"prices":
-//  [{"close":998.45},...]}}}}}} — closes are real JSON numbers here (unlike
-// the quote), oldest -> newest. Downsampling mirrors the Yahoo parser.
-__attribute__((noinline)) static bool parseCashChart(const Settings& s, StockData& d, Stream& stream) {
+__attribute__((noinline)) static bool parseCashQuote(const Settings& s, StockData& d, Stream& stream) {
   JsonDocument filter;
-  filter["data"]["integration"]["solid"]["chart"]["timeserie"]["prices"][0]["close"] = true;
-
+  cashQuoteFilter(filter);
   JsonDocument doc;
   DeserializationError err = deserializeJson(
       doc, stream, DeserializationOption::Filter(filter));
   if (err) return false;
+  return cashQuoteApply(s, d, doc);
+}
 
+// ---- parse: cash.ch daily-close series --------------------------------------
+// {"data":{"integration":{"solid":{"chart":{"timeserie":{"prices":
+//  [{"close":998.45},...]}}}}}} — closes are real JSON numbers here (unlike
+// the quote), oldest -> newest. Downsampling mirrors the Yahoo parser.
+// Split out of parseCashChart (#144): built and done before the parse starts, so
+// its frame is not on the loop stack under the TLS read.
+__attribute__((noinline)) static void cashChartFilter(JsonDocument& filter) {
+  filter["data"]["integration"]["solid"]["chart"]["timeserie"]["prices"][0]["close"] = true;
+}
+
+// Runs after the parse has returned (#144).
+__attribute__((noinline)) static bool cashChartApply(const Settings& s, StockData& d,
+                                                     const JsonDocument& doc) {
   JsonArrayConst prices =
       doc["data"]["integration"]["solid"]["chart"]["timeserie"]["prices"];
   if (prices.isNull()) return false;         // unknown key / empty series
@@ -482,6 +512,16 @@ __attribute__((noinline)) static bool parseCashChart(const Settings& s, StockDat
     if (d.sparkCount > 0) d.spark[d.sparkCount - 1] = last;  // pin newest
   }
   return true;
+}
+
+__attribute__((noinline)) static bool parseCashChart(const Settings& s, StockData& d, Stream& stream) {
+  JsonDocument filter;
+  cashChartFilter(filter);
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(
+      doc, stream, DeserializationOption::Filter(filter));
+  if (err) return false;
+  return cashChartApply(s, d, doc);
 }
 
 // ---- one HTTP(S) GET + parse ----------------------------------------------
