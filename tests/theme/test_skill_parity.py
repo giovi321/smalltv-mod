@@ -163,6 +163,7 @@ class PackageParityTests(unittest.TestCase):
         runs = [
             ('pixel-room', '2026-11-06T10:09:55', 10, 30, None, None),
             ('terminal-ops', '2026-09-23T23:58:58', 1, 4, None, None),
+            ('terminal-ops', '2026-09-23T23:58:58', 1, 4, None, 'ru'),
             ('live-status', '2026-11-06T10:09:55', 10, 20, None, None),
             ('live-status', '2026-11-06T10:09:55', 15, 30,
              {'status.label': 'Build pipeline is green again', 'status.level': '73', 'status.state': 'OK'}, None),
@@ -254,7 +255,7 @@ MANIFESTS = {
     'bad time name': manifest(layers=[dict(shape(shape='hand', length=50), angle=0,
                                            bind={'angle': dict(SECOND, source='time.millis')})]),
     'spec1 time bind': manifest(spec=1, layers=[dict(TEXT, bind={'x': {'source': 'time.second', 'input': [0, 60], 'output': [0, 100]}})]),
-    'lang ok': layer(value={'en': 'a', 'de': 'b'}),
+    'lang ok': layer(value={'en': 'a', 'de': 'b', 'ru': '{MONTH}'}),
     'lang no en': layer(value={'de': 'b'}),
     'lang bad key': layer(value={'en': 'a', 'nl': 'b'}),
     'lang spec1': manifest(spec=1, layers=[dict(TEXT, value={'en': 'a'})]),

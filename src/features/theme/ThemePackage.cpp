@@ -249,8 +249,8 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
     if (path == "theme.json") {
       if (e.length == 0 || e.length > MaxManifest) return false;
     } else if (path.compare(0, 6, "fonts/") == 0 && path.size() > 10 && path.compare(path.size() - 4, 4, ".stf") == 0) {
-      // A font (spec 2, #31): "STF1", then the line height, baseline, first
-      // code point, glyph count and fallback code point, 3 zero bytes;
+      // A font (spec 2): "STF1" or "STF2", then the line height, baseline, first
+      // code point, dense count, fallback, sparse count and two zeros;
       // checkFont() checks the rest. A manifest can use MaxFonts fonts, so
       // a package with more is refused before they are checked: each check
       // reads the whole font (#69 review).
@@ -259,7 +259,7 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
         appendFlash(error, tooManyFontFiles);
         return false;
       }
-      if (e.length < 12 || !source_.read(pos, b, 12) || memcmp(b, "STF1", 4)) return false;
+      if (e.length < 12 || !source_.read(pos, b, 12) || (memcmp(b, "STF1", 4) && memcmp(b, "STF2", 4))) return false;
       // The baseline is the ascent, the rows of the line box above it, so 1
       // to the line height. A packer that found no ink above the baseline
       // wrote 0 (#31 review): that gets a message of its own.
@@ -270,7 +270,7 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
       }
       e.compressed = true;
       e.width = b[6];
-      e.height = b[7];
+      e.height = b[7] + b[9];
       font = true;
       if (!checkFont(e)) return false;
     } else {
@@ -591,7 +591,8 @@ bool Package::blendRow(AssetHandle handle, AssetSlot& slot, int y, int x, int co
   return readRow(handle, &slot, y, x, count, nullptr, nullptr, pixels);
 }
 // An STF font (spec 2): the 12-byte header (see readIndex()), one 8-byte
-// record per code point from the first on, then the glyph bitmaps. A record
+// record per dense code point. STF2 adds sorted pairs of a BMP key (u16)
+// and the same record. Both sets share one bitmap area. A record
 // is a u16 bitmap offset (from the start of the bitmaps), the advance, the
 // ink's left and top within the glyph's advance and the line, its width and
 // height, and a zero byte; an advance of 0 means no glyph, with all 8 bytes
@@ -603,7 +604,7 @@ bool Package::blendRow(AssetHandle handle, AssetSlot& slot, int y, int x, int co
 // install, at every load and in the listing: the records and the bitmaps
 // are each read front to back through a 64-byte window, and the check
 // pauses for the device after every glyph (#69 review). The largest font
-// the format allows is about 1,040 reads, and readIndex() lets a package
+// the format allows is about 1,060 reads, and readIndex() lets a package
 // carry at most MaxFonts of them.
 bool Package::checkFont(const Entry& e) const {
   uint8_t h[12];
@@ -611,17 +612,31 @@ bool Package::checkFont(const Entry& e) const {
   const unsigned height = h[4], first = h[6], count = h[7], fallback = h[8];
   // The baseline, h[5], is checked in readIndex(), with its own message.
   if (height < 6 || height > 96 || first < 32 || !count || first + count > 127 ||
-      fallback < first || fallback >= first + count || h[9] || h[10] || h[11] || e.length < 12 + 8 * count) return false;
-  const uint32_t bitmaps = 12 + 8 * count;
+      fallback < first || fallback >= first + count || h[10] || h[11] || e.length < 12 + 8 * count) return false;
+  const unsigned sparse = h[9];
+  if (h[3] == '2') {
+    if (!sparse || sparse > ThemeFont::MaxSparse || first != 32 || count != ThemeFont::DenseCount) return false;
+  } else if (sparse) return false;
+  const uint32_t bitmaps = 12 + 8 * count + 10 * sparse;
+  if (bitmaps > e.length) return false;
+  unsigned previous = 127;
   Reader records(source_, e.offset + 12, e.offset + bitmaps);
   Reader bits(source_, e.offset + bitmaps, e.offset + e.length);
   uint32_t at = 0;
   bool hasFallback = false;
-  for (unsigned i = 0; i < count; ++i) {
+  for (unsigned i = 0; i < count + sparse; ++i) {
     if (i > 0) source_.pause();
+    if (i >= count) {
+      uint8_t key[2];
+      if (!records.byte(key[0]) || !records.byte(key[1])) return false;
+      const unsigned cp = u16(key);
+      if (cp <= previous || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+      previous = cp;
+    }
     uint8_t g[8];
     for (uint8_t& byte : g) if (!records.byte(byte)) return false;
     const unsigned advance = g[2], left = g[3], top = g[4], width = g[5], rows = g[6], bytes = (width + 1) / 2;
+    if (i >= count && !advance) return false;
     if (!width || !rows) {
       // No glyph, or one without ink (a space): no bitmap.
       if (u16(g) || left || top || width || rows || g[7] || advance > 120) return false;
@@ -680,18 +695,24 @@ __attribute__((noinline)) bool Package::checkLayerFont(size_t index, Layer& l, T
   if (!font.advances.empty()) return true;
   font.first = h[6];
   font.fallback = h[8];
-  font.advances.assign(h[7], 0);
-  Reader reader(source_, offset + 12, offset + 12 + 8u * h[7]);
-  for (uint8_t& advance : font.advances) {
-    uint8_t g[8];
-    for (uint8_t& byte : g) {
-      if (reader.byte(byte)) continue;
-      // The file could not be read here (the records were read whole when the index was built): say which one.
-      error = path;
-      appendFlash(error, cannotRead);
-      return false;
+  font.sparse = h[9];
+  const unsigned count = h[7] + h[9];
+  font.advances.assign(count + 2u * h[9], 0);
+  Reader reader(source_, offset + 12, offset + 12 + 8u * count + 2u * h[9]);
+  auto readByte = [&](uint8_t& value) {
+    if (reader.byte(value)) return true;
+    error = path;
+    appendFlash(error, cannotRead);
+    return false;
+  };
+  for (unsigned i = 0; i < count; ++i) {
+    if (i >= h[7]) {
+      const unsigned at = count + 2 * (i - h[7]);
+      if (!readByte(font.advances[at]) || !readByte(font.advances[at + 1])) return false;
     }
-    advance = g[2];
+    uint8_t g[8];
+    for (uint8_t& byte : g) if (!readByte(byte)) return false;
+    font.advances[i] = g[2];
   }
   return true;
 }
@@ -707,7 +728,9 @@ bool Package::glyphRow(AssetHandle handle, uint8_t code, int y, uint8_t* coverag
   Glyph& g = glyphs_[code % GlyphSlots];
   if (g.code != code || g.font != handle) {
     uint8_t b[8];
-    if (!source_.read(offset + 12 + 8u * (code - first), b, 8)) return false;
+    // Sparse entries start at slot 127 and each has a two-byte key before its record.
+    const unsigned keys = code >= ThemeFont::FirstSparse ? code - ThemeFont::FirstSparse + 1 : 0;
+    if (!source_.read(offset + 12 + 8u * (code - first) + 2u * keys, b, 8)) return false;
     g.font = static_cast<uint8_t>(handle);   // below MaxEntries
     g.code = code;
     g.bitmap = u16(b);
@@ -721,7 +744,9 @@ bool Package::glyphRow(AssetHandle handle, uint8_t code, int y, uint8_t* coverag
   if (y < g.top || y >= g.top + g.rows) return true;
   if (g.width > MaxGlyphWidth) return false;   // the load check allows none; `coverage` has no room for it
   const unsigned bytes = (g.width + 1) / 2;
-  if (!source_.read(offset + 12 + 8u * records + g.bitmap + (y - g.top) * bytes, coverage, bytes)) return false;
+  const unsigned keys = records > ThemeFont::DenseCount ? records - ThemeFont::DenseCount : 0;
+  const uint32_t bitmaps = offset + 12 + 8u * records + 2u * keys;
+  if (!source_.read(bitmaps + g.bitmap + (y - g.top) * bytes, coverage, bytes)) return false;
   for (int i = g.width - 1; i >= 0; --i) coverage[i] = (i % 2 ? coverage[i / 2] & 15 : coverage[i / 2] >> 4) * 17;
   width = g.width;
   return true;

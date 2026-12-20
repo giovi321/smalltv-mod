@@ -100,7 +100,10 @@ int main() {
   assert(!parses(2, R"({"en":"a","pt":"b\u0001"})"));
   assert(!parses(2, R"([])"));
   assert(!parses(2, R"(null)"));
-  // Limits: 128 bytes per language, six languages.
+  assert(languageFromCode("ru") == kRussian);
+  assert(parses(2, R"({"en":"{DD}","ru":"{MONTH}"})", theme, error));
+  assert(rendered(theme, kRussian, t) == "September");  // no font
+  // Limits: 128 bytes per language.
   const std::string max(128, 'x'), over(129, 'x');
   assert(parses(2, "{\"en\":\"" + max + "\",\"pt\":\"" + max + "\",\"es\":\"" + max + "\",\"fr\":\"" + max + "\",\"de\":\"" + max + "\",\"it\":\"" + max + "\"}"));
   assert(!parses(2, "{\"en\":\"a\",\"it\":\"" + over + "\"}"));

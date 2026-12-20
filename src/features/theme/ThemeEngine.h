@@ -370,12 +370,32 @@ inline bool operator==(const ThemeValue& a, const ThemeValue& b) { return a.key 
 // is loaded. The bitmaps stay in the package (Assets::glyphRow()), and the
 // font's line height becomes the `size` of every text layer that uses it.
 struct ThemeFont {
+  static constexpr unsigned DenseCount = 95;
+  static constexpr unsigned FirstSparse = 32 + DenseCount;
+  static constexpr unsigned MaxSparse = 128;
   std::string name;
-  uint8_t first = 0, fallback = 0;
+  uint8_t first = 0, fallback = 0, sparse = 0;
   std::vector<uint8_t> advances;   // from code point `first` on; 0: no glyph
+  // STF2: 95 ASCII advances, N extra advances, N sorted little-endian BMP codes.
+  // Map once at date expansion. Layout and drawing still use one-byte slots.
+  uint8_t sparseGlyph(uint16_t code) const {
+    const unsigned n = sparse;
+    if (!n) return 0;
+    const uint8_t* map = advances.data() + DenseCount + n;
+    unsigned lo = 0, hi = n;
+    while (lo < hi) {
+      unsigned mid = (lo + hi) / 2;
+      unsigned key = map[mid*2] | (unsigned(map[mid*2+1]) << 8);
+      if (key == code) return FirstSparse + mid;
+      if (code < key) hi = mid;
+      else lo = mid + 1;
+    }
+    return 0;
+  }
   // The code point drawn for byte `c`: `c` itself, or the fallback glyph.
   uint8_t glyph(uint8_t c) const {
-    return c >= first && size_t(c - first) < advances.size() && advances[c - first] ? c : fallback;
+    const size_t count = sparse ? DenseCount + sparse : advances.size();
+    return c >= first && size_t(c - first) < count && advances[c - first] ? c : fallback;
   }
   int advance(uint8_t c) const {
     const size_t at = size_t(glyph(c) - first);

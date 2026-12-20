@@ -64,7 +64,7 @@ TIME_NAMES = ['second', 'minute', 'hour', 'hour12', 'secondOfDay', 'day', 'month
 # The values each time.* source takes (ThemeEngine.cpp timeValue(); moonAge() counts whole days, 0 to 29).
 TIME_RANGES = {'second': (0, 59), 'minute': (0, 59), 'hour': (0, 23), 'hour12': (0, 11), 'secondOfDay': (0, 86399),
                'day': (1, 31), 'month': (1, 12), 'weekday': (0, 6), 'moon': (0, 29)}
-LANGS = ['en', 'pt', 'es', 'fr', 'de', 'it']
+LANGS = ['en', 'pt', 'es', 'fr', 'de', 'it', 'ru']
 ROTATION = ('arc', 'hand', 'ticks')
 
 PALETTES = {
@@ -547,7 +547,7 @@ def validate(theme, assets=None):
                     fail(f'{p}.value', 'needs an "en" text, shown for every other language')
                 for k, text in v.items():
                     if k not in LANGS:
-                        fail(f'{p}.value', f'unknown language {k}, expected en, pt, es, fr, de or it')
+                        fail(f'{p}.value', f'unknown language {k}, expected en, pt, es, fr, de, it or ru')
                     elif not isinstance(text, str) or not 1 <= len(text) <= 128:
                         fail(f'{p}.value.{k}', 'each language expects 1 to 128 bytes')
                     elif not valid_text(text, fields, spec, own_device):
@@ -1556,6 +1556,9 @@ class Renderer:
         self.theme, self.assets = theme, assets
         self.lang = LANGS.index(lang) if theme['spec'] >= 2 and lang in LANGS else 0
         self.lang_code = LANGS[self.lang]
+        # This standalone renderer has only the built-in ASCII font.
+        if self.lang_code == 'ru':
+            self.lang = 0
         self.data = data or {}
         # Only a spec 2 theme may set `decimals` (the validator refuses it in spec 1).
         self.decimals = {f'{s["id"]}.{f["id"]}': f['decimals'] for s in theme.get('data') or [] for f in s['fields']
