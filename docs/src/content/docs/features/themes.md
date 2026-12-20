@@ -22,6 +22,16 @@ are in `examples/themes/pixel-room/`. `examples/themes/live-status.stheme`
 demonstrates scrolling text and fetched-data bindings; see
 [Example: a dynamic dashboard](#example-a-dynamic-dashboard).
 
+## Community themes
+
+Themes that others publish in repositories of their own. This project does not
+run or check them; questions about a theme go to its author.
+
+- [Sky Hills and Sky City](https://github.com/sanerdemirel/smalltv-sky-themes):
+  the sky over hills or over a city skyline follows the weather and the light
+  outside. Needs firmware v3.19.0 or later (the device location in a data
+  source; the 40-layer limit is there from v3.17.0). Licence: CC BY-NC 4.0.
+
 ## Design in SmallTV Studio
 
 [SmallTV Studio](https://giovi321.github.io/smalltv-studio/) is the visual
