@@ -49,6 +49,21 @@ allowed together with a `frame` binding. `stheme.py preview` hides the layer lik
 Everything else builds as spec 1. Spec 1 always shows English month and day names; set
 `"spec": 2` explicitly when the user wants them in the device language.
 
+## Russian dates
+
+Use spec 2, the [Russian dates font recipe](https://giovi321.github.io/smalltv-mod/features/themes/#russian-dates)
+and a licensed TrueType font covering the date names. Set `font` on each date layer.
+Use `{DD} {MONTH}` for **18 декабря** and a separate `{MONTH}` for **Декабрь**.
+Keep manifest literals ASCII. A missing letter makes the whole token fall back
+to English. The standalone script only previews the built-in font, so build
+and preview from a repository checkout with STF2 support. Firmware through
+v3.20.0 refuses STF2 packages.
+
+```sh
+python3 tools/smalltv_theme.py build my-clock my-clock.stheme
+python3 tools/smalltv_theme.py preview my-clock.stheme preview.html --lang ru --time 2026-12-18T14:37:00
+```
+
 ## Analog hand recipes (tested against the firmware renderer)
 
 Angles are whole degrees, 0 at 12 o'clock, clockwise. Second and minute hands:

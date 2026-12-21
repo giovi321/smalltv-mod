@@ -40,7 +40,7 @@ def main():
     preview.add_argument('--time', help='Local wall time, e.g. 2026-09-18T10:24:00 (default: computer time)')
     preview.add_argument('--data', action='append', default=[], metavar='KEY=VALUE',
                          help='Inject a declared data value into every preview frame')
-    preview.add_argument('--lang', choices=['en', 'pt', 'es', 'fr', 'de', 'it'],
+    preview.add_argument('--lang', choices=['en', 'pt', 'es', 'fr', 'de', 'it', 'ru'],
                          help='Device language for month and weekday names and localized text (default: en)')
     args = parser.parse_args()
     try:

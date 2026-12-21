@@ -19,6 +19,7 @@
 #include <pgmspace.h>   // PROGMEM, memcpy_P (both cores ship it)
 #else
 #define PROGMEM
+#define pgm_read_word(p) (*(p))
 #define pgm_read_byte(p) (*reinterpret_cast<const unsigned char*>(p))
 #define strcmp_P strcmp
 #define strlen_P strlen
@@ -1393,7 +1394,7 @@ __attribute__((noinline)) static bool parseTextValue(JsonObjectConst o, Theme& t
   bool english = false;
   for (JsonPairConst p : languages) {
     int index = languageIndex(p.key().c_str(), p.key().size());
-    if (index < 0) return f.fail("value", "unknown language " + printableKey(p.key().c_str(), p.key().size()) + ", expected en, pt, es, fr, de or it");
+    if (index < 0) return f.fail("value", "unknown language " + printableKey(p.key().c_str(), p.key().size()) + ", expected en, pt, es, fr, de, it or ru");
     if (!p.value().is<const char*>()) return f.fail("value", "each language needs a string");
     JsonString s = p.value().as<JsonString>();
     std::string text(s.c_str(), s.size());
@@ -1696,33 +1697,62 @@ std::string expandText(const std::string& value, const tm* t) {
   static const std::vector<ThemeValue> empty;
   return expandText(value, t, empty);
 }
-// Month and weekday names, one fixed-width NUL-padded slot each, in flash
-// (PROGMEM on the ESP8266): the full names and, separately, the abbreviations,
-// so none is cut from the full name. ASCII only, because the built-in font is.
-// Only the slot being expanded is copied out, into a small stack buffer.
+// Russian date words share a packed table. Each BMP letter occupies one
+// char16_t, so the byte-sized offsets count letters, not UTF-8 bytes.
+enum : uint8_t { ruMonths = 0, ruDateMonths = 12, ruWeekdays = 24, ruWD = 31 };
+static const char16_t ruLetters[] PROGMEM =
+    u"Январь" u"Февраль" u"Март" u"Апрель" u"Май" u"Июнь" u"Июль" u"Август" u"Сентябрь" u"Октябрь" u"Ноябрь" u"Декабрь"
+    u"января" u"февраля" u"марта" u"апреля" u"мая" u"июня" u"июля" u"августа" u"сентября" u"октября" u"ноября" u"декабря"
+    u"Воскресенье" u"Понедельник" u"Вторник" u"Среда" u"Четверг" u"Пятница" u"Суббота"
+    u"Вс" u"Пн" u"Вт" u"Ср" u"Чт" u"Пт" u"Сб";
+static const uint8_t ruOffsets[] PROGMEM = {
+    0, 6, 13, 17, 23, 26, 30, 34, 40, 48, 55, 61,
+    68, 74, 81, 86, 92, 95, 99, 103, 110, 118, 125, 131,
+    138, 149, 160, 167, 172, 179, 186,
+    193, 195, 197, 199, 201, 203, 205,
+    sizeof(ruLetters) / sizeof(ruLetters[0]) - 1
+};
+
+__attribute__((noinline)) static bool russianName(const ThemeFont* font, unsigned word, std::string& value, bool shortMonth = false) {
+  if (!font || !font->sparse) return false;
+  unsigned first = pgm_read_byte(ruOffsets + word);
+  // Each Russian month abbreviation is the first three letters of its standalone name.
+  unsigned end = shortMonth ? first + 3 : pgm_read_byte(ruOffsets + word + 1);
+  char buf[12]; // longest date word is 11 letters
+  if (end >= sizeof(ruLetters) / sizeof(ruLetters[0]) || end - first > sizeof(buf)) return false;
+  size_t used = 0;
+  for (unsigned i = first; i < end; ++i) {
+    uint16_t code = pgm_read_word(ruLetters + i);
+    uint8_t glyph = font->sparseGlyph(code);
+    if (!glyph) return false;
+    buf[used++] = char(glyph);
+  }
+  value.assign(buf, used);
+  return true;
+}
 constexpr size_t MonthSlot = 11, DaySlot = 14, ShortSlot = 5;
-static const char monthNames[kLanguageCount][12][MonthSlot] PROGMEM = {
+static const char monthNames[kRussian][12][MonthSlot] PROGMEM = {
   {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"},
   {"Janeiro", "Fevereiro", "Marco", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"},
   {"Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"},
   {"Janvier", "Fevrier", "Mars", "Avril", "Mai", "Juin", "Juillet", "Aout", "Septembre", "Octobre", "Novembre", "Decembre"},
   {"Januar", "Februar", "Maerz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"},
   {"Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"}};
-static const char monthShort[kLanguageCount][12][ShortSlot] PROGMEM = {
+static const char monthShort[kRussian][12][ShortSlot] PROGMEM = {
   {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"},
   {"Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"},
   {"Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"},
   {"Janv", "Fevr", "Mars", "Avr", "Mai", "Juin", "Juil", "Aout", "Sept", "Oct", "Nov", "Dec"},
   {"Jan", "Feb", "Mar", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"},
   {"Gen", "Feb", "Mar", "Apr", "Mag", "Giu", "Lug", "Ago", "Set", "Ott", "Nov", "Dic"}};
-static const char dayNames[kLanguageCount][7][DaySlot] PROGMEM = {
+static const char dayNames[kRussian][7][DaySlot] PROGMEM = {
   {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
   {"Domingo", "Segunda-feira", "Terca-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sabado"},
   {"Domingo", "Lunes", "Martes", "Miercoles", "Jueves", "Viernes", "Sabado"},
   {"Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"},
   {"Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"},
   {"Domenica", "Lunedi", "Martedi", "Mercoledi", "Giovedi", "Venerdi", "Sabato"}};
-static const char dayShort[kLanguageCount][7][ShortSlot] PROGMEM = {
+static const char dayShort[kRussian][7][ShortSlot] PROGMEM = {
   {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
   {"Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sab"},
   {"Dom", "Lun", "Mar", "Mie", "Jue", "Vie", "Sab"},
@@ -1828,7 +1858,7 @@ static int fieldDecimals(const std::vector<ThemeDataSource>* data, const std::st
   }
   return -1;
 }
-static std::string expandTextWith(const std::string& value, const tm* t, const std::vector<ThemeValue>& values, const std::vector<ThemeDataSource>* data, const std::vector<ThemeValue>& device, uint8_t language);
+static std::string expandTextWith(const std::string& value, const tm* t, const std::vector<ThemeValue>& values, const std::vector<ThemeDataSource>* data, const std::vector<ThemeValue>& device, uint8_t language, const ThemeFont* font = nullptr);
 // Substitutes every {token} in a validated text template: clock/date tokens
 // first (only when `t` is non-null and the field is in range), then a
 // matching fetched value, and "--" if neither resolves -- the same fallback
@@ -1862,8 +1892,9 @@ std::string expandText(const std::string& value, const tm* t, const std::vector<
 std::string expandText(const std::string& value, const tm* t, const std::vector<ThemeValue>& values, const std::vector<ThemeDataSource>& data, const std::vector<ThemeValue>& device, uint8_t language) {
   return expandTextWith(value, t, values, &data, device, language);
 }
-static std::string expandTextWith(const std::string& value, const tm* t, const std::vector<ThemeValue>& values, const std::vector<ThemeDataSource>* data, const std::vector<ThemeValue>& device, uint8_t language) {
-  if (language >= kLanguageCount) language = 0;
+static std::string expandTextWith(const std::string& value, const tm* t, const std::vector<ThemeValue>& values, const std::vector<ThemeDataSource>* data, const std::vector<ThemeValue>& device, uint8_t language, const ThemeFont* font) {
+  const bool ru = language == kRussian;
+  if (language >= kRussian) language = 0;  // ASCII fallback table
   // No "{": nothing to look up, so the text is the value. A copy holds exactly its length (one allocation
   // of length + 1 bytes over 15 characters), where a string built one character at a time grows 15, 30, 60, ...
   if (value.find('{') == std::string::npos) return value;
@@ -1901,12 +1932,20 @@ static std::string expandTextWith(const std::string& value, const tm* t, const s
       } else if (key == "AMPM" && t->tm_hour >= 0 && t->tm_hour < 24) {
         v = t->tm_hour < 12 ? "AM" : "PM";
       } else if ((key == "MON" || key == "MONTH") && t->tm_mon >= 0 && t->tm_mon < 12) {
-        v = key == "MON" ? localName(monthShort[language][t->tm_mon], ShortSlot) : localName(monthNames[language][t->tm_mon], MonthSlot);
+        // Full month names take the genitive when the same template includes a day number.
+        const int m = t->tm_mon;
+        const bool abbreviated = key == "MON";
+        if (!ru || !russianName(font, m + (!abbreviated && value.find("{DD}") != std::string::npos
+                                           ? ruDateMonths : ruMonths), v, abbreviated))
+          v = key == "MON" ? localName(monthShort[language][t->tm_mon], ShortSlot) : localName(monthNames[language][t->tm_mon], MonthSlot);
       } else if ((key == "WD" || key == "WEEKDAY") && t->tm_wday >= 0 && t->tm_wday < 7) {
-        v = key == "WD" ? localName(dayShort[language][t->tm_wday], ShortSlot) : localName(dayNames[language][t->tm_wday], DaySlot);
+        if (!ru || !russianName(font, (key == "WD" ? ruWD : ruWeekdays) + t->tm_wday, v))
+          v = key == "WD" ? localName(dayShort[language][t->tm_wday], ShortSlot) : localName(dayNames[language][t->tm_wday], DaySlot);
       }
     }
-    if (v == "--") for (const auto& item : values) if (item.key == key) {
+    // External bytes must never be treated as private glyph slots.
+    const bool external = v == "--";
+    if (external) for (const auto& item : values) if (item.key == key) {
       v = item.value;
       const int places = fieldDecimals(data, key);
       if (places >= 0) roundDecimal(item.value, places, v);
@@ -1916,6 +1955,8 @@ static std::string expandTextWith(const std::string& value, const tm* t, const s
       v = item.value;
       break;
     }
+    if (external && font && font->sparse)
+      for (char& c : v) if (static_cast<uint8_t>(c) >= ThemeFont::FirstSparse) c = char(font->fallback);
     out += v;
     i = end + 1;
   }
@@ -2465,7 +2506,7 @@ std::vector<Rect> Engine::update(uint32_t now, const tm* time) {
       // every second.
       const std::string& source = theme_.spec >= 2 ? layerText(theme_, l, language_) : l.content;
       if (full_ || languageChanged_ || source.find('{') != std::string::npos) {
-        std::string text = theme_.spec >= 2 ? expandTextWith(source, time, values_, &theme_.data, device_, language_) : expandText(source, time, values_);
+        std::string text = theme_.spec >= 2 ? expandTextWith(source, time, values_, &theme_.data, device_, language_, l.font ? &theme_.fonts[l.font - 1] : nullptr) : expandText(source, time, values_);
         std::string& shown = texts_[s.textSlot];
         if (text != shown) {
           shown = std::move(text);

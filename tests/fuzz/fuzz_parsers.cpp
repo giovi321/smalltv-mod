@@ -109,6 +109,7 @@ void exercise(Package& package, const Theme& theme, Rng& rng) {
   }
   Engine engine;
   engine.setTheme(theme, 0);
+  if (!theme.fonts.empty() && theme.fonts[0].sparse) engine.setLanguage(kRussian);
   std::vector<ThemeValue> values;
   static const char* const junk[] = {"", "0", "-1", "-2147483648", "2147483647", "4294967296", "99999999999999999999", "1e308", "-1e308", "nan", "abc", "\xff\xfe"};
   for (const auto& source : theme.data)
@@ -705,7 +706,7 @@ Bytes mutateFontPackage(const Bytes& seed, Rng& rng) {
   for (auto& r : records) {
     if (r.path.compare(0, 6, "fonts/") || r.payload.size() < 12) continue;
     for (unsigned n = 1 + rng.below(3); n; --n) {
-      const size_t head = std::min<size_t>(r.payload.size(), 12 + 8 * uint8_t(r.payload[7]));
+      const size_t head = std::min<size_t>(r.payload.size(), 12 + 8 * uint8_t(r.payload[7]) + 10 * uint8_t(r.payload[9]));
       const size_t at = rng.chance(4) ? rng.below(r.payload.size()) : rng.below(head);
       static const int widths[] = {1, 1, 2};
       putLe(r.payload, at, extremes[rng.below(extremeCount)], widths[rng.below(3)]);
@@ -876,6 +877,8 @@ int main(int argc, char** argv) {
     for (const auto& p : listDir(root + "/examples/themes"))
       if (p.find("bebas") != std::string::npos && p.size() > 7 && p.compare(p.size() - 7, 7, ".stheme") == 0 && readFile(p, data))
         corpus[FontTarget].push_back(data);
+    if (readFile(root + "/tests/fuzz/corpus/font/stf2.stheme", data))
+      corpus[FontTarget].push_back(data);
     for (int i = 0; i < 6; ++i) corpus[FontTarget].push_back(fontPackage(seeds));
   }
   // Manifests that reach parser branches the bundled themes do not (`show`, `decimals`, `bind.frame`).

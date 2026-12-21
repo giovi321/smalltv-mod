@@ -139,7 +139,7 @@ static const Row pinned[] = {
     {"a binding on a declared field", true, "par"},
     {"a binding on an undeclared field", false, "layers[0].bind.width.source: expected a declared data field"},
     {"a text in two languages", true, "par"},
-    {"a text in a language that is unknown", false, "layers[0].value: unknown language xx, expected en, pt, es, fr, de or it"},
+    {"a text in a language that is unknown", false, "layers[0].value: unknown language xx, expected en, pt, es, fr, de, it or ru"},
     {"a text in two languages on spec 1", false, "layers[0].value: a text per language needs spec 2"},
     {"a text in two languages without en", false, "layers[0].value: the en text is required"},
     {"20 layers of 3 languages (translation budget)", false, "^layers[5].value: the translations of a theme share 1024 bytes of RAM, "},

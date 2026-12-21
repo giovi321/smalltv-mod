@@ -497,15 +497,18 @@ without it.
 #### Localized text
 
 Localized text needs firmware v3.4.0 or later. The device has a language setting (Settings, Clock & night mode, Clock language;
-`clock.lang` in the settings file). It takes `en`, `pt`, `es`, `fr`, `de` or `it`
+`clock.lang` in the settings file). It takes `en`, `pt`, `es`, `fr`, `de`, `it` or `ru`
 and defaults to `en`. In a `"spec": 2` theme:
 
-- `{MON}`, `{MONTH}`, `{WD}` and `{WEEKDAY}` come out in that language. The names
-  are plain ASCII, because the built-in font is (Portuguese `Marco`, `Terca-feira`,
+- `{MON}`, `{MONTH}`, `{WD}` and `{WEEKDAY}` use the clock language.
+  The six Latin-script languages use ASCII (Portuguese `Marco`, `Terca-feira`,
   Spanish `Miercoles`, French `Fevrier`, German `Maerz`), and the abbreviations come
   from tables, not from cutting the name (French `Juin` and `Juil`, `Sept`;
   Portuguese `Set`; German `Son`, `Mon`). A `"spec": 1` theme keeps English names, whatever the
   device language.
+- Russian (`ru`) needs [an STF2 font](#russian-dates) on the layer. The engine
+  uses the English name for a token if any letter of its Russian name is
+  missing. This also applies to the built-in font and STF1 fonts.
 - A text layer's `value` may be an object with one string per language instead
   of a single string:
 
@@ -518,7 +521,7 @@ and defaults to `en`. In a `"spec": 2` theme:
 theme never shows an empty layer. The other keys are the codes above, in lower
 case; any other key is an error. Every string follows the rules of a plain `value`
 (1 to 128 printable ASCII bytes, only declared variables), is checked when the package
-is installed, and may use any variable. The object has at most six entries, one
+is installed, and may use any variable. The object has at most seven entries, one
 per language, and the non-English texts of a whole theme share 1,024 bytes of RAM: each counts
 28 bytes and, past 15 characters, its text too, so that is about 36 short ones or
 6 of 128 characters (the English ones are not counted). In a `"spec": 1` theme an object is refused with the layer named, so
@@ -551,12 +554,12 @@ The packer compiles `fonts/clock.json` in the source theme into
 | --- | --- |
 | `file` | A TrueType (`.ttf`, glyf outlines) file in `fonts/` |
 | `size` | Pixels per em, 4–200 |
-| `glyphs` | The printable ASCII characters to keep, for example `"0123456789:"` |
+| `glyphs` | Printable ASCII and up to 128 extra BMP characters, for example `"0123456789:"` |
 | `fallback` | Optional: one of `glyphs`, or `-`, which every font keeps; drawn for any character the font lacks. Default `?` when kept, else `-` |
 | `grain` | Optional, cosmetic: `{"seed": 0-65535, "density": 1-100, "strength": 1-100}`, all integers. A chalk look, see below |
 
-Keep only the characters the theme shows: each costs flash in the package,
-not RAM on the device. For a clock face, the digits and `:` are enough; for
+Keep only the characters the theme shows. Each adds bitmap data to the package.
+Each extra STF2 character also needs three bytes of RAM. For a clock face, the digits and `:` are enough; for
 `{WD}` and `{MON}`, add the letters of the names in each language the device
 may be set to (see [Localized text](#localized-text)), and of every string of a
 localized `value`. A character the
@@ -594,13 +597,14 @@ integer from 1 to 100`.
 ```
 
 A theme may use up to four fonts, and a package with more than four `.stf`
-entries is refused. The device keeps one byte per glyph in RAM (its advance,
-to lay out text) and reads the glyph bitmaps from the package while it
+entries is refused. The device stores each advance in one byte of RAM.
+STF2 uses 95 advance bytes for ASCII and three bytes per extra glyph
+(two for the code point and one for the advance). The device reads the glyph bitmaps from the package while it
 draws, one glyph row at a time. A theme with a font layer also keeps the
 last 16 glyph records it read (128 bytes, allocated when the theme is
 loaded), so each row of a text reads only the bitmaps. Checking a font reads
-it in 64-byte pieces and yields to the system after every glyph; the largest
-font the format allows is about 1,040 reads.
+it in 64-byte pieces and yields to the system after every glyph; the bitmap
+area alone can require up to 1,024 such reads.
 
 Fonts carry their own licence: use fonts whose licence allows embedding,
 such as the [SIL Open Font License](https://openfontlicense.org), and ship
@@ -617,6 +621,29 @@ Firmware before 3.6.0 refuses a package with fonts with "Invalid or truncated
 with `fonts/<name>.stf: font needs "spec": 2`. A font whose baseline is 0 or
 below the line box is refused with `fonts/<name>.stf: font baseline must be 1
 to the line height`.
+
+#### Russian dates
+
+Use firmware with STF2 support. Versions through v3.20.0 refuse packages
+containing STF2 fonts. The packer warns when it writes one. A font with
+only ASCII characters still builds as STF1.
+
+Put a Cyrillic TrueType font next to `fonts/date.json`. This example covers
+Russian and English date names, digits and spaces. Add any punctuation
+used by the layer and keep the font licence with the source.
+
+```json
+{"file":"DejaVuSansMono.ttf","size":16,"glyphs":" 0123456789ADFJMNOSTWabcdeghilmnoprstuvyАВДИМНОПСФЧЯабвгдеийклмнопрстуфцьюя"}
+```
+
+Set `"spec": 2` and use `"font": "date"` on the date layer in place of
+`size`. Select **Русский** in **Clock language**. The Russian month depends
+on the selected text layer's value. With `{DD}` in that same string,
+`{DD} {MONTH}` gives **18 декабря**. The order does not matter.
+`{MONTH} {DD}` also uses the genitive. A separate `{MONTH}` gives **Декабрь**.
+The abbreviations `{WD}` and `{MON}` give **Пт** and **Дек** for Friday in
+December. Manifest strings, including `ru` translations, still use printable
+ASCII. Only the firmware's date tokens produce Cyrillic letters.
 
 #### Scrolling text
 
@@ -1160,7 +1187,7 @@ preview it with the `--data` workflow documented above.
 | IDs | 1–48 ASCII letters, digits, `_`, `-` |
 | Theme name / author / version | 96 / 96 / 32 bytes |
 | Text template | 1–128 printable ASCII bytes |
-| Localized text | Up to 6 languages, 1–128 printable ASCII bytes each, `en` required; 1,024 bytes of non-English text per theme; spec 2 only |
+| Localized text | Up to 7 languages, 1–128 printable ASCII bytes each, `en` required; 1,024 bytes of non-English text per theme; spec 2 only |
 | Data path list index | Spec 2 only; 0 to 23, no leading zero |
 | Coordinates | −240 through 479, clipped to the canvas |
 | Rectangle/image/frame dimensions | 1–240 pixels |
@@ -1171,7 +1198,7 @@ preview it with the `--data` workflow documented above.
 | Tick count | 1–60 |
 | Animation | 1–240 frames, 1–15 FPS, pause 0–60,000 ms |
 | Binding stops | 1–8 for a color binding; 1–16 for a frame binding (spec 2) |
-| Fonts (spec 2) | 4 per theme; names 1–32 ID characters; printable ASCII glyphs; line height 6–96 pixels; advance 1–120 pixels; 65,535 bytes of glyph bitmaps |
+| Fonts (spec 2) | 4 per theme; names 1–32 ID characters; printable ASCII and up to 128 extra BMP glyphs per font; line height 6–96 pixels; advance 1–120 pixels; 65,535 bytes of glyph bitmaps |
 | `show` (spec 2) | 1–4 rules per layer, at most 36 rules in a theme; 1–4 ranges per rule; `every` 2–3600 |
 | Container | 256 entries, at most 3 MiB |
 | Installed packages | 16, within available storage |
@@ -1442,7 +1469,7 @@ every index must be below `P`. The shared test files in `tests/theme/sti/`
 show every form with the pixels it must decode to.
 
 A spec 2 theme may contain STF fonts, `fonts/<name>.stf`, which a text layer
-names with `font`. A font holds one 8-byte record for every code point from
+names with `font`. STF1 holds one 8-byte record for every code point from
 the first to the last it covers, so a glyph is found without a search, then
 the glyph bitmaps:
 
@@ -1457,6 +1484,15 @@ the glyph bitmaps:
 | Reserved | Three zero bytes |
 | Glyph records | One per code point: see below |
 | Bitmaps | Each glyph's bitmap, in record order |
+
+STF2 keeps the 12-byte header with magic `STF2`, first code point 32,
+count 95 and an ASCII fallback with a glyph. Byte 9 holds the number
+of extra glyphs N (1–128). Bytes 10 and 11 are zero. The 95 ASCII records
+start at byte 12. At byte 772 there are N pairs, each a little-endian
+`uint16` code point followed by an 8-byte glyph record with a nonzero advance.
+Keys increase strictly from within U+0080–U+FFFF, excluding U+D800–U+DFFF.
+All offsets refer to one shared bitmap area starting at byte `772 + 10 × N`.
+The same 65,535-byte limit covers all bitmaps together.
 
 | Glyph record field | Encoding |
 | --- | --- |
