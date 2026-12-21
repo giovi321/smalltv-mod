@@ -31,7 +31,7 @@ run or check them; questions about a theme go to its author.
   the sky over hills or over a city skyline follows the weather and the light
   outside. Needs firmware v3.19.0 or later (the device location in a data
   source; the 40-layer limit is there from v3.17.0). Licence: CC BY-NC 4.0.
-- [Yagee Clock Gallery](https://yagee.github.io/smalltv-mod/) offers live
+- [SmallTV Clock Gallery](https://yagee.github.io/smalltv-mod/) offers live
   previews and individual `.stheme` downloads for 60 clock faces. They work
   with standard smalltv-mod. For Russian dates, select Russian in the gallery
   before downloading and use firmware v3.21.0 or later.
