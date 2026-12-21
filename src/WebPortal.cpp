@@ -409,7 +409,7 @@ __attribute__((noinline)) static void statusDiag254(smalltv::PieceWriter<128>& o
   using smalltv::statusout::member;
   uint8_t next;
   const YahooDiag* y = yahooDiagEntries(next);
-  jsonout::raw(out, PSTR(",\"diag254\":{\"yahoo\":["));
+  smalltv::jsonout::raw(out, PSTR(",\"diag254\":{\"yahoo\":["));
   bool first = true;
   for (uint8_t k = 0; k < YAHOO_DIAG_N; k++) {
     const YahooDiag& e = y[(next + k) % YAHOO_DIAG_N];
@@ -432,9 +432,9 @@ __attribute__((noinline)) static void statusDiag254(smalltv::PieceWriter<128>& o
     snprintf(ip, sizeof(ip), "%u.%u.%u.%u", (unsigned)(e.ip & 255), (unsigned)((e.ip >> 8) & 255),
              (unsigned)((e.ip >> 16) & 255), (unsigned)(e.ip >> 24));
     member(out, PSTR(",\"ip\":"), (const char*)ip);
-    jsonout::raw(out, PSTR("}"));
+    smalltv::jsonout::raw(out, PSTR("}"));
   }
-  jsonout::raw(out, PSTR("],\"heap\":["));
+  smalltv::jsonout::raw(out, PSTR("],\"heap\":["));
   const HeapSample* h = heapDiagSamples(next);
   first = true;
   for (uint8_t k = 0; k < HEAP_DIAG_N; k++) {
@@ -444,9 +444,9 @@ __attribute__((noinline)) static void statusDiag254(smalltv::PieceWriter<128>& o
     first = false;
     member(out, PSTR(","), e.free);
     member(out, PSTR(","), e.blk);
-    jsonout::raw(out, PSTR("]"));
+    smalltv::jsonout::raw(out, PSTR("]"));
   }
-  jsonout::raw(out, PSTR("]}"));
+  smalltv::jsonout::raw(out, PSTR("]}"));
 }
 #endif
 #if defined(SMALLTV_ESP8266)
