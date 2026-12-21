@@ -69,4 +69,17 @@ const fn=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '+h
  const rows=run({tickers:[{symbol:'SYM-0',valid:true,price:12.5}],tickerError:'ticker: no memory'});
  assert.match(rows,/SYM-0/);
 }
+// 4. The parsers keep only the documents in their frame while the body is read
+// (#144): the filter is built and the result applied in noinline helpers, so
+// neither sits on the loop stack under the TLS read.
+for (const [fn,base] of [['parseWebhook','webhook'],['parseYahoo','yahoo'],
+                         ['parseCashQuote','cashQuote'],['parseCashChart','cashChart']]) {
+ for (const h of [base+'Filter',base+'Apply'])
+  assert.match(client,new RegExp('__attribute__\\(\\(noinline\\)\\) static \\w+ '+h+'\\('),h+' is noinline');
+ const i=client.indexOf('static bool '+fn+'(');
+ assert.ok(i>=0,fn+' found');
+ const body=client.slice(i,client.indexOf('\n}\n',i));
+ assert.ok(body.includes(base+'Filter(filter);')&&body.includes('return '+base+'Apply(s, d, doc);'),fn+' calls its helpers');
+ assert.ok(body.split('\n').length<=10,fn+' holds nothing but the parse');
+}
 console.log('ticker wiring: all passed');
