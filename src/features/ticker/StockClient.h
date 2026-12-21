@@ -30,3 +30,22 @@ uint32_t stockRetryInSec(uint8_t i);
 // onRange (optional) reports which basis was actually used.
 bool stockDisplayChange(const StockData& d, const TickerSettings& t,
                         float& chg, float& pct, bool* onRange = nullptr);
+
+// #254 diagnostics (diag build): the last YAHOO_DIAG_N Yahoo fetches, and a
+// heap sample every 10 s independent of the TLS gate. ESP8266 only.
+struct YahooDiag {
+  uint32_t up = 0;        // uptime (s) at the start of the fetch
+  uint32_t ip = 0;        // address DNS gives for the host used, after the fetch
+  int16_t  code = 0;      // HTTP code or HTTPClient error; 0 = no GET (gate skip)
+  uint16_t rx = 0;        // receive buffer used
+  uint16_t ms = 0, getMs = 0;
+  uint16_t free0 = 0, blk0 = 0, freeProbe = 0, freeGet = 0, freeEnd = 0, blkEnd = 0;
+  uint8_t  flags = 0;     // 1 MFLN on after, 2 probed, 4 gate skip, 8 MFLN reset, 16 mirror, 32 ok
+  uint8_t  connFails = 0;
+};
+#define YAHOO_DIAG_N 12
+#define HEAP_DIAG_N 30
+struct HeapSample { uint32_t up; uint16_t free, blk; };
+const YahooDiag*  yahooDiagEntries(uint8_t& next);
+const HeapSample* heapDiagSamples(uint8_t& next);
+void heapDiagTick();      // call from loop(); samples every 10 s

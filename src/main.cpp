@@ -34,6 +34,7 @@
 
 #if WITH_TICKER
 #include "TickerMode.h"
+#include "StockClient.h"   // heapDiagTick() (#254 diagnostics)
 #endif
 #if WITH_USAGE
 #include "UsageMode.h"
@@ -487,6 +488,9 @@ void setup() {
 void loop() {
   netLoop();
   webPortalLoop();
+#if WITH_TICKER
+  heapDiagTick();   // #254 diagnostics
+#endif
 
 #ifdef BTN_PIN
   buttonService();

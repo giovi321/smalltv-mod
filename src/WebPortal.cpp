@@ -403,6 +403,52 @@ __attribute__((noinline)) static void statusTls(smalltv::PieceWriter<128>& out) 
   const TlsGateStats& g = tlsGateStats();
   smalltv::writeStatusTls(out, g.free, g.block, g.skipped);
 }
+#if defined(SMALLTV_ESP8266) && WITH_TICKER
+// #254 diagnostics: `,"diag254":{"yahoo":[...],"heap":[...]}`, oldest first.
+__attribute__((noinline)) static void statusDiag254(smalltv::PieceWriter<128>& out) {
+  using smalltv::statusout::member;
+  uint8_t next;
+  const YahooDiag* y = yahooDiagEntries(next);
+  jsonout::raw(out, PSTR(",\"diag254\":{\"yahoo\":["));
+  bool first = true;
+  for (uint8_t k = 0; k < YAHOO_DIAG_N; k++) {
+    const YahooDiag& e = y[(next + k) % YAHOO_DIAG_N];
+    if (!e.up) continue;
+    member(out, first ? PSTR("{\"up\":") : PSTR(",{\"up\":"), e.up);
+    first = false;
+    member(out, PSTR(",\"code\":"), e.code);
+    member(out, PSTR(",\"rx\":"), e.rx);
+    member(out, PSTR(",\"ms\":"), e.ms);
+    member(out, PSTR(",\"getMs\":"), e.getMs);
+    member(out, PSTR(",\"free0\":"), e.free0);
+    member(out, PSTR(",\"blk0\":"), e.blk0);
+    member(out, PSTR(",\"freeProbe\":"), e.freeProbe);
+    member(out, PSTR(",\"freeGet\":"), e.freeGet);
+    member(out, PSTR(",\"freeEnd\":"), e.freeEnd);
+    member(out, PSTR(",\"blkEnd\":"), e.blkEnd);
+    member(out, PSTR(",\"flags\":"), e.flags);
+    member(out, PSTR(",\"connFails\":"), e.connFails);
+    char ip[16];
+    snprintf(ip, sizeof(ip), "%u.%u.%u.%u", (unsigned)(e.ip & 255), (unsigned)((e.ip >> 8) & 255),
+             (unsigned)((e.ip >> 16) & 255), (unsigned)(e.ip >> 24));
+    member(out, PSTR(",\"ip\":"), (const char*)ip);
+    jsonout::raw(out, PSTR("}"));
+  }
+  jsonout::raw(out, PSTR("],\"heap\":["));
+  const HeapSample* h = heapDiagSamples(next);
+  first = true;
+  for (uint8_t k = 0; k < HEAP_DIAG_N; k++) {
+    const HeapSample& e = h[(next + k) % HEAP_DIAG_N];
+    if (!e.up && !e.free) continue;
+    member(out, first ? PSTR("[") : PSTR(",["), e.up);
+    first = false;
+    member(out, PSTR(","), e.free);
+    member(out, PSTR(","), e.blk);
+    jsonout::raw(out, PSTR("]"));
+  }
+  jsonout::raw(out, PSTR("]}"));
+}
+#endif
 #if defined(SMALLTV_ESP8266)
 // The heap readings (lows since boot; heap and block at the last install's
 // validation); a sibling for the same reason as statusFetch. Reads only.
@@ -492,6 +538,9 @@ static void handleStatus() {
 #endif
 #if WITH_TICKER
   smalltv::writeStatusTickers(out, stocksCount(), statusTicker);
+#if defined(SMALLTV_ESP8266)
+  statusDiag254(out);
+#endif
 #endif
 #if WITH_RADAR
   // Report the last poll's outcome even when older aircraft remain cached.

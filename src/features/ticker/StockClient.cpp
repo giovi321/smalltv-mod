@@ -592,9 +592,35 @@ static void yahooMflnFailed() {
   g_yahooProbes = 0;
   g_yahooSession = TlsSession();
 }
+// Connect failures in a row at 512 B (#254). A TCP connect that times out
+// (an unreachable address from DNS) says nothing about MFLN, but the core
+// reports it with the same code as a failed handshake, so only the third
+// in a row counts as an MFLN failure.
+static uint8_t g_yahooConnFails = 0;
 #endif
 
-static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, StockData& d) {
+// ---- #254 diagnostics (diag build only) ------------------------------------
+#if defined(SMALLTV_FAMILY_ESP8266)
+static YahooDiag g_ydiag[YAHOO_DIAG_N];
+static uint8_t   g_ydiagNext = 0;
+static YahooDiag g_ycur;
+static inline uint16_t heap16(uint32_t v) { return v > 0xFFFF ? 0xFFFF : (uint16_t)v; }
+const YahooDiag* yahooDiagEntries(uint8_t& next) { next = g_ydiagNext; return g_ydiag; }
+static HeapSample g_hdiag[HEAP_DIAG_N];
+static uint8_t    g_hdiagNext = 0;
+static uint32_t   g_hdiagMs = 0;
+const HeapSample* heapDiagSamples(uint8_t& next) { next = g_hdiagNext; return g_hdiag; }
+void heapDiagTick() {
+  if (g_hdiagMs && (uint32_t)(millis() - g_hdiagMs) < 10000) return;
+  g_hdiagMs = millis();
+  g_hdiag[g_hdiagNext] = { millis() / 1000, heap16(ESP.getFreeHeap()), heap16(platformMaxFreeBlock()) };
+  g_hdiagNext = (g_hdiagNext + 1) % HEAP_DIAG_N;
+}
+#else
+void heapDiagTick() {}
+#endif
+
+static bool fetchUrlImpl(const Settings& s, const String& url, ParseKind kind, StockData& d) {
   bool https = url.startsWith("https://");
   bool cash = (kind == PARSE_CASH_QUOTE || kind == PARSE_CASH_CHART);
   d.lowHeap = false;
@@ -632,7 +658,14 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
       if (yahoo) {
         // The MFLN probe opens a connection of its own, so it runs only once
         // the gate has passed; a no means 2048, checked again.
+#if defined(SMALLTV_FAMILY_ESP8266)
+        const bool willProbe = yahooMayProbe();
+#endif
         const uint16_t probed = yahooRxBuf();
+#if defined(SMALLTV_FAMILY_ESP8266)
+        if (willProbe) g_ycur.flags |= 2;
+        g_ycur.freeProbe = heap16(ESP.getFreeHeap());
+#endif
         if (probed > rx && !tlsHeapReady(probed, block)) { d.lowHeap = true; return false; }
         rx = probed;
       }
@@ -661,13 +694,29 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
     http.setUserAgent(F(CASH_USER_AGENT));    // cash.ch requires none; sent to be identifiable
   }
 
+  const uint32_t getStart = millis();
   int code = http.GET();
+#if defined(SMALLTV_FAMILY_ESP8266)
+  if (kind == PARSE_YAHOO) {
+    g_ycur.code = (int16_t)code;
+    g_ycur.rx = rx;
+    g_ycur.getMs = (uint16_t)min<uint32_t>(millis() - getStart, 0xFFFF);
+    g_ycur.freeGet = heap16(ESP.getFreeHeap());
+  }
+#endif
   if (code != HTTP_CODE_OK) {
 #if defined(SMALLTV_FAMILY_ESP8266)
-    // Any transport error at 512 B records (connect, or a read that hit a
-    // record too large for the buffer: -4, -5, -11 as in #140): Yahoo may have
-    // stopped offering MFLN. Costs at most one extra probe after a failure.
-    if (kind == PARSE_YAHOO && rx == 512 && code < 0) yahooMflnFailed();
+    // A transport error at 512 B records (a read that hit a record too large
+    // for the buffer: -4, -5, -11 as in #140): Yahoo may have stopped offering
+    // MFLN. Costs at most one extra probe after a failure. A failed connect
+    // (-1) counts only on the third in a row (#254).
+    if (kind == PARSE_YAHOO && rx == 512 && code < 0) {
+      if (code != HTTPC_ERROR_CONNECTION_FAILED || ++g_yahooConnFails >= 3) {
+        g_yahooConnFails = 0;
+        g_ycur.flags |= 8;
+        yahooMflnFailed();
+      }
+    }
 #endif
     http.end();
     return false;
@@ -677,6 +726,9 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   // sat in this frame during the TLS connect above, the deepest path on the
   // loop stack. Called from here, they take that stack only after the
   // connect has returned.
+#if defined(SMALLTV_FAMILY_ESP8266)
+  if (kind == PARSE_YAHOO) g_yahooConnFails = 0;
+#endif
   bool ok;
   WaitingStream body(http.getStream(), s.httpTimeout);   // see WaitingStream.h
   switch (kind) {
@@ -687,6 +739,39 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   }
   http.end();
   return ok;
+}
+
+// Yahoo fetches are recorded for #254: heap before the gate, after the MFLN
+// probe, after GET() and after the client is gone, the code, the address DNS
+// gave and the time GET() took.
+static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, StockData& d) {
+#if defined(SMALLTV_FAMILY_ESP8266)
+  if (kind != PARSE_YAHOO) return fetchUrlImpl(s, url, kind, d);
+  g_ycur = YahooDiag();
+  g_ycur.up = millis() / 1000;
+  g_ycur.free0 = heap16(ESP.getFreeHeap());
+  g_ycur.blk0 = heap16(platformMaxFreeBlock());
+  if (url.indexOf(F(YAHOO_CHART_HOST2)) >= 0) g_ycur.flags |= 16;
+  const uint32_t t0 = millis();
+  const bool ok = fetchUrlImpl(s, url, kind, d);
+  g_ycur.ms = (uint16_t)min<uint32_t>(millis() - t0, 0xFFFF);
+  g_ycur.freeEnd = heap16(ESP.getFreeHeap());
+  g_ycur.blkEnd = heap16(platformMaxFreeBlock());
+  if (g_yahooMfln) g_ycur.flags |= 1;
+  if (d.lowHeap) g_ycur.flags |= 4;
+  if (ok) g_ycur.flags |= 32;
+  g_ycur.connFails = g_yahooConnFails;
+  // The address DNS gives now for the host just used (cached by lwIP).
+  IPAddress ip;
+  if ((g_ycur.code || (g_ycur.flags & 2)) &&
+      WiFi.hostByName((g_ycur.flags & 16) ? YAHOO_CHART_HOST2 : YAHOO_CHART_HOST1, ip, 2000))
+    g_ycur.ip = (uint32_t)ip;
+  g_ydiag[g_ydiagNext] = g_ycur;
+  g_ydiagNext = (g_ydiagNext + 1) % YAHOO_DIAG_N;
+  return ok;
+#else
+  return fetchUrlImpl(s, url, kind, d);
+#endif
 }
 
 // ---- fetch one symbol, one network request per call -----------------------
