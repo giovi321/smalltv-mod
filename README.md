@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/giovi321/smalltv-mod/actions/workflows/build.yml"><img src="https://github.com/giovi321/smalltv-mod/actions/workflows/build.yml/badge.svg?branch=main&amp;event=push" alt="Build"></a>
   <a href="https://github.com/giovi321/smalltv-mod/actions/workflows/docs.yml"><img src="https://github.com/giovi321/smalltv-mod/actions/workflows/docs.yml/badge.svg?branch=main&amp;event=push" alt="Docs"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-WTFPL-blue.svg" alt="License: WTFPL"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg" alt="License: PolyForm Noncommercial 1.0.0"></a>
   <img src="https://img.shields.io/badge/platform-ESP8266%20%7C%20ESP32--C2%20%7C%20ESP32-informational" alt="ESP8266, ESP32-C2, and ESP32">
 </p>
 
@@ -112,4 +112,10 @@ This firmware and the companion daemon are provided as-is, with no warranty of a
 
 ## License
 
-[WTFPL](LICENSE). Do What The F*ck You Want To Public License.
+[PolyForm Noncommercial 1.0.0](LICENSE), from release v3.20.0. The firmware is free for personal use, hobby projects, learning, research and non-profit organisations: you can read, change, build and share it for any of those. Commercial use, for example selling devices with this firmware pre-installed or bundling it into a paid product, needs a separate license; open an issue to ask.
+
+- Releases up to and including v3.19.1 stay under the WTFPL. Nothing already published is taken back
+- A commercial license never covers a contributor's code without that contributor's written agreement
+- Third-party code and data keep their own licenses
+
+The change was announced in [smalltv-mod #200](https://github.com/giovi321/smalltv-mod/issues/200).
