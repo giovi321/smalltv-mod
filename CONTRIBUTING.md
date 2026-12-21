@@ -56,4 +56,4 @@ The ESP8266 runs a theme with about 7 KB of heap free when Home Assistant is on 
 
 ## License
 
-Contributions are released under the WTFPL, the same license as the rest of the repo.
+Contributions are accepted under the [PolyForm Noncommercial License 1.0.0](LICENSE), the same license as the rest of the repo. By opening a pull request you agree to license your contribution under it. A commercial license never covers your code without your written agreement.
