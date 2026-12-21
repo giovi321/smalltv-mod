@@ -23,15 +23,29 @@ static bool     g_dirty = false;        // renderer flag
 static bool     g_persistDue = false;   // a change is waiting out the debounce
 static uint32_t g_lastChange = 0;
 
+// Hex digit value, case-insensitive; -1 for anything else. Used by colours and
+// by the bitmap primitive, which carries its 1-bit pixels as a hex string.
+static int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
 // ---------------------------------------------------------------------------
 // Colors: "#RRGGBB" -> RGB565. Anything that is not exactly that shape is a
 // parse failure (and makes the primitive it belongs to malformed).
 // ---------------------------------------------------------------------------
 static bool parseColor(const char* s, uint16_t& out) {
   if (!s || s[0] != '#' || strlen(s) != 7) return false;
-  char* end = nullptr;
-  long v = strtol(s + 1, &end, 16);
-  if (!end || *end) return false;             // stopped short: non-hex digit
+  // Six hex digits one by one: strtol would also take white space, a sign
+  // and "0x", so "#-00001" would come out white.
+  long v = 0;
+  for (int i = 1; i < 7; i++) {
+    int d = hexVal(s[i]);
+    if (d < 0) return false;
+    v = (v << 4) | d;
+  }
   uint8_t r = (uint8_t)((v >> 16) & 0xFF);
   uint8_t g = (uint8_t)((v >> 8) & 0xFF);
   uint8_t b = (uint8_t)(v & 0xFF);
@@ -44,15 +58,6 @@ static void colorToStr(uint16_t c, char out[8]) {
            (unsigned)(((c >> 11) & 0x1F) << 3),
            (unsigned)(((c >> 5) & 0x3F) << 2),
            (unsigned)((c & 0x1F) << 3));
-}
-
-// Hex digit value, case-insensitive; -1 for anything else. Used by the bitmap
-// primitive, which carries its 1-bit pixels as a hex string on the wire.
-static int hexVal(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
 }
 
 // ---------------------------------------------------------------------------

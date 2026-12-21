@@ -54,6 +54,19 @@ int main() {
   CHECK(!has(grant, ".load("), "grantVerdict() loads the package");
   CHECK(has(grant, "ThemeSummary") && !has(grant, "<Theme>") && !has(grant, "Theme theme"), "grantVerdict() holds a theme, not a summary");
   CHECK(has(grant, "new (std::nothrow) ThemeSummary"), "grantVerdict() does not take its summary from the heap with the nothrow new");
+  // The list's check (the one function the list calls for a package its index does not cover) is a check too, and it is the
+  // deepest route on the 4 KB loop stack unless it keeps nothing but what it needs on it: no Theme, no entry of
+  // inspectInstalledTheme() (five strings and more), and its summary and its error text on the heap with the nothrow
+  // new, as the grant's (tests/theme/check_grant_stack.sh holds the result to the select's depth).
+  const std::string listed = body(catalog, "inline bool inspectListed(");
+  CHECK(!listed.empty(), "inspectListed() not found");
+  CHECK(has(listed, "package.validate("), "inspectListed() does not call validate()");
+  CHECK(!has(listed, ".load(") && !has(listed, "inspectInstalledTheme(") && !has(listed, "InstalledTheme "), "inspectListed() loads the package or holds an InstalledTheme");
+  CHECK(!has(listed, "<Theme>") && !has(listed, "Theme theme") && !has(listed, "ThemeSummary theme"), "inspectListed() holds a theme");
+  CHECK(has(listed, "new (std::nothrow) ListedCheck"), "inspectListed() does not take its summary from the heap with the nothrow new");
+  CHECK(!has(listed, "ThemeSummary summary") && !has(listed, "ThemeSummary info"), "inspectListed() holds a summary in its frame");
+  const std::string into = body(web, "__attribute__((noinline)) bool inspectInto(");
+  CHECK(has(into, "smalltv::inspectListed("), "inspectInto() does not call inspectListed()");
   // Only the loop keeps a theme.
   CHECK(has(mode, "package_->load("), "ThemeMode::service() does not load the package");
   CHECK(!has(mode, "package_->validate(") && !has(mode, ".validate("), "ThemeMode runs validate()");
