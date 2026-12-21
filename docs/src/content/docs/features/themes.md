@@ -624,7 +624,7 @@ to the line height`.
 
 #### Russian dates
 
-Use firmware with STF2 support. Versions through v3.19.1 refuse packages
+Use firmware with STF2 support. Versions through v3.20.0 refuse packages
 containing STF2 fonts. The packer warns when it writes one. A font with
 only ASCII characters still builds as STF1.
 
@@ -639,7 +639,8 @@ used by the layer and keep the font licence with the source.
 Set `"spec": 2` and use `"font": "date"` on the date layer in place of
 `size`. Select **Русский** in **Clock language**. The Russian month depends
 on the selected text layer's value. With `{DD}` in that same string,
-`{DD} {MONTH}` gives **18 декабря**. A separate `{MONTH}` gives **Декабрь**.
+`{DD} {MONTH}` gives **18 декабря**. The order does not matter.
+`{MONTH} {DD}` also uses the genitive. A separate `{MONTH}` gives **Декабрь**.
 The abbreviations `{WD}` and `{MON}` give **Пт** and **Дек** for Friday in
 December. Manifest strings, including `ru` translations, still use printable
 ASCII. Only the firmware's date tokens produce Cyrillic letters.

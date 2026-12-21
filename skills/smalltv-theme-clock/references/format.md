@@ -57,7 +57,7 @@ Use `{DD} {MONTH}` for **18 декабря** and a separate `{MONTH}` for **Де
 Keep manifest literals ASCII. A missing letter makes the whole token fall back
 to English. The standalone script only previews the built-in font, so build
 and preview from a repository checkout with STF2 support. Firmware through
-v3.19.1 refuses STF2 packages.
+v3.20.0 refuses STF2 packages.
 
 ```sh
 python3 tools/smalltv_theme.py build my-clock my-clock.stheme

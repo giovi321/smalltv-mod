@@ -481,9 +481,10 @@ static void testSparseFont() {
 static void testRussianDates() {
   const std::string layer=R"({"id":"t","type":"text","x":0,"y":0,"value":"{WEEKDAY} {WD} {DD} {MONTH} {MON}","font":"test","color":"#ffffff"})";
   const std::string month=R"({"id":"m","type":"text","x":0,"y":20,"value":"{MONTH}","font":"test","color":"#ffffff"})";
+  const std::string reversed=R"({"id":"r","type":"text","x":0,"y":40,"value":"{MONTH} {DD}","font":"test","color":"#ffffff"})";
   for(unsigned n : {0, 40, 64}) {
     Memory source;
-    source.data=package(manifest(2,layer+","+month),"fonts/test.stf",n ? sparseFont(n) : font());
+    source.data=package(manifest(2,layer+","+month+","+reversed),"fonts/test.stf",n ? sparseFont(n) : font());
     Package p(source); Theme theme; std::string error;
     assert(p.load(theme,error));
     Engine e; e.setTheme(theme,0);
@@ -504,13 +505,16 @@ static void testRussianDates() {
           U"июля",U"августа",U"сентября",U"октября",U"ноября",U"декабря"};
       const char32_t* weekdays[]={U"Воскресенье",U"Понедельник",U"Вторник",U"Среда",
           U"Четверг",U"Пятница",U"Суббота"};
+      const char32_t* shortDays[]={U"Вс",U"Пн",U"Вт",U"Ср",U"Чт",U"Пт",U"Сб"};
+      const char32_t* shortMonths[]={U"Янв",U"Фев",U"Мар",U"Апр",U"Май",U"Июн",
+          U"Июл",U"Авг",U"Сен",U"Окт",U"Ноя",U"Дек"};
       for(int m=0;m<12;++m) {
         date.tm_mon=m; date.tm_wday=m%7;
         e.update(1+m,&date);
-        std::u32string text=read(0);
-        assert(text.find(weekdays[date.tm_wday])==0);
-        assert(text.find(std::u32string(U"18 ")+inDate[m]+U" ")!=std::u32string::npos);
+        assert(read(0)==std::u32string(weekdays[date.tm_wday])+U" "+shortDays[date.tm_wday]+
+                        U" 18 "+inDate[m]+U" "+shortMonths[m]);
         assert(read(1)==standalone[m]);
+        assert(read(2)==std::u32string(inDate[m])+U" 18");
       }
       date.tm_wday=5;
     } else {

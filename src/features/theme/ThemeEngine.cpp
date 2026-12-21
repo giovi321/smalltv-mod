@@ -19,6 +19,7 @@
 #include <pgmspace.h>   // PROGMEM, memcpy_P (both cores ship it)
 #else
 #define PROGMEM
+#define pgm_read_word(p) (*(p))
 #define pgm_read_byte(p) (*reinterpret_cast<const unsigned char*>(p))
 #define strcmp_P strcmp
 #define strlen_P strlen
@@ -1696,33 +1697,32 @@ std::string expandText(const std::string& value, const tm* t) {
   static const std::vector<ThemeValue> empty;
   return expandText(value, t, empty);
 }
-// Month and weekday names, one fixed-width NUL-padded slot each, in flash
-// (PROGMEM on the ESP8266): the full names and, separately, the abbreviations,
-// so none is cut from the full name. Russian uses UTF-8 and a theme font.
-// Only the slot being expanded is copied out, into a small stack buffer.
-static const char ruMonths[][17] PROGMEM = {"Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"};
-static const char ruDateMonths[][17] PROGMEM = {"января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"};
-static const char ruMon[][7] PROGMEM = {"Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"};
-static const char ruWeekdays[][23] PROGMEM = {"Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"};
-static const char ruWD[][5] PROGMEM = {"Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"};
+// Russian date words share a packed table. Each BMP letter occupies one
+// char16_t, so the byte-sized offsets count letters, not UTF-8 bytes.
+enum : uint8_t { ruMonths = 0, ruDateMonths = 12, ruWeekdays = 24, ruWD = 31 };
+static const char16_t ruLetters[] PROGMEM =
+    u"Январь" u"Февраль" u"Март" u"Апрель" u"Май" u"Июнь" u"Июль" u"Август" u"Сентябрь" u"Октябрь" u"Ноябрь" u"Декабрь"
+    u"января" u"февраля" u"марта" u"апреля" u"мая" u"июня" u"июля" u"августа" u"сентября" u"октября" u"ноября" u"декабря"
+    u"Воскресенье" u"Понедельник" u"Вторник" u"Среда" u"Четверг" u"Пятница" u"Суббота"
+    u"Вс" u"Пн" u"Вт" u"Ср" u"Чт" u"Пт" u"Сб";
+static const uint8_t ruOffsets[] PROGMEM = {
+    0, 6, 13, 17, 23, 26, 30, 34, 40, 48, 55, 61,
+    68, 74, 81, 86, 92, 95, 99, 103, 110, 118, 125, 131,
+    138, 149, 160, 167, 172, 179, 186,
+    193, 195, 197, 199, 201, 203, 205,
+    sizeof(ruLetters) / sizeof(ruLetters[0]) - 1
+};
 
-// Only trusted constant date strings pass through this BMP decoder.
-// If any glyph is missing, keep the complete English token.
-__attribute__((noinline)) static bool russianName(const ThemeFont* font, const char* slot, std::string& value) {
+__attribute__((noinline)) static bool russianName(const ThemeFont* font, unsigned word, std::string& value, bool shortMonth = false) {
   if (!font || !font->sparse) return false;
+  unsigned first = pgm_read_byte(ruOffsets + word);
+  // Each Russian month abbreviation is the first three letters of its standalone name.
+  unsigned end = shortMonth ? first + 3 : pgm_read_byte(ruOffsets + word + 1);
   char buf[12]; // longest date word is 11 letters
+  if (end >= sizeof(ruLetters) / sizeof(ruLetters[0]) || end - first > sizeof(buf)) return false;
   size_t used = 0;
-  while (uint8_t lead = pgm_read_byte(slot++)) {
-    if (used == sizeof(buf)) return false;
-    if (lead < 128) { buf[used++] = lead; continue; }
-    if (lead < 0xc2 || lead >= 0xf0) return false;
-    uint16_t code = lead & (lead < 0xe0 ? 31 : 15);
-    for (unsigned n = lead < 0xe0 ? 1 : 2; n; --n) {
-      uint8_t tail = pgm_read_byte(slot++);
-      if ((tail & 0xc0) != 0x80) return false;
-      code = (code << 6) | (tail & 63);
-    }
-    if (lead >= 0xe0 && (code < 0x800 || (code >= 0xd800 && code <= 0xdfff))) return false;
+  for (unsigned i = first; i < end; ++i) {
+    uint16_t code = pgm_read_word(ruLetters + i);
     uint8_t glyph = font->sparseGlyph(code);
     if (!glyph) return false;
     buf[used++] = char(glyph);
@@ -1934,11 +1934,12 @@ static std::string expandTextWith(const std::string& value, const tm* t, const s
       } else if ((key == "MON" || key == "MONTH") && t->tm_mon >= 0 && t->tm_mon < 12) {
         // Full month names take the genitive when the same template includes a day number.
         const int m = t->tm_mon;
-        if (!ru || !russianName(font, key == "MON" ? ruMon[m] :
-                               value.find("{DD}") != std::string::npos ? ruDateMonths[m] : ruMonths[m], v))
+        const bool abbreviated = key == "MON";
+        if (!ru || !russianName(font, m + (!abbreviated && value.find("{DD}") != std::string::npos
+                                           ? ruDateMonths : ruMonths), v, abbreviated))
           v = key == "MON" ? localName(monthShort[language][t->tm_mon], ShortSlot) : localName(monthNames[language][t->tm_mon], MonthSlot);
       } else if ((key == "WD" || key == "WEEKDAY") && t->tm_wday >= 0 && t->tm_wday < 7) {
-        if (!ru || !russianName(font, key == "WD" ? ruWD[t->tm_wday] : ruWeekdays[t->tm_wday], v))
+        if (!ru || !russianName(font, (key == "WD" ? ruWD : ruWeekdays) + t->tm_wday, v))
           v = key == "WD" ? localName(dayShort[language][t->tm_wday], ShortSlot) : localName(dayNames[language][t->tm_wday], DaySlot);
       }
     }

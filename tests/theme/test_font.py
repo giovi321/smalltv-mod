@@ -188,6 +188,7 @@ class FontTests(unittest.TestCase):
                 package = pack.build(root)
             self.assertIn(stf, package)
             self.assertIn('requires firmware with STF2 support', stderr.getvalue())
+            self.assertIn('v3.20.0 and earlier', stderr.getvalue())
 
     def test_package(self):
         with tempfile.TemporaryDirectory() as d:

@@ -268,7 +268,7 @@ def build(directory):
     for name, payload in entries.items():
         if name.startswith('fonts/') and payload.startswith(b'STF2'):
             print(f'Warning: {name} requires firmware with STF2 support '
-                  '(v3.19.1 and earlier cannot install this theme).', file=sys.stderr)
+                  '(v3.20.0 and earlier cannot install this theme).', file=sys.stderr)
     return bytes(data)
 
 
