@@ -3,6 +3,7 @@
 #include "WaitingStream.h"
 #include "TlsGate.h"
 #include <ArduinoJson.h>
+#include <algorithm>
 #include <math.h>
 #include <new>
 
@@ -700,7 +701,7 @@ static bool fetchUrlImpl(const Settings& s, const String& url, ParseKind kind, S
   if (kind == PARSE_YAHOO) {
     g_ycur.code = (int16_t)code;
     g_ycur.rx = rx;
-    g_ycur.getMs = (uint16_t)min<uint32_t>(millis() - getStart, 0xFFFF);
+    g_ycur.getMs = (uint16_t)std::min<uint32_t>(millis() - getStart, 0xFFFF);
     g_ycur.freeGet = heap16(ESP.getFreeHeap());
   }
 #endif
@@ -754,7 +755,7 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   if (url.indexOf(F(YAHOO_CHART_HOST2)) >= 0) g_ycur.flags |= 16;
   const uint32_t t0 = millis();
   const bool ok = fetchUrlImpl(s, url, kind, d);
-  g_ycur.ms = (uint16_t)min<uint32_t>(millis() - t0, 0xFFFF);
+  g_ycur.ms = (uint16_t)std::min<uint32_t>(millis() - t0, 0xFFFF);
   g_ycur.freeEnd = heap16(ESP.getFreeHeap());
   g_ycur.blkEnd = heap16(platformMaxFreeBlock());
   if (g_yahooMfln) g_ycur.flags |= 1;

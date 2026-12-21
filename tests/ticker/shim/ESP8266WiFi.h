@@ -3,7 +3,7 @@
 #pragma once
 #include "Arduino.h"
 #include <memory>
-struct IPAddress {};
+struct IPAddress { operator uint32_t() const { return 0; } };
 struct rst_info { int reason; unsigned epc1, excvaddr; };
 #define REASON_EXCEPTION_RST 2
 inline Stream*& networkBody() { static Stream* body = nullptr; return body; }
@@ -27,7 +27,8 @@ struct WiFiClientSecure : WiFiClient {
   static bool probeMaxFragmentLength(const char*, unsigned, unsigned) { return true; }
 };
 }
-struct WiFiClass { void hostname(const char*) {} int encryptionType(int) { return 0; } };
+struct WiFiClass { void hostname(const char*) {} int encryptionType(int) { return 0; }
+  int hostByName(const char*, IPAddress&, uint32_t) { return 0; } };
 extern WiFiClass WiFi;
 struct ESP8266WebServer {};
 #define ENC_TYPE_NONE 7
