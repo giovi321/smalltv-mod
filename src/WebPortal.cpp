@@ -753,8 +753,22 @@ static void handleFactory() {
 
 // Full settings backup: stream the persisted config.json verbatim. It includes
 // the WiFi passwords — same trust domain as typing them into this page.
+// With a web password set, only a logged-in browser gets here, and the export
+// is the saved config.json with every secret in it. Without one anyone on the
+// network could read it (#257), so the reply is the settings as
+// /api/config gives them: no WiFi, AP or broker password, no WireGuard key,
+// no calendar address. Importing such a file keeps the device's own secrets
+// (a blank or missing secret keeps the stored one, Settings.cpp).
 static void handleExport() {
   if (!requireAuth()) return;
+  if (!S->auth.pass.length()) {
+    appRelease();   // as in handleGetConfig(): the whole settings need ~4 KB
+    JsonDocument doc;
+    settingsToJson(*S, doc.to<JsonObject>(), /*includeSecrets=*/false);
+    server.sendHeader("Content-Disposition", "attachment; filename=smalltv-config.json");
+    sendJson(doc);
+    return;
+  }
   File f = LittleFS.open("/config.json", "r");
   if (!f) { server.send(404, "text/plain", "no config saved yet"); return; }
   server.sendHeader("Content-Disposition", "attachment; filename=smalltv-config.json");
