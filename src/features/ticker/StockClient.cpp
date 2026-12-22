@@ -592,11 +592,12 @@ static void yahooMflnFailed() {
   g_yahooProbes = 0;
   g_yahooSession = TlsSession();
 }
-// Failed connects in a row at 512 B (#254). A TCP connect to an address
-// that never answers says nothing about MFLN, but the core reports it with
-// the same code as a failed handshake; reset on the first, the probe went to
-// the same dead address and the next fetches asked the gate for 2,048 B.
-// So only the third in a row counts as an MFLN failure.
+// Failed connects in a row at 512 B (#254). A connect that times out (no
+// answer to the TCP SYN, or to the ClientHello on a path that blocks TLS)
+// says nothing about MFLN, but the core reports both with the code of any
+// failed connect; reset on the first, the probe went to the same dead
+// address and the next fetches asked the gate for 2,048 B. So only the third
+// in a row counts as an MFLN failure.
 static uint8_t g_yahooConnFails = 0;
 #endif
 
