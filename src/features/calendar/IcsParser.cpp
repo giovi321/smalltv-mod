@@ -299,7 +299,7 @@ static void unescapeText(char* s) {
 
 void icsTextToFont(char* src, char* dst, size_t cap) {
   unescapeText(src);
-  utf8ToFont(src, dst, cap);
+  utf8ToFont(src, dst, cap, (size_t)-1, true);
   // trim the spaces the cut or the source left at either end
   size_t L = strlen(dst);
   while (L && dst[L - 1] == ' ') dst[--L] = 0;

@@ -106,8 +106,8 @@ __attribute__((noinline)) int calParseWebhook(const char* json, size_t len, int6
     if (ev.allDay && !keepAllDay) continue;
     if (ev.end <= now || ev.start >= horizon) continue;
     // UTF-8 to font bytes, as the feed's text
-    utf8ToFont(e[F("title")] | "", ev.title, sizeof ev.title);
-    utf8ToFont(e[F("location")] | "", ev.where, sizeof ev.where);
+    utf8ToFont(e[F("title")] | "", ev.title, sizeof ev.title, (size_t)-1, true);
+    utf8ToFont(e[F("location")] | "", ev.where, sizeof ev.where, (size_t)-1, true);
     // insert by start, keep the soonest `max`
     uint8_t pos = n;
     while (pos > 0 && out[pos - 1].start > ev.start) pos--;

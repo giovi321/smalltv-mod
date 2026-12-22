@@ -6,6 +6,7 @@
 #include "Settings.h"
 #include "CalClient.h"
 #include "CalText.h"
+#include "Utf8Font.h"
 #include <ArduinoJson.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,6 +181,12 @@ static void testWebhook() {
   // A long title is cut to the field.
   n = hook("{\"events\":[{\"start\":1796817600,\"title\":\"0123456789012345678901234567890123456789012345678901234567890123456789\"}]}", now, ev);
   CHECK(n == 1 && strlen(ev[0].title) == ICS_TITLE_MAX - 1, "title cut");
+  // Hebrew is kept, in reading order: the screen turns it round (CalRtl.cpp).
+  n = hook("{\"events\":[{\"start\":1796817600,\"title\":\"שלום Zoom\",\"location\":\"אב\"}]}", now, ev);
+  const char F = (char)UTF8_HEBREW_FIRST;      // alef
+  const char title[] = {(char)(F + 25), (char)(F + 12), (char)(F + 5), (char)(F + 13), ' ', 'Z', 'o', 'o', 'm', 0};
+  const char where[] = {F, (char)(F + 1), 0};
+  CHECK(n == 1 && !strcmp(ev[0].title, title) && !strcmp(ev[0].where, where), "Hebrew title and place");
 }
 
 // The screen's words fit their places in every language: a message wraps on
