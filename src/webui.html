@@ -480,7 +480,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <button class="btn sec" onclick="location.href='/api/export'">Export settings</button>
    <input id="cfgFile" type="file" accept=".json,application/json" style="margin-top:10px">
    <div style="margin-top:10px"><button class="btn" onclick="importCfg()">Import &amp; reboot</button></div>
-   <small class="hint">The export is the device's <code>config.json</code>, including WiFi passwords and the WireGuard private key in clear text; treat the file accordingly. Import applies everything and reboots.</small>
+   <small class="hint" id="exportHint"></small>
   </div>
   <div class="card"><h2>Password</h2>
    <div id="authState" class="muted"></div>
@@ -848,7 +848,10 @@ function authShow(set){
  sv('authPass','');sv('authPass2','');
  var p=$('authPass');if(p)p.placeholder=set?'(unchanged)':'set a password';
  var p2=$('authPass2');if(p2)p2.placeholder=set?'(unchanged)':'type it again';
- var s=$('authState');if(s)s.textContent=set?'A password is set: this page asks for it.':'No password is set: anyone on your network can open this page.'}
+ var s=$('authState');if(s)s.textContent=set?'A password is set: this page asks for it.':'No password is set: anyone on your network can open this page.';
+ var e=$('exportHint');if(e){e.style.color=set?'':'var(--red)';e.textContent=set?
+  'The export is the device\'s config.json, with the WiFi passwords, the WireGuard private key and the other secrets in clear text; treat the file accordingly. Import applies everything and reboots.':
+  'No password is set, so the export leaves out the WiFi passwords, the WireGuard private key and the other secrets: set a password below to include them. Import applies everything and reboots; secrets missing from the file keep their saved values.'}}
 // Its own request: a blank field only ever keeps the stored password.
 function authRemove(){
  if(!confirm('Remove the password? Anyone on your network will be able to open this page.'))return;

@@ -28,8 +28,8 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `GET /rainmap.js` | The page's map builder (`src/rainmap.js`), gzipped. Only on a board with the map, as are `POST` and `DELETE /api/rain/map` |
 | `POST /api/factory` | Erases every setting, switches off every theme's permission to send the device location (the installed themes stay), and restarts in SETUP MODE |
 | `POST /api/crash/clear` | Clears the last-crash record (v3.5.0 or later) |
-| `GET /api/export` | Downloads `config.json`, with the WiFi passwords and the WireGuard private key in clear text |
-| `POST /api/import` | Applies a `config.json` from the body, saves it and restarts |
+| `GET /api/export` | Downloads the settings as `smalltv-config.json`. With a web password set: the saved `config.json`, with the WiFi passwords, the WireGuard private key and the other secrets in clear text. Without one (v3.22.0 or later): the settings as `GET /api/config` gives them, without the secrets or `features` and `chip`; `503` with `not enough memory` as for `GET /api/config` |
+| `POST /api/import` | Applies a `config.json` from the body, saves it and restarts. A secret missing or blank in the file keeps the saved one |
 | `GET /api/checkupdate` | Compares the running version with the newest GitHub release: `current`, `ok`, `latest`, `newer`, and `error` when the check failed |
 | `POST /api/selfupdate` | Starts the GitHub self-update |
 | `POST /update` | Manual firmware upload, one multipart file. Answers `OK` and restarts, or a plain-text error. On the ESP8266 an upload that cannot get its 4 KB buffer is refused at the start (v3.6.0 or later) |
