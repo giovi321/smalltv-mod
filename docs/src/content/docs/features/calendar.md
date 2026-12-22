@@ -70,7 +70,7 @@ A download runs while the calendar is on screen. In the carousel, moving to anot
 - **Times** with a `Z` (UTC) are exact. Times with a `TZID`, and floating times, are read in the **device's time zone** (Display tab). The `VTIMEZONE` blocks of the feed are not read: an event set in another zone than the device's shows at the wrong hour. That is rarely the case for a personal calendar.
 - **Recurring events**: daily, weekly, monthly and yearly rules, with an interval, a count or an end date, days of the week (also *the second Monday*, *the last Friday*), days of the month and months. Exceptions (`EXDATE`) and moved or cancelled single dates (`RECURRENCE-ID`) are applied. A rule outside that set (`BYSETPOS`, `BYWEEKNO`, `BYYEARDAY`, hourly rules) shows its first date only, and is counted in the status as *rules not supported*. A weekly 09:00 meeting stays at 09:00 across a daylight saving change.
 - **Cancelled** events are left out.
-- Titles and places keep their accents where the screen font has them (é, è, à, ç, ü, ñ…); other characters are left out.
+- Titles and places keep their accents where the screen font has them (é, è, à, ç, ü, ñ…). Hebrew is shown too, right to left and from the right edge, with numbers and Latin words in their own order; vowel points are left out. Other characters are left out.
 
 ## ESP8266: HTTPS feeds and the relay
 

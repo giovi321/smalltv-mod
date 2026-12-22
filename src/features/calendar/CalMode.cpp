@@ -3,9 +3,11 @@
 #if WITH_CALENDAR
 #include "CalMode.h"
 #include "CalClient.h"
+#include "CalRtl.h"
 #include "CalText.h"
 #include "Clock.h"
 #include "Gfx.h"
+#include "Utf8Font.h"
 #include "features/theme/Languages.h"
 #include <Arduino_GFX_Library.h>
 #include <time.h>
@@ -183,6 +185,14 @@ static void setText(Text* next, Region r, const char* s, uint8_t size, uint16_t 
   t.size = size; t.color565 = color; t.align = align; t.icon = icon;
 }
 
+// A text of the event: a right-to-left one starts at the right edge. `rtl` is
+// the direction of the whole text, which both lines of a title share.
+static void setEventText(Text* next, Region r, const char* s, uint8_t size, uint16_t color,
+                         bool rtl, uint8_t icon = I_NONE) {
+  setText(next, r, s, size, color, rtl ? 2 : 0, icon);
+  calVisual(next[r].s, rtl);
+}
+
 static void clearRegion(uint8_t r, uint16_t bg) {
   RegionDef d = region(r);
   gfxDev()->fillRect(d.x, d.y, d.w, d.h, gfxTint(bg));
@@ -212,12 +222,36 @@ static void drawIcon(Arduino_GFX* g, uint8_t icon, int x, int y, uint16_t c, uin
   }
 }
 
+// Text at (x, y), the Hebrew letters from our own glyphs.
+static void drawText(Arduino_GFX* g, const char* s, int x, int y, uint8_t size, uint16_t c) {
+  g->setTextSize(size);
+  g->setTextColor(c);
+  for (; *s; s++, x += GFX_FONT_W * size) {
+    const uint8_t b = (uint8_t)*s;
+    if (b < UTF8_HEBREW_FIRST || b >= UTF8_HEBREW_FIRST + UTF8_HEBREW_COUNT) {
+      g->setCursor(x, y);
+      g->write(b);
+      continue;
+    }
+    for (uint8_t col = 0; col < 5; col++) {
+      const uint8_t bits = calHebrewCol(b, col);
+      for (uint8_t r = 0; r < 8; ) {
+        if (!(bits & (1 << r))) { r++; continue; }
+        uint8_t e = r;
+        while (e < 8 && (bits & (1 << e))) e++;
+        g->fillRect(x + col * size, y + r * size, size, (e - r) * size, c);
+        r = e;
+      }
+    }
+  }
+}
+
 // Draws a region already cleared to its background.
 static void paint(uint8_t r, const Text& t) {
   Arduino_GFX* g = gfxDev();
   RegionDef d = region(r);
   if (!t.s[0]) return;
-  const uint16_t c = gfxTint(t.color565);
+  uint16_t c = gfxTint(t.color565);
   switch (d.kind) {
     case K_CARD:
       // the colour as a left edge, the card over the rest of it
@@ -254,16 +288,16 @@ static void paint(uint8_t r, const Text& t) {
     g->fillRoundRect(d.x, d.y, w + 12, d.h, d.h / 2, c);
     x += 6;
     ty += (d.h - 8 * t.size) / 2;
-    g->setTextColor(gfxTint(COL_CARD));
+    c = gfxTint(COL_CARD);
   } else {
-    if (t.icon) { drawIcon(g, t.icon, x, d.y + 1, gfxTint(COL_GREY), gfxTint(t.bg)); x += ICON_W; }
+    // the icon on the side the text starts from
+    const int iconW = t.icon ? ICON_W : 0;
+    if (t.icon) drawIcon(g, t.icon, t.align == 2 ? d.x + d.w - 14 : x, d.y + 1, gfxTint(COL_GREY), gfxTint(t.bg));
     if (t.align == 1) x = d.x + (d.w - w) / 2;
-    else if (t.align == 2) x = d.x + d.w - w;
-    g->setTextColor(c);
+    else if (t.align == 2) x = d.x + d.w - iconW - w;
+    else x += iconW;
   }
-  g->setTextSize(t.size);
-  g->setCursor(x, ty);
-  g->print(t.s);
+  drawText(g, t.s, x, ty, t.size, c);
 }
 
 static bool sameText(const Text& a, const Text& b) {
@@ -335,8 +369,9 @@ static void buildNext(const Settings& s, const IcsEvent& e, int64_t now, int32_t
     size = 2;
     wrap2(title, IN_W / (GFX_FONT_W * 2), l1, l2, sizeof l1);
   }
-  setText(next, R_TITLE1, l1, size, COL_TEXT);
-  setText(next, R_TITLE2, l2, size, COL_TEXT);
+  const bool rtl = calIsRtl(title);
+  setEventText(next, R_TITLE1, l1, size, COL_TEXT, rtl);
+  setEventText(next, R_TITLE2, l2, size, COL_TEXT, rtl);
   // Time range, or the days of an all-day event.
   char range[40] = "", t[24];
   struct tm st, en;
@@ -368,7 +403,7 @@ static void buildNext(const Settings& s, const IcsEvent& e, int64_t now, int32_t
     }
   }
   setText(next, R_RANGE, range, 2, COL_TEXT, 0, icon);
-  if (s.calendar.showLocation && e.where[0]) setText(next, R_WHERE, e.where, 2, COL_GREY, 0, I_PIN);
+  if (s.calendar.showLocation && e.where[0]) setEventText(next, R_WHERE, e.where, 2, COL_GREY, calIsRtl(e.where), I_PIN);
   // How far through it is, while it runs (moves by the minute with the pill).
   if (e.start <= now && e.end > e.start) {
     char pct[8];
@@ -414,8 +449,9 @@ static void buildRow(const Settings& s, const IcsEvent& e, int64_t now, int32_t 
   setText(next, (Region)(first + 1), b, 1, COL_GREY);
   char l1[40], l2[40];
   rowWrap(e.title[0] ? e.title : "-", ROW_TW / (GFX_FONT_W * 2), l1, l2, sizeof l1);
-  setText(next, (Region)(first + 2), l1, 2, COL_TEXT);
-  setText(next, (Region)(first + 3), l2, 2, COL_TEXT);
+  const bool rtl = calIsRtl(e.title);
+  setEventText(next, (Region)(first + 2), l1, 2, COL_TEXT, rtl);
+  setEventText(next, (Region)(first + 3), l2, 2, COL_TEXT, rtl);
 }
 
 __attribute__((noinline)) static void render(const Settings& s, bool force) {
