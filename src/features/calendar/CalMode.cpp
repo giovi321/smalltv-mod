@@ -28,7 +28,8 @@ CalMode g_calMode;
 #define IN_X     20              // text inside the card
 #define IN_W     206
 #define ICON_W   18              // an icon before the range and the place
-#define ROW_TX   78              // list: title column
+#define ROW_X    6               // list: time column, six characters
+#define ROW_TX   82              // list: title column
 #define ROW_TW   156
 
 enum Region : uint8_t {
@@ -57,13 +58,13 @@ static const RegionDef kRegions[R_COUNT] PROGMEM = {
   {IN_X, 117, IN_W, 16, K_TEXT},          // R_RANGE     size 2, after an icon
   {IN_X, 136, IN_W, 16, K_TEXT},          // R_WHERE     size 2, grey, after a pin
   {IN_X, 153, IN_W, 3, K_BAR},            // R_PROGRESS  while it runs
-  {10, 164, 64, 16, K_TEXT},              // R_ROW1_TIME size 2, colour, 5 chars
-  {10, 184, 64, 8, K_TEXT},               // R_ROW1_DAY  size 1, grey
+  {ROW_X, 164, 72, 16, K_TEXT},           // R_ROW1_TIME size 2, colour, 6 chars
+  {ROW_X, 184, 72, 8, K_TEXT},            // R_ROW1_DAY  size 1, grey
   {ROW_TX, 164, ROW_TW, 16, K_TEXT},      // R_ROW1_TITLE size 2
   {ROW_TX, 182, ROW_TW, 16, K_TEXT},      // R_ROW1_TITLE2 the title's second line
   {10, 202, 224, 1, K_BAR},               // R_ROW_SEP   a line between the rows
-  {10, 205, 64, 16, K_TEXT},              // R_ROW2_TIME
-  {10, 225, 64, 8, K_TEXT},               // R_ROW2_DAY
+  {ROW_X, 205, 72, 16, K_TEXT},           // R_ROW2_TIME
+  {ROW_X, 225, 72, 8, K_TEXT},            // R_ROW2_DAY
   {ROW_TX, 205, ROW_TW, 16, K_TEXT},      // R_ROW2_TITLE
   {ROW_TX, 223, ROW_TW, 16, K_TEXT},      // R_ROW2_TITLE2
   {96, 56, 48, 48, K_ICON},               // R_ICON      a calendar, above a message
@@ -388,17 +389,19 @@ static void rowWrap(const char* src, size_t perLine, char* l1, char* l2, size_t 
   }
 }
 
-// A list row. The column holds five characters at most: the start time
-// (green while it runs), or the short weekday of an all-day event; the day
-// under it when it is not today. The title beside, on up to two lines.
+// A list row. The column holds six characters at most: the start time, or the
+// short weekday of an all-day event; the day under it when it is not today.
+// An event that runs shows when it ends instead, in green ("→20:00", "→Fri"). The title beside, on up to two lines.
 static void buildRow(const Settings& s, const IcsEvent& e, int64_t now, int32_t today,
                      Text* next, uint8_t first) {
   char a[40] = "", b[40] = "";
   struct tm st;
   localTm(e.start, st);
   const bool running = e.start <= now;
-  const bool isToday = running || localDay(st) == today;
-  if (e.allDay) {
+  const bool isToday = localDay(st) == today;
+  if (running) {
+    calRunningUntil(smalltv::languageFromCode(s.clock.lang.c_str()), e, now, a, sizeof a, b, sizeof b);
+  } else if (e.allDay) {
     word(s, CW_DAY0 + st.tm_wday, a, sizeof a);
     if (!isToday) {
       char m[12];
