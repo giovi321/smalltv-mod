@@ -243,12 +243,44 @@ static void testWords() {
   CHECK(!strcmp(w, "Today"), "unknown language falls back to English");
 }
 
+// The column of a running event in the list: when it ends, in every language.
+static void testRunningUntil() {
+  // Thu 10 Dec 2026 12:00 in Paris
+  const int64_t H = 3600, noon = 1796900400LL, day = noon - 12 * H;
+  struct { int64_t from, to; bool allDay; const char *big, *small; } cases[] = {
+    {day + 8 * H, day + 20 * H, false, "\x1A" "20:00", ""},           // a "no car"
+    {day - 2 * H, day + 30 * H, false, "\x1A" "06:00", "Tomorrow"},   // over midnight
+    {day - 2 * H, day + 54 * H, false, "\x1A" "06:00", "12 Dec"},
+    {day + 8 * H, day + 24 * H, false, "\x1A" "00:00", "Tomorrow"},
+    {day - 72 * H, day + 48 * H, true, "\x1A" "Fri", "11 Dec"},       // Mon to Fri
+    {day - 72 * H, day + 24 * H, true, "\x1A" "Thu", "Today"},        // its last day
+    {day, day + 24 * H, true, "Thu", "Today"},                        // a single day
+    {day - 72 * H, day + 240 * H, true, "\x1A" "Sat", "19 Dec"},      // over a week
+  };
+  char big[40], small[40];
+  for (auto& c : cases) {
+    IcsEvent e;
+    e.start = c.from; e.end = c.to; e.allDay = c.allDay;
+    calRunningUntil(0, e, noon, big, sizeof big, small, sizeof small);
+    CHECK(!strcmp(big, c.big) && !strcmp(small, c.small), "want '%s' '%s', got '%s' '%s'", c.big, c.small, big, small);
+    // The column: 72 px, six characters at size 2 and twelve at size 1.
+    for (uint8_t lang = 0; lang < 6; lang++)
+      for (int d = 0; d < 366; d++) {
+        IcsEvent f = e;
+        f.start += d * 24 * H; f.end += d * 24 * H;
+        calRunningUntil(lang, f, noon + d * 24 * H, big, sizeof big, small, sizeof small);
+        CHECK(big[0] && strlen(big) <= 6 && strlen(small) <= 12, "lang %d '%s' '%s'", lang, big, small);
+      }
+  }
+}
+
 int main() {
   setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
   tzset();
   testSettings();
   testWebhook();
   testWords();
+  testRunningUntil();
   printf("calendar settings+webhook: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }
