@@ -592,6 +592,13 @@ static void yahooMflnFailed() {
   g_yahooProbes = 0;
   g_yahooSession = TlsSession();
 }
+// Failed connects in a row at 512 B (#254). A connect that times out (no
+// answer to the TCP SYN, or to the ClientHello on a path that blocks TLS)
+// says nothing about MFLN, but the core reports both with the code of any
+// failed connect; reset on the first, the probe went to the same dead
+// address and the next fetches asked the gate for 2,048 B. So only the third
+// in a row counts as an MFLN failure.
+static uint8_t g_yahooConnFails = 0;
 #endif
 
 static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, StockData& d) {
@@ -664,10 +671,15 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   int code = http.GET();
   if (code != HTTP_CODE_OK) {
 #if defined(SMALLTV_FAMILY_ESP8266)
-    // Any transport error at 512 B records (connect, or a read that hit a
-    // record too large for the buffer: -4, -5, -11 as in #140): Yahoo may have
-    // stopped offering MFLN. Costs at most one extra probe after a failure.
-    if (kind == PARSE_YAHOO && rx == 512 && code < 0) yahooMflnFailed();
+    // A transport error at 512 B records (a read that hit a record too large
+    // for the buffer: -4, -5, -11 as in #140): Yahoo may have stopped offering
+    // MFLN. Costs at most one extra probe after a failure. A failed connect
+    // (-1) counts only on the third in a row (#254).
+    if (kind == PARSE_YAHOO && rx == 512 && code < 0 &&
+        (code != HTTPC_ERROR_CONNECTION_FAILED || ++g_yahooConnFails >= 3)) {
+      g_yahooConnFails = 0;
+      yahooMflnFailed();
+    }
 #endif
     http.end();
     return false;
@@ -677,6 +689,9 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   // sat in this frame during the TLS connect above, the deepest path on the
   // loop stack. Called from here, they take that stack only after the
   // connect has returned.
+#if defined(SMALLTV_FAMILY_ESP8266)
+  if (kind == PARSE_YAHOO) g_yahooConnFails = 0;
+#endif
   bool ok;
   WaitingStream body(http.getStream(), s.httpTimeout);   // see WaitingStream.h
   switch (kind) {
