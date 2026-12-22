@@ -323,6 +323,28 @@ static int cli(const char* path, long long now, long long horizon) {
   return 0;
 }
 
+// The card: a long event that has begun leaves it to what starts before it ends.
+static void testMainEvent() {
+  const int64_t H = 3600, day = 1000000 * H;   // midnight of some day
+  auto ev = [&](int64_t from, int64_t to, bool allDay = false) {
+    IcsEvent e; e.start = day + from * H; e.end = day + to * H; e.allDay = allDay; return e;
+  };
+  IcsEvent a[4] = { ev(8, 20), ev(13, 14), ev(15, 22), ev(30, 31) };
+  CHECK_EQ(icsMainEvent(a, 4, day + 7 * H), 0);        // the long one is next
+  CHECK_EQ(icsMainEvent(a, 4, day + 9 * H), 1);        // begun: 13:00 is next
+  CHECK_EQ(icsMainEvent(a, 4, day + 13 * H + 60), 1);  // and while it runs
+  IcsEvent b[2] = { ev(8, 20), ev(30, 31) };
+  CHECK_EQ(icsMainEvent(b, 2, day + 9 * H), 0);        // nothing before it ends
+  IcsEvent c[2] = { ev(9, 16), ev(12, 13) };
+  CHECK_EQ(icsMainEvent(c, 2, day + 10 * H), 0);       // 7 hours: not long
+  IcsEvent d[4] = { ev(0, 24, true), ev(8, 20), ev(21, 22), ev(30, 31) };
+  CHECK_EQ(icsMainEvent(d, 4, day + 9 * H), 2);        // two long ones
+  IcsEvent e[2] = { ev(0, 24, true), ev(24, 48, true) };
+  CHECK_EQ(icsMainEvent(e, 2, day + 9 * H), 0);
+  CHECK_EQ(icsMainEvent(e, 1, day + 9 * H), 0);
+  CHECK_EQ(icsMainEvent(e, 0, day), 0);
+}
+
 int main(int argc, char** argv) {
   if (!getenv("TZ")) setenv("TZ", "Europe/Paris", 1);
   tzset();
@@ -334,6 +356,7 @@ int main(int argc, char** argv) {
   testRecurrence();
   testGarbage();
   testReview();
+  testMainEvent();
   printf("ics: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

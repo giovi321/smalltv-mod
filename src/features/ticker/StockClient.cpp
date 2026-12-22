@@ -571,11 +571,16 @@ static uint16_t yahooRxGuess() {
 #endif
 }
 
+static uint8_t abortClosingTls();
+#if defined(SMALLTV_FAMILY_ESP8266)
+static uint8_t g_yprobeAborted = 0;   // #254 diag: pcbs a failed probe left
+#endif
 static uint16_t yahooRxBuf() {
 #if defined(SMALLTV_FAMILY_ESP8266)
   if (yahooMayProbe()) {
     g_yahooProbeMs = millis();
     g_yahooMfln = BearSSL::WiFiClientSecure::probeMaxFragmentLength(YAHOO_CHART_HOST1, 443, 512);
+    if (!g_yahooMfln) g_yprobeAborted = abortClosingTls();   // a probe to a dead path closes the same way
     if (g_yahooMfln)             g_yahooProbes = 0;
     else if (g_yahooProbes < 3)  g_yahooProbes++;
   }
@@ -593,9 +598,11 @@ static void yahooMflnFailed() {
   g_yahooProbes = 0;
   g_yahooSession = TlsSession();
 }
-// Connect failures in a row at 512 B (#254). A TCP connect that times out
-// (an unreachable address from DNS) says nothing about MFLN, but the core
-// reports it with the same code as a failed handshake, so only the third
+// Failed connects in a row at 512 B (#254). A connect that times out (no
+// answer to the TCP SYN, or to the ClientHello on a path that blocks TLS)
+// says nothing about MFLN, but the core reports both with the code of any
+// failed connect; reset on the first, the probe went to the same dead
+// address and the next fetches asked the gate for 2,048 B. So only the third
 // in a row counts as an MFLN failure.
 static uint8_t g_yahooConnFails = 0;
 #endif
@@ -742,21 +749,14 @@ static bool fetchUrlImpl(const Settings& s, const String& url, ParseKind kind, S
     // for the buffer: -4, -5, -11 as in #140): Yahoo may have stopped offering
     // MFLN. Costs at most one extra probe after a failure. A failed connect
     // (-1) counts only on the third in a row (#254).
-    if (kind == PARSE_YAHOO && rx == 512 && code < 0) {
-      if (code != HTTPC_ERROR_CONNECTION_FAILED || ++g_yahooConnFails >= 3) {
-        g_yahooConnFails = 0;
-        g_ycur.flags |= 8;
-        yahooMflnFailed();
-      }
+    if (kind == PARSE_YAHOO && rx == 512 && code < 0 &&
+        (code != HTTPC_ERROR_CONNECTION_FAILED || ++g_yahooConnFails >= 3)) {
+      g_yahooConnFails = 0;
+      g_ycur.flags |= 8;
+      yahooMflnFailed();
     }
 #endif
     http.end();
-#if defined(SMALLTV_FAMILY_ESP8266)
-    if (https && code < 0) {
-      const uint8_t n = abortClosingTls();
-      if (kind == PARSE_YAHOO) g_ycur.aborted = n;
-    }
-#endif
     return false;
   }
 
@@ -784,7 +784,13 @@ static bool fetchUrlImpl(const Settings& s, const String& url, ParseKind kind, S
 // gave and the time GET() took.
 static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, StockData& d) {
 #if defined(SMALLTV_FAMILY_ESP8266)
-  if (kind != PARSE_YAHOO) return fetchUrlImpl(s, url, kind, d);
+  if (kind != PARSE_YAHOO) {
+    // After fetchUrlImpl() returns its client is destroyed, so a failed TLS
+    // connect has reached tcp_close() and its pcb is closing: abort it now.
+    const bool ok = fetchUrlImpl(s, url, kind, d);
+    if (!ok && !d.lowHeap) abortClosingTls();
+    return ok;
+  }
   g_ycur = YahooDiag();
   g_ycur.up = millis() / 1000;
   g_ycur.free0 = heap16(ESP.getFreeHeap());
@@ -792,6 +798,9 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   if (url.indexOf(F(YAHOO_CHART_HOST2)) >= 0) g_ycur.flags |= 16;
   const uint32_t t0 = millis();
   const bool ok = fetchUrlImpl(s, url, kind, d);
+  if (!ok && !d.lowHeap) g_ycur.aborted = abortClosingTls();
+  g_ycur.aborted += g_yprobeAborted;
+  g_yprobeAborted = 0;
   g_ycur.ms = (uint16_t)std::min<uint32_t>(millis() - t0, 0xFFFF);
   g_ycur.freeEnd = heap16(ESP.getFreeHeap());
   g_ycur.blkEnd = heap16(platformMaxFreeBlock());

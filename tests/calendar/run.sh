@@ -6,6 +6,7 @@
 #     webhook contract (CalClient.cpp), with ArduinoJson
 #   - test_cal_fetch.cpp: the download against a scripted server (cut feeds,
 #     a download dropped when the screen is left)
+#   - test_rtl.cpp: Hebrew titles (letters kept, right-to-left order, glyphs)
 #   - diff_rrule.py: random recurring events against a python-dateutil
 #     reference (skipped when python3 or dateutil is missing)
 set -eu
@@ -15,6 +16,10 @@ c++ -std=c++11 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-sa
   -Itests/calendar/shim -Isrc -Isrc/features/calendar \
   tests/calendar/test_ics.cpp src/features/calendar/IcsParser.cpp src/Utf8Font.cpp -o "$OUT"
 TZ=Europe/Paris "$OUT"
+c++ -std=c++11 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -Itests/calendar/shim -Isrc -Isrc/features/calendar \
+  tests/calendar/test_rtl.cpp src/features/calendar/CalRtl.cpp src/features/calendar/IcsParser.cpp src/Utf8Font.cpp -o "$OUT-rtl"
+"$OUT-rtl"
 JSON_INCLUDE=${THEME_JSON_INCLUDE:-.pio/libdeps/smalltv_lean/ArduinoJson/src}
 c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -O0 -fsanitize=address,undefined -fno-sanitize-recover=all \
   -DSMALLTV_ESP8266 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 \

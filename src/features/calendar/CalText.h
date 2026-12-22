@@ -8,6 +8,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include "IcsParser.h"
 
 enum CalWord : uint8_t {
   CW_TODAY = 0,      // "Today"
@@ -29,3 +30,14 @@ enum CalWord : uint8_t {
 // Font bytes of `w` in language `lang` (0 = English, also the fallback),
 // NUL-terminated, cut to cap-1.
 void calWord(uint8_t lang, uint8_t w, char* out, size_t cap);
+
+// When a running event ends, for its list row: `big` (6 characters at most)
+// and `small` under it (12 at most), which says the day.
+//   ends today        "\x1A" "20:00"  ""
+//   ends tomorrow     "\x1A" "06:00"  "Tomorrow"
+//   ends later        "\x1A" "06:00"  "25 Dec"
+//   all day           "\x1A" "Fri"    "25 Dec", its last day ("Today" on it);
+//                     no arrow when it is a single day
+// 0x1A is the arrow of the font.
+void calRunningUntil(uint8_t lang, const IcsEvent& e, int64_t now,
+                     char* big, size_t bigCap, char* small, size_t smallCap);

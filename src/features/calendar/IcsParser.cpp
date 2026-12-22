@@ -299,7 +299,7 @@ static void unescapeText(char* s) {
 
 void icsTextToFont(char* src, char* dst, size_t cap) {
   unescapeText(src);
-  utf8ToFont(src, dst, cap);
+  utf8ToFont(src, dst, cap, (size_t)-1, true);
   // trim the spaces the cut or the source left at either end
   size_t L = strlen(dst);
   while (L && dst[L - 1] == ' ') dst[--L] = 0;
@@ -596,6 +596,16 @@ static bool expand(IcsWork* w, int64_t dur) {
     }
   }
   return true;
+}
+
+uint8_t icsMainEvent(const IcsEvent* ev, uint8_t n, int64_t now) {
+  int64_t longEnd = 0;
+  for (uint8_t i = 0; i < n; i++) {
+    const bool isLong = ev[i].start <= now && (ev[i].allDay || ev[i].end - ev[i].start >= ICS_LONG_SEC);
+    if (!isLong) return ev[i].start < longEnd ? i : 0;
+    if (ev[i].end > longEnd) longEnd = ev[i].end;
+  }
+  return 0;
 }
 
 // ===========================================================================

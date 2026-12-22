@@ -30,7 +30,15 @@ uint16_t fontByteCp(uint8_t b) {
   return 0;
 }
 
-size_t utf8ToFont(const char* v, char* dst, size_t cap, size_t srcLen) {
+static uint8_t hebrewFontByte(uint16_t cp) {
+  if (cp >= 0x05D0 && cp < 0x05D0 + UTF8_HEBREW_COUNT) return (uint8_t)(UTF8_HEBREW_FIRST + (cp - 0x05D0));
+  if (cp == 0x05BE) return '-';    // maqaf
+  if (cp == 0x05F3) return '\'';   // geresh
+  if (cp == 0x05F4) return '"';    // gershayim
+  return 0;
+}
+
+size_t utf8ToFont(const char* v, char* dst, size_t cap, size_t srcLen, bool hebrew) {
   if (!cap) return 0;
   size_t n = 0;
   // Bytes past srcLen read as NUL, so a sequence cut by the bound is broken.
@@ -42,6 +50,7 @@ size_t utf8ToFont(const char* v, char* dst, size_t cap, size_t srcLen) {
     } else if ((c & 0xE0) == 0xC0 && (at(i) & 0xC0) == 0x80) {
       uint16_t cp = ((uint16_t)(c & 0x1F) << 6) | (at(i++) & 0x3F);
       uint8_t b = utf8FontByte(cp);
+      if (!b && hebrew) b = hebrewFontByte(cp);
       if (b) dst[n++] = (char)b;
     } else if ((c & 0xF0) == 0xE0 && (at(i) & 0xC0) == 0x80 && (at(i + 1) & 0xC0) == 0x80) {
       i += 2;                                 // 3-byte char: no font glyph
