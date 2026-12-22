@@ -600,6 +600,37 @@ static void yahooMflnFailed() {
 static uint8_t g_yahooConnFails = 0;
 #endif
 
+// A TLS connect that times out after TCP connected (a path that drops the
+// ClientHello) is closed by the core with tcp_close(): lwIP keeps the pcb,
+// the unacked ClientHello and the FIN, about 1 KB, and retransmits them 12
+// times with backoff, about 38 minutes (#254). Abort every closing pcb to
+// port 443 instead: right after a failed fetch the only such pcbs are the
+// ones it left. NONOS: lwIP runs in this context, so walking the list is safe.
+#if defined(SMALLTV_FAMILY_ESP8266) && defined(__has_include)
+#if __has_include(<lwip/priv/tcp_priv.h>)
+#include <lwip/tcp.h>
+#include <lwip/priv/tcp_priv.h>
+#define HAVE_LWIP_PCBS 1
+#endif
+#endif
+static uint8_t abortClosingTls() {
+  uint8_t n = 0;
+#if defined(HAVE_LWIP_PCBS)
+  for (bool again = true; again && n < 16; ) {
+    again = false;
+    for (struct tcp_pcb* p = tcp_active_pcbs; p; p = p->next) {
+      if (p->remote_port == 443 && TCP_STATE_IS_CLOSING(p->state)) {
+        tcp_abort(p);          // unlinks p: start the walk again
+        n++;
+        again = true;
+        break;
+      }
+    }
+  }
+#endif
+  return n;
+}
+
 // ---- #254 diagnostics (diag build only) ------------------------------------
 #if defined(SMALLTV_FAMILY_ESP8266)
 static YahooDiag g_ydiag[YAHOO_DIAG_N];
@@ -720,6 +751,12 @@ static bool fetchUrlImpl(const Settings& s, const String& url, ParseKind kind, S
     }
 #endif
     http.end();
+#if defined(SMALLTV_FAMILY_ESP8266)
+    if (https && code < 0) {
+      const uint8_t n = abortClosingTls();
+      if (kind == PARSE_YAHOO) g_ycur.aborted = n;
+    }
+#endif
     return false;
   }
 

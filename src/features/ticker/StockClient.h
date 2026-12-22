@@ -42,6 +42,7 @@ struct YahooDiag {
   uint16_t free0 = 0, blk0 = 0, freeProbe = 0, freeGet = 0, freeEnd = 0, blkEnd = 0;
   uint8_t  flags = 0;     // 1 MFLN on after, 2 probed, 4 gate skip, 8 MFLN reset, 16 mirror, 32 ok
   uint8_t  connFails = 0;
+  uint8_t  aborted = 0;   // closing TLS connections aborted after a failed fetch
 };
 #define YAHOO_DIAG_N 12
 #define HEAP_DIAG_N 30

@@ -428,6 +428,7 @@ __attribute__((noinline)) static void statusDiag254(smalltv::PieceWriter<128>& o
     member(out, PSTR(",\"blkEnd\":"), e.blkEnd);
     member(out, PSTR(",\"flags\":"), e.flags);
     member(out, PSTR(",\"connFails\":"), e.connFails);
+    member(out, PSTR(",\"aborted\":"), e.aborted);
     char ip[16];
     snprintf(ip, sizeof(ip), "%u.%u.%u.%u", (unsigned)(e.ip & 255), (unsigned)((e.ip >> 8) & 255),
              (unsigned)((e.ip >> 16) & 255), (unsigned)(e.ip >> 24));
