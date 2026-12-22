@@ -31,7 +31,7 @@ The address gives read access to the calendar, so the device treats it as a secr
 - it is never sent back to the web page: the page only shows the host (`Set: https://calendar.google.com`), and a blank field keeps the stored address
 - it is never written to `/api/status` or the log
 - **Clear the stored address** removes it
-- the settings export keeps it in clear text, as it does the WiFi passwords
+- the settings export includes it in clear text, as it does the WiFi passwords, when a web password is set; without one the export leaves it out (v3.22.0 or later)
 
 The device does not check the server's certificate, as with the firmware's other HTTPS sources: an `https://` feed or webhook is encrypted but not authenticated. Someone who can redirect the device's traffic (a spoofed DNS answer on your network) could read the address and the feed. A relay on your LAN that checks the certificate (the nginx and Apache configs below do) avoids that.
 

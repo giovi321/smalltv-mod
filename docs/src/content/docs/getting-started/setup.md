@@ -63,7 +63,7 @@ The MQTT card: broker host, port, an optional username and password, and how lon
 
 ### System
 
-Check for and install the newest GitHub release (every board fetches its own image), upload a firmware file by hand, export or import the full device configuration as a JSON file, put the page behind a password, reboot, or factory reset. The exported file contains the WiFi passwords and the WireGuard private key in clear text, so treat it like a password.
+Check for and install the newest GitHub release (every board fetches its own image), upload a firmware file by hand, export or import the full device configuration as a JSON file, put the page behind a password, reboot, or factory reset. With a web password set, the exported file contains the WiFi passwords and the WireGuard private key in clear text, so treat it like a password. Without one (from v3.22.0) the export leaves the secrets out.
 
 ## Modes
 

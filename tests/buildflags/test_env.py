@@ -195,11 +195,11 @@ def sdkconfig_lines(section):
 class AssertSilentTest(unittest.TestCase):
     """A failed assert() in the IDF libraries aborts without its text.
 
-    The two envs with their own custom_sdkconfig set the option; the two that
-    extend them inherit it, so the four ESP32-family images cannot drift."""
+    The two envs with their own custom_sdkconfig set the option; the three that
+    extend them inherit it, so the five ESP32-family images cannot drift."""
 
     OWN = ("smalltv_c2", "smalltv_esp32")
-    CHILDREN = ("smalltv_c2_sdc2", "smalltv_esp32_wg")
+    CHILDREN = ("smalltv_c2_sdc2", "smalltv_esp32_wg", "smalltv_esp32_8mb")
 
     def test_the_envs_with_their_own_list_set_the_option(self):
         for name in self.OWN:
@@ -225,6 +225,20 @@ class AssertSilentTest(unittest.TestCase):
             self.assertNotRegex(uncommented(section), r"(?m)^custom_sdkconfig\s*=", name)
         self.assertRegex(envs()["smalltv_c2_sdc2"], r"(?m)^extends\s*=\s*env:smalltv_c2\s*$")
         self.assertRegex(envs()["smalltv_esp32_wg"], r"(?m)^extends\s*=\s*env:smalltv_esp32\s*$")
+        self.assertRegex(envs()["smalltv_esp32_8mb"], r"(?m)^extends\s*=\s*env:smalltv_esp32\s*$")
+
+    def test_the_pro_env_adds_only_its_own_flags(self):
+        # The SmallTV Pro is the classic ESP32 build with another flash size,
+        # partition table and pin map, and the WireGuard client. The shared
+        # flags and libraries are interpolated, not restated.
+        section = envs()["smalltv_esp32_8mb"]
+        self.assertIn("${env:smalltv_esp32.build_flags}", section)
+        self.assertIn("${env:smalltv_esp32.lib_deps}", section)
+        self.assertEqual(flags(section), {
+            "SMALLTV_ESP32_PRO", "SMALLTV_WIREGUARD=1",
+            "CONFIG_WIREGUARD_MAX_PEERS=1", "CONFIG_WIREGUARD_MAX_SRC_IPS=5"})
+        self.assertRegex(section, r"(?m)^board_build\.flash_size\s*=\s*8MB\s*$")
+        self.assertRegex(section, r"(?m)^board_build\.partitions\s*=\s*partitions/smalltv_8mb_ota\.csv\s*$")
 
     def test_the_helper_reads_a_list_and_ignores_comments(self):
         section = "custom_sdkconfig =\n\tCONFIG_A=y\n\t; CONFIG_B=y\n\tCONFIG_C=n ; note\n\nother = 1\n"

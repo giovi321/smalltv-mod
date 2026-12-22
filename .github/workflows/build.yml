@@ -45,8 +45,8 @@ jobs:
             pio-6.2-${{ runner.os }}-
 
       # Pinned, and the pin has to reach TWO cores. The envs carrying a
-      # custom_sdkconfig (smalltv_c2, smalltv_c2_sdc2, smalltv_esp32 and
-      # smalltv_esp32_wg) rebuild the ESP-IDF libraries on a cold ~/.platformio and
+      # custom_sdkconfig (smalltv_c2, smalltv_c2_sdc2, smalltv_esp32,
+      # smalltv_esp32_wg and smalltv_esp32_8mb) rebuild the ESP-IDF libraries on a cold ~/.platformio and
       # then re-run the Arduino compile as a child `pio run`. That child is not the
       # pio installed below: the pioarduino platform keeps its own venv at
       # ~/.platformio/penv with its own core, the PyPI package `pioarduino` (a fork
