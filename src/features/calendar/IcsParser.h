@@ -68,6 +68,13 @@ struct IcsEvent {
   }
 };
 
+// Which of `n` events (soonest first) goes on the card: the first one, unless
+// it is a long one that has begun (all day, or ICS_LONG_SEC and more) and
+// others start before it ends. Then the first of those: a "no car" from 8 to
+// 20 does not hide the day's appointments.
+#define ICS_LONG_SEC (8 * 3600L)
+uint8_t icsMainEvent(const IcsEvent* ev, uint8_t n, int64_t now);
+
 struct IcsStats {
   uint32_t bytes = 0;            // fed so far
   uint16_t events = 0;           // VEVENTs seen

@@ -598,6 +598,16 @@ static bool expand(IcsWork* w, int64_t dur) {
   return true;
 }
 
+uint8_t icsMainEvent(const IcsEvent* ev, uint8_t n, int64_t now) {
+  int64_t longEnd = 0;
+  for (uint8_t i = 0; i < n; i++) {
+    const bool isLong = ev[i].start <= now && (ev[i].allDay || ev[i].end - ev[i].start >= ICS_LONG_SEC);
+    if (!isLong) return ev[i].start < longEnd ? i : 0;
+    if (ev[i].end > longEnd) longEnd = ev[i].end;
+  }
+  return 0;
+}
+
 // ===========================================================================
 // IcsParser
 // ===========================================================================
