@@ -460,10 +460,12 @@ __attribute__((noinline)) static void render(const Settings& s, bool force) {
   } else {
     const int64_t now = (int64_t)time(nullptr);
     const int32_t today = localDay(nowTm);
-    buildNext(s, ev[0], now, today, next);
-    if (n > 1) buildRow(s, ev[1], now, today, next, R_ROW1_TIME);
+    // the card, then the others in their order
+    const uint8_t m = icsMainEvent(ev, n, now);
+    buildNext(s, ev[m], now, today, next);
+    if (n > 1) buildRow(s, ev[m > 0 ? 0 : 1], now, today, next, R_ROW1_TIME);
     if (n > 2) {
-      buildRow(s, ev[2], now, today, next, R_ROW2_TIME);
+      buildRow(s, ev[m > 1 ? 1 : 2], now, today, next, R_ROW2_TIME);
       setText(next, R_ROW_SEP, "100", 1, 0x3186);   // #303030
     }
     // what is in the card is cleared to the card's colour

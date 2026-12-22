@@ -9,6 +9,8 @@ The calendar screen shows what is next in your day:
 - the next event large, on a card: when it starts in a coloured tag (**in 25 min**, **Tomorrow 09:00**; green **Now → 14:30** while it runs, with a bar of how far through it is), its title on up to two lines, its time range (or **all day**) and its place
 - below the card, the two events after it: the start time in a column (the weekday for an all-day event, the day under it when it is not today), the title beside it
 
+A long event that has begun (all day, or 8 hours and more) gives the card to the events that start before it ends, and moves to the list: a "no car" from 8:00 to 20:00 does not hide the day's appointments.
+
 The countdown moves by the minute without a new download. When an event ends, the list moves up from the events already read. The words follow the device language (Display tab: English, Português, Español, Français, Deutsch, Italiano).
 
 Calendar is opt-in: nothing is fetched until you set an address. Switch **Display → Mode** to **Calendar** (or tick **Calendar** in the carousel list, unticked by default) and set it up in the **Calendar** tab.
