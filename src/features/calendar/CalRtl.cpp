@@ -94,35 +94,49 @@ bool calIsRtl(const char* s) {
 // A strong direction for the neutral rules: a number counts as right to left.
 static uint8_t strongOf(uint8_t c) { return c == B_EN ? (uint8_t)B_R : c; }
 
+// Marks on the class of a bracket while the pairs are worked out: in the byte
+// itself, because the loop stack of the ESP8266 has no room for more arrays.
+enum : uint8_t { M_CLASS = 0x0F, M_WAITING = 0x10, M_OPEN = 0x20, M_CLOSE = 0x40 };
+
 // Rule N0: both brackets of a pair take one direction.
 static void resolveBrackets(const char* s, uint8_t* cls, size_t n, uint8_t base) {
-  // Pairs first (BD16): a closing bracket drops the open ones inside it.
-  uint8_t closeOf[LINE_MAX_BYTES], open[LINE_MAX_BYTES];
-  memset(closeOf, 0, sizeof closeOf);      // 0: not the start of a pair
-  size_t depth = 0;
+  // Pairs first (BD16): a closing bracket takes the last one waiting for it,
+  // and drops those opened after that one.
   for (size_t i = 0; i < n; i++) {
     const char c = s[i];
-    if (c == '(' || c == '[' || c == '{') open[depth++] = (uint8_t)i;
+    if (c == '(' || c == '[' || c == '{') cls[i] |= M_WAITING;
     else if (c == ')' || c == ']' || c == '}') {
-      for (size_t d = depth; d-- > 0; )
-        if (mirrored(s[open[d]]) == c) { closeOf[open[d]] = (uint8_t)i; depth = d; break; }
+      const char want = mirrored(c);
+      size_t o = i;
+      while (o > 0 && !((cls[o - 1] & M_WAITING) && s[o - 1] == want)) o--;
+      if (!o) continue;                        // nothing waits for it
+      o--;
+      for (size_t k = o; k < i; k++) cls[k] &= (uint8_t)~M_WAITING;
+      cls[o] |= M_OPEN;
+      cls[i] |= M_CLOSE;
     }
   }
+  for (size_t i = 0; i < n; i++) cls[i] &= (uint8_t)~M_WAITING;
   for (size_t i = 0; i < n; i++) {
-    const size_t close = closeOf[i];
-    if (!close) continue;
+    if (!(cls[i] & M_OPEN)) continue;
+    // Pairs nest: this one ends where the depth is back to zero.
     bool same = false, other = false;
-    for (size_t k = i + 1; k < close; k++) {
-      const uint8_t c = strongOf(cls[k]);
+    size_t close = i + 1;
+    for (uint8_t depth = 1; ; close++) {
+      if (cls[close] & M_OPEN) depth++;
+      else if ((cls[close] & M_CLOSE) && --depth == 0) break;
+      const uint8_t c = strongOf(cls[close] & M_CLASS);
       if (c == base) same = true;
       else if (c == B_L || c == B_R) other = true;
     }
+    cls[i] &= M_CLASS;
+    cls[close] &= M_CLASS;
     if (!same && !other) continue;
     uint8_t dir = base;
     if (!same) {
       // only the other direction inside: it wins when the text before has it
       for (size_t k = i; k-- > 0; ) {
-        const uint8_t c = strongOf(cls[k]);
+        const uint8_t c = strongOf(cls[k] & M_CLASS);
         if (c == B_L || c == B_R) { dir = c; break; }
       }
     }
@@ -142,7 +156,7 @@ void calVisual(char* s, bool rtl) {
   if (!any) return;
 
   const uint8_t base = rtl ? B_R : B_L;
-  uint8_t cls[LINE_MAX_BYTES], lev[LINE_MAX_BYTES];
+  uint8_t cls[LINE_MAX_BYTES];
   for (size_t i = 0; i < n; i++) cls[i] = bidiClass((uint8_t)s[i]);
   // W4: one separator inside a number ("10:30", "1/2") belongs to it.
   for (size_t i = 1; i + 1 < n; i++)
@@ -172,6 +186,8 @@ void calVisual(char* s, bool rtl) {
     for (; i < e; i++) cls[i] = before == after ? before : base;
   }
   // I1, I2: levels; L1: the spaces at the end keep the text's own.
+  // In the same bytes, to spare the stack.
+  uint8_t* const lev = cls;
   for (size_t i = 0; i < n; i++)
     lev[i] = cls[i] == B_R ? 1 : cls[i] == B_EN ? 2 : rtl ? 2 : 0;
   for (size_t i = n; i-- > 0 && s[i] == ' '; ) lev[i] = rtl ? 1 : 0;
