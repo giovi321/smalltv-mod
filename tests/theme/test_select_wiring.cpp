@@ -69,7 +69,7 @@ int main() {
   const std::string idText = "reply(400, F(\"the package's ID does not match its file name\"));";
   CHECK(count(select, idText) == 1, "the 400 for the ID mismatch is not there exactly once");
   CHECK(before(select, "SelectVerdict::IdMismatch", idText), "the ID mismatch text is not tied to IdMismatch");
-  CHECK(select.find("reply(404, \"Theme not installed\");") != std::string::npos, "the 404 for a missing file is gone");
+  CHECK(select.find("reply(404, F(\"Theme not installed\"));") != std::string::npos, "the 404 for a missing file is gone");
 
   // Nothing changes before the three answers: the selection, the settings, the
   // pending save and the redraw all come after them.

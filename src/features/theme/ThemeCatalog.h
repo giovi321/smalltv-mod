@@ -2,6 +2,7 @@
 #include "BlockList.h"
 #include "ThemeConsent.h"
 #include "ThemePackage.h"
+#include "ThemeText.h"
 #include <ArduinoJson.h>
 #include <algorithm>
 #include <cstring>
@@ -39,7 +40,7 @@ inline InstalledTheme inspectInstalledTheme(Source& source, const std::string& i
   entry.id = entry.name = id;
   entry.bytes = source.size();
   if (!validId(id)) {
-    entry.error = "Invalid installed filename";
+    assignFlash(entry.error, PSTR("Invalid installed filename"));
     return entry;
   }
   Package package(source);
@@ -49,7 +50,7 @@ inline InstalledTheme inspectInstalledTheme(Source& source, const std::string& i
     return entry;
   }
   if (theme.id != id) {
-    entry.error = "Theme ID does not match installed filename";
+    assignFlash(entry.error, PSTR("Theme ID does not match installed filename"));
     return entry;
   }
   entry.valid = true;
@@ -296,8 +297,12 @@ class ListedTheme {
  private:
   void pack(const char* id, const char* name, const char* author, const char* version, const char* error, const char* hosts) {
     std::string text;
-    text.reserve(strlen(id) + strlen(name) + strlen(author) + strlen(version) + strlen(error) + strlen(hosts) + 6);
-    for (const char* field : {id, name, author, version, error, hosts}) text.append(field, strlen(field) + 1);
+    // `error` may be in flash (PSTR); the _P functions read every field.
+    text.reserve(strlen(id) + strlen(name) + strlen(author) + strlen(version) + strlen_P(error) + strlen(hosts) + 6);
+    for (const char* field : {id, name, author, version, error, hosts}) {
+      appendFlash(text, field);
+      text += '\0';
+    }
     text_.swap(text);
   }
   const char* field(int n) const {
@@ -369,12 +374,12 @@ inline void fillListed(ListedTheme& row, const char* id, const char* name, const
 inline bool inspectListed(Source& source, ListedTheme& row) {
   const char* id = row.id();
   if (!validId(id)) {
-    fillListed(row, id, id, "", "", "", "Invalid installed filename", false);
+    fillListed(row, id, id, "", "", "", PSTR("Invalid installed filename"), false);
     return false;
   }
   std::unique_ptr<ListedCheck> check(new (std::nothrow) ListedCheck);
   if (!check) {
-    fillListed(row, id, id, "", "", "", "Not enough memory to check this package now (NoMemory)", false);
+    fillListed(row, id, id, "", "", "", PSTR("Not enough memory to check this package now (NoMemory)"), false);
     return false;
   }
   Package package(source);
@@ -383,7 +388,7 @@ inline bool inspectListed(Source& source, ListedTheme& row) {
     return false;
   }
   if (check->summary.id != id) {
-    fillListed(row, id, id, "", "", "", "Theme ID does not match installed filename", false);
+    fillListed(row, id, id, "", "", "", PSTR("Theme ID does not match installed filename"), false);
     return false;
   }
   fillListed(row, id, check->summary.name.c_str(), check->summary.author.c_str(), check->summary.version.c_str(), check->summary.hosts.c_str(), "", true);

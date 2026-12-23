@@ -129,7 +129,7 @@ class ThemeMode : public DisplayMode {
   // runs, so the web UI words this text apart from a refusal (webui.html,
   // themeNote); it matches on this exact text.
   void saveFailed() {
-    refusal_ = "could not save the selected theme";
+    refusal_ = F("could not save the selected theme");
     refusedId_ = "";
   }
   // The select request picked this theme but did not save the setting: it is

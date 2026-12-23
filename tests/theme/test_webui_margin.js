@@ -23,7 +23,7 @@ assert.ok(!/[<>]/.test(context.themeNote('<b>x</b>')));
 // in the same field as a refusal; the page tells them apart by it. The text
 // the firmware sends is read from ThemeMode.h, so the two cannot drift apart.
 const mode=fs.readFileSync('src/features/theme/ThemeMode.h','utf8');
-const m=/void saveFailed\(\) \{\s*refusal_ = "([^"]+)";/.exec(mode);
+const m=/void saveFailed\(\) \{\s*refusal_ = (?:F\()?"([^"]+)"\)?;/.exec(mode);
 assert.ok(m,'saveFailed() text not found in ThemeMode.h');
 const saveFailed=context.themeNote(m[1]);
 assert.ok(!/Not run/i.test(saveFailed),'a failed save is shown as "Not run": '+saveFailed);

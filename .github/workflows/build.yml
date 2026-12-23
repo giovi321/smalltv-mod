@@ -262,6 +262,18 @@ jobs:
           c++ -std=c++11 -Wall -Wextra -Werror -g -Isrc tests/test_webguard.cpp -o /tmp/smalltv-webguard-tests
           /tmp/smalltv-webguard-tests
 
+      # A connection closed after a TLS connect that got no answer: lwIP would
+      # retransmit it for about 38 minutes and keep 1 KB (#254). The rule, the
+      # walk that aborts it, and a check that the TLS gate and loop() call it.
+      - name: Test abort of closed connections without an answer
+        run: sh tests/tcp/run.sh
+
+      # The web server's routes as one table in flash, not a handler on the
+      # heap for each (#254): the rules of the table, and a check that the
+      # ESP8266 image registers one handler for it.
+      - name: Test web route table
+        run: sh tests/web/run.sh
+
       # The manual firmware upload on the ESP8266: the core's update buffer
       # must fit into the largest free block, or the upload is refused with a
       # clear text. The rule, the page showing the text, and a check that
@@ -344,6 +356,12 @@ jobs:
       # staging step so a red gate still uploads the binaries.
       - name: Check image headroom
         run: python3 tools/ci_checks.py size --min-free 8192
+
+      # The same for the ESP8266's DRAM: static RAM and the heap share it, so
+      # static growth is heap the device loses. After the staging step for the
+      # same reason. The default threshold is explained in tools/ci_checks.py.
+      - name: Check ESP8266 static RAM
+        run: python3 tools/ci_checks.py ram
 
       # The loader exists to fit the stock OTA slot of the SmallTV-ultra, whose
       # exact size is unknown: 577 KB was refused there, ~308 KB went through.

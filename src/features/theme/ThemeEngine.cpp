@@ -1,5 +1,6 @@
 #include "ThemeEngine.h"
 #include "BudgetAllocator.h"
+#include "ThemeText.h"
 #ifdef ARDUINO
 #include "config.h"
 #endif
@@ -338,14 +339,32 @@ class Fields {
  public:
   Fields(JsonObjectConst object, std::string path, std::string& error)
     : object_(object), path_(std::move(path)), error_(error) {}
-  bool fail(const char* key, const std::string& reason) const {
+  bool fail(const char* key, const std::string& reason) const { return fail(key, reason.c_str()); }
+  // `reason` may be in flash (PSTR).
+  bool fail(const char* key, const char* reason) const {
     std::string path = path_;
     if (key && *key) {
       if (!path.empty()) path += '.';
       path += key;
     }
-    error_ = (path.empty() ? "theme.json" : path) + ": " + reason;
+    error_ = (path.empty() ? "theme.json" : path) + ": ";
+    appendFlash(error_, reason);
     return false;
+  }
+  // "<head>LO to HI". Out of line, as failLength(): the strings of the message
+  // stay off the caller's frame.
+  __attribute__((noinline)) bool failRange(const char* key, const char* head, int lo, int hi) const {
+    std::string reason = fromFlash(head);
+    reason += std::to_string(lo);
+    reason += " to ";
+    reason += std::to_string(hi);
+    return fail(key, reason);
+  }
+  __attribute__((noinline)) bool failLength(const char* key, size_t max) const {
+    std::string reason = fromFlash(PSTR("expected 1 to "));
+    reason += std::to_string(max);
+    reason += " bytes";
+    return fail(key, reason);
   }
   // Rejects any object key not present in `allowed`, a '|'-delimited list
   // like "|id|type|x|y|" (leading/trailing '|' so every entry, including the
@@ -353,7 +372,7 @@ class Fields {
   // unknown field a manifest error instead of a silently ignored one, and
   // what makes the allowed-key set differ per layer type/shape.
   bool keys(const char* allowed) const {
-    if (object_.isNull()) return fail("", "expected an object");
+    if (object_.isNull()) return fail("", PSTR("expected an object"));
     for (JsonPairConst p : object_) {
       bool found = false;
       for (const char* start = allowed + 1; pgm_read_byte(start);) {
@@ -366,7 +385,7 @@ class Fields {
         }
         start = end + 1;
       }
-      if (!found) return fail(printableKey(p.key().c_str(), p.key().size()).c_str(), "unknown field");
+      if (!found) return fail(printableKey(p.key().c_str(), p.key().size()).c_str(), PSTR("unknown field"));
     }
     return true;
   }
@@ -379,36 +398,36 @@ class Fields {
     auto v = object_[key];
     if (v.isNull() && !required) return true;
     if (!rangeFits<T>(lo, hi) || !v.is<int>() || v.as<int>() < lo || v.as<int>() > hi)
-      return fail(key, "expected an integer from " + std::to_string(lo) + " to " + std::to_string(hi));
+      return failRange(key, PSTR("expected an integer from "), lo, hi);
     value = static_cast<T>(v.as<int>());
     return true;
   }
   bool text(const char* key, std::string& value, size_t max, bool required = true) const {
     auto v = object_[key];
     if (v.isNull() && !required) return true;
-    if (!v.is<const char*>()) return fail(key, "expected a string");
+    if (!v.is<const char*>()) return fail(key, PSTR("expected a string"));
     JsonString s = v.as<JsonString>();
     value.assign(s.c_str(), s.size());
-    if (value.empty() || value.size() > max) return fail(key, "expected 1 to " + std::to_string(max) + " bytes");
-    for (unsigned char c : value) if (c < 32 || c == 127) return fail(key, "control characters are not allowed");
+    if (value.empty() || value.size() > max) return failLength(key, max);
+    for (unsigned char c : value) if (c < 32 || c == 127) return fail(key, PSTR("control characters are not allowed"));
     return true;
   }
   bool boolean(const char* key, bool& value, bool required = true) const {
     auto v = object_[key];
     if (v.isNull() && !required) return true;
-    if (!v.is<bool>()) return fail(key, "expected a boolean");
+    if (!v.is<bool>()) return fail(key, PSTR("expected a boolean"));
     value = v.as<bool>();
     return true;
   }
   bool color(const char* key, uint16_t& value) const {
-    return parseColor(object_[key], value) || fail(key, "expected a color in #RRGGBB form");
+    return parseColor(object_[key], value) || fail(key, PSTR("expected a color in #RRGGBB form"));
   }
   bool real(const char* key, double& value) const {
     JsonVariantConst v = object_[key];
     if (!v.is<double>() && !v.is<long>() && !v.is<int>())
-      return fail(key, "expected a finite number");
+      return fail(key, PSTR("expected a finite number"));
     value = v.as<double>();
-    return std::isfinite(value) || fail(key, "expected a finite number");
+    return std::isfinite(value) || fail(key, PSTR("expected a finite number"));
   }
   // Used to distinguish "field omitted" from "field present with its default
   // value" for the handful of optional fields (pause, gap, clamp, ...) whose
@@ -450,7 +469,7 @@ class ManifestScanner {
     const bool scanned = scanRoot();
     space();
     if (scanned && input_.peek() < 0 && !input_.failed()) return true;
-    if (error_.empty()) error_ = input_.failed() ? "theme.json: could not be read" : "theme.json: expected standard JSON object syntax";
+    if (error_.empty()) assignFlash(error_, input_.failed() ? PSTR("theme.json: could not be read") : PSTR("theme.json: expected standard JSON object syntax"));
     return false;
   }
  private:
@@ -569,11 +588,13 @@ class ManifestScanner {
       std::string key;
       if (!string(key) || !take(':')) return false;
       for (const auto& old : seen) if (old == key) {
-        error_ = "layers[" + std::to_string(layer) + "].bind." + key + ": duplicate binding target";
+        error_ = "layers[" + std::to_string(layer) + "].bind." + key;
+        appendFlash(error_, PSTR(": duplicate binding target"));
         return false;
       }
       if (seen.size() == 8) {
-        error_ = "layers[" + std::to_string(layer) + "].bind: expected at most 8 bindings";
+        error_ = "layers[" + std::to_string(layer);
+        appendFlash(error_, PSTR("].bind: expected at most 8 bindings"));
         return false;
       }
       seen.push_back(key);
@@ -820,9 +841,18 @@ static const char sizeWithFont[] PROGMEM = "not allowed with a font, which sets 
 static const char tooManyFonts[] PROGMEM = "expected at most 4 fonts per theme";
 static const char pauseNeedsLoop[] PROGMEM = "only for looping animations";
 static const char pauseFrameBound[] PROGMEM = "not for a frame-bound animation";
-static std::string fromFlash(const char* text) {
-  std::string out(strlen_P(text), '\0');
-  memcpy_P(&out[0], text, out.size());
+void appendFlash(std::string& to, const char* text) {
+  const size_t at = to.size();
+  to.resize(at + strlen_P(text));
+  memcpy_P(&to[at], text, to.size() - at);
+}
+void assignFlash(std::string& to, const char* text) {
+  to.clear();
+  appendFlash(to, text);
+}
+std::string fromFlash(const char* text) {
+  std::string out;
+  appendFlash(out, text);
   return out;
 }
 BuiltIn builtInSource(const std::string& source) {
@@ -875,35 +905,35 @@ static bool declaredSource(const Theme& theme, Binding& binding, const Fields& f
   const bool dotted = binding.source.compare(0, 5, "time.") == 0 || binding.source.compare(0, 7, "device.") == 0;
   if (dotted && theme.spec < 2) {
     if (validFieldToken(binding.source, theme)) return true;
-    return fields.fail("source", fromFlash(needSpec2));
+    return fields.fail("source", needSpec2);
   }
   if (dotted) {
     binding.builtin = builtInSource(binding.source);
-    if (binding.builtin == BuiltIn::None) return fields.fail("source", fromFlash(unknownBuiltIn));
+    if (binding.builtin == BuiltIn::None) return fields.fail("source", unknownBuiltIn);
     return true;
   }
-  return validFieldToken(binding.source, theme) || fields.fail("source", "expected a declared data field");
+  return validFieldToken(binding.source, theme) || fields.fail("source", PSTR("expected a declared data field"));
 }
 // Shared by `input` (two finite doubles) and, via twoIntegers below, `output`
 // (two ranged ints) -- both binding schemas need exactly a two-element array.
 static bool twoReals(JsonVariantConst value, const Fields& fields, const char* key, double& first, double& second) {
   JsonArrayConst values = value.as<JsonArrayConst>();
-  if (values.isNull() || values.size() != 2) return fields.fail(key, "expected exactly two finite numbers");
+  if (values.isNull() || values.size() != 2) return fields.fail(key, PSTR("expected exactly two finite numbers"));
   JsonVariantConst a = values[0], b = values[1];
   if ((!a.is<double>() && !a.is<long>() && !a.is<int>()) || (!b.is<double>() && !b.is<long>() && !b.is<int>()))
-    return fields.fail(key, "expected exactly two finite numbers");
+    return fields.fail(key, PSTR("expected exactly two finite numbers"));
   first = a.as<double>();
   second = b.as<double>();
-  return (std::isfinite(first) && std::isfinite(second)) || fields.fail(key, "expected exactly two finite numbers");
+  return (std::isfinite(first) && std::isfinite(second)) || fields.fail(key, PSTR("expected exactly two finite numbers"));
 }
 static bool twoIntegers(JsonVariantConst value, const Fields& fields, const char* key, int lo, int hi, int& first, int& second) {
   JsonArrayConst values = value.as<JsonArrayConst>();
   if (values.isNull() || values.size() != 2 || !values[0].is<int>() || !values[1].is<int>())
-    return fields.fail(key, "expected exactly two integers from " + std::to_string(lo) + " to " + std::to_string(hi));
+    return fields.failRange(key, PSTR("expected exactly two integers from "), lo, hi);
   first = values[0].as<int>();
   second = values[1].as<int>();
   if (first < lo || first > hi || second < lo || second > hi)
-    return fields.fail(key, "expected exactly two integers from " + std::to_string(lo) + " to " + std::to_string(hi));
+    return fields.failRange(key, PSTR("expected exactly two integers from "), lo, hi);
   return true;
 }
 // `bind.frame` on an animation (spec 2): the value picks the frame instead of
@@ -921,24 +951,24 @@ static const char frameStopCount[] PROGMEM = "expected 1 to 16 stops";
 static bool parseFrameBinding(JsonObjectConst declaration, const Fields& fields, const std::string& path, std::string& error,
                               const Theme& theme, Layer& layer, Binding& binding) {
   binding.stepped = fields.has("stops");
-  if (!fields.keys(binding.stepped ? "|source|stops|group|" : "|source|input|output|clamp|group|") || !fields.text("source", binding.source, 64)) return false;
+  if (!fields.keys(binding.stepped ? PSTR("|source|stops|group|") : PSTR("|source|input|output|clamp|group|")) || !fields.text("source", binding.source, 64)) return false;
   if (!declaredSource(theme, binding, fields)) return false;
   // With `group` the value picks a group of that many frames and the group
   // plays; the output ends and the stops' frames are group numbers.
   int last = layer.frames - 1;
   if (fields.has("group")) {
     if (!fields.number("group", 1, layer.frames, layer.group)) return false;
-    if (layer.frames % layer.group) return fields.fail("group", "frames must be a multiple of group");
+    if (layer.frames % layer.group) return fields.fail("group", PSTR("frames must be a multiple of group"));
     last = layer.frames / layer.group - 1;
   }
   if (!binding.stepped) {
     if (!twoReals(declaration["input"], fields, "input", binding.numeric.input0, binding.numeric.input1)) return false;
-    if (binding.numeric.input0 == binding.numeric.input1) return fields.fail("input", "endpoints must differ");
+    if (binding.numeric.input0 == binding.numeric.input1) return fields.fail("input", PSTR("endpoints must differ"));
     if (!twoIntegers(declaration["output"], fields, "output", 0, last, binding.numeric.output0, binding.numeric.output1)) return false;
     return !fields.has("clamp") || fields.boolean("clamp", binding.numeric.clamp);
   }
   JsonArrayConst stops = declaration["stops"].as<JsonArrayConst>();
-  if (stops.isNull() || stops.size() == 0 || stops.size() > 16) return fields.fail("stops", fromFlash(frameStopCount));
+  if (stops.isNull() || stops.size() == 0 || stops.size() > 16) return fields.fail("stops", frameStopCount);
   double previous = 0;
   // One block of exactly the declared stops: push_back alone would grow the
   // table 1, 2, 4, 8, 16 and hold the old and the new block while it copies.
@@ -947,8 +977,8 @@ static bool parseFrameBinding(JsonObjectConst declaration, const Fields& fields,
     JsonObjectConst item = stops[i].as<JsonObjectConst>();
     Fields stop(item, path + ".stops[" + std::to_string(i) + "]", error);
     ColorStop step;
-    if (!stop.keys("|at|frame|") || !stop.real("at", step.at) || !stop.number("frame", 0, last, step.value)) return false;
-    if (i && step.at <= previous) return stop.fail("at", "stops must be strictly increasing");
+    if (!stop.keys(PSTR("|at|frame|")) || !stop.real("at", step.at) || !stop.number("frame", 0, last, step.value)) return false;
+    if (i && step.at <= previous) return stop.fail("at", PSTR("stops must be strictly increasing"));
     previous = step.at;
     binding.colors.stops.push_back(step);
   }
@@ -961,16 +991,16 @@ static bool parseFrameBinding(JsonObjectConst declaration, const Fields& fields,
 static bool parseScroll(JsonObjectConst object, const std::string& path, std::string& error, Layer& result) {
   JsonObjectConst scroll = object["scroll"].as<JsonObjectConst>();
   Fields fields(scroll, path + ".scroll", error);
-  if (!fields.keys("|width|mode|speed|pause|gap|")) return false;
+  if (!fields.keys(PSTR("|width|mode|speed|pause|gap|"))) return false;
   if (!fields.number("width", 1, 240, result.scroll.width)) return false;
   std::string mode;
   if (!fields.text("mode", mode, 6) || !fields.number("speed", 1, 240, result.scroll.speed)) return false;
   if (mode == "loop") result.scroll.mode = ScrollMode::Loop;
   else if (mode == "bounce") result.scroll.mode = ScrollMode::Bounce;
-  else return fields.fail("mode", "expected loop or bounce");
+  else return fields.fail("mode", PSTR("expected loop or bounce"));
   if (fields.has("pause") && !fields.number("pause", 0, 10000, result.scroll.pauseMs)) return false;
   if (fields.has("gap") && !fields.number("gap", 0, 240, result.scroll.gap)) return false;
-  if (result.scroll.mode == ScrollMode::Bounce && fields.has("gap")) return fields.fail("gap", "not allowed in bounce mode");
+  if (result.scroll.mode == ScrollMode::Bounce && fields.has("gap")) return fields.fail("gap", PSTR("not allowed in bounce mode"));
   result.scroll.enabled = true;
   return true;
 }
@@ -1002,15 +1032,15 @@ static bool isShowKey(const std::string& key, const ThemeDataSource& source, uin
 // fewer, which the stack of the load's loop needs).
 __attribute__((noinline)) static bool parseShow(JsonObjectConst object, Theme& t, Layer& layer, const std::string& path, std::string& error) {
   Fields field(object, path, error);
-  if (t.spec < 2) return field.fail("show", fromFlash(fontNeedsSpec2));
+  if (t.spec < 2) return field.fail("show", fontNeedsSpec2);
   JsonArrayConst rules = object["show"].as<JsonArrayConst>();
-  if (rules.isNull() || rules.size() == 0 || rules.size() > 4) return field.fail("show", fromFlash(showRulesMsg));
-  if (t.show.size() + rules.size() > MaxShowRules) return field.fail("show", fromFlash(showTooManyMsg));
+  if (rules.isNull() || rules.size() == 0 || rules.size() > 4) return field.fail("show", showRulesMsg);
+  if (t.show.size() + rules.size() > MaxShowRules) return field.fail("show", showTooManyMsg);
   for (size_t i = 0; i < rules.size(); ++i) {
     const std::string rulePath = path + ".show[" + std::to_string(i) + "]";
     JsonObjectConst item = rules[i].as<JsonObjectConst>();
     Fields fields(item, rulePath, error);
-    if (item.isNull()) return fields.fail("", "expected an object");
+    if (item.isNull()) return fields.fail("", PSTR("expected an object"));
     ShowRule& rule = t.show.emplace_back();
     rule.layer = 0;
     std::string source;
@@ -1018,20 +1048,20 @@ __attribute__((noinline)) static bool parseShow(JsonObjectConst object, Theme& t
     if (source.compare(0, 5, "time.") == 0) {
       // A time.* source (spec 2, checked above), with the optional modulus. device.* is not offered to `show`.
       rule.builtin = builtInSource(source);
-      if (rule.builtin == BuiltIn::None) return fields.fail("source", fromFlash(unknownTimeName));
+      if (rule.builtin == BuiltIn::None) return fields.fail("source", unknownTimeName);
       if (fields.has("every") && !fields.number("every", 2, 3600, rule.every)) return false;
       layer.timeBound = true;   // update() checks the layer again as the clock moves
     } else {
-      if (fields.has("every")) return fields.fail("every", fromFlash(everyTimeOnly));
-      if (!validFieldToken(source, t, &rule.source, &rule.field)) return fields.fail("source", fromFlash(showSourceKind));
+      if (fields.has("every")) return fields.fail("every", everyTimeOnly);
+      if (!validFieldToken(source, t, &rule.source, &rule.field)) return fields.fail("source", showSourceKind);
     }
     JsonArrayConst ranges = item["in"].as<JsonArrayConst>();
-    if (ranges.isNull() || ranges.size() == 0 || ranges.size() > 4) return fields.fail("in", fromFlash(showRangesMsg));
+    if (ranges.isNull() || ranges.size() == 0 || ranges.size() > 4) return fields.fail("in", showRangesMsg);
     rule.count = static_cast<uint8_t>(ranges.size());   // 1 to 4, checked above
     for (size_t r = 0; r < ranges.size(); ++r) {
       Fields range(item, rulePath + ".in[" + std::to_string(r) + "]", error);
       JsonArrayConst ends = ranges[r].as<JsonArrayConst>();
-      if (ends.isNull() || ends.size() != 2) return range.fail("", fromFlash(showPairMsg));
+      if (ends.isNull() || ends.size() != 2) return range.fail("", showPairMsg);
       float value[2];
       for (size_t e = 0; e < 2; ++e) {
         JsonVariantConst end = ends[e];
@@ -1040,12 +1070,12 @@ __attribute__((noinline)) static bool parseShow(JsonObjectConst object, Theme& t
           // A number that is infinite, or too big for a float, is not an open end: null is.
           const double number = end.as<double>();
           // (FLT_MAX, not 3.4e38: the float nearest to 3.4e38 is a little above it, and must pass.)
-          if (!(std::fabs(number) <= static_cast<double>(FLT_MAX))) return range.fail("", fromFlash(showSizeMsg));
+          if (!(std::fabs(number) <= static_cast<double>(FLT_MAX))) return range.fail("", showSizeMsg);
           value[e] = static_cast<float>(number);
-        } else return range.fail("", fromFlash(showNumbersMsg));
+        } else return range.fail("", showNumbersMsg);
       }
-      if (std::isinf(value[0]) && std::isinf(value[1])) return range.fail("", fromFlash(showOneNullMsg));
-      if (value[0] > value[1]) return range.fail("", fromFlash(showOrderMsg));
+      if (std::isinf(value[0]) && std::isinf(value[1])) return range.fail("", showOneNullMsg);
+      if (value[0] > value[1]) return range.fail("", showOrderMsg);
       rule.low[r] = value[0];
       rule.high[r] = value[1];
     }
@@ -1059,46 +1089,46 @@ __attribute__((noinline)) static bool parseShow(JsonObjectConst object, Theme& t
 static bool parseBindings(JsonObjectConst object, const Theme& theme, const std::string& path, std::string& error, Layer& layer) {
   JsonObjectConst objectBindings = object["bind"].as<JsonObjectConst>();
   Fields bindings(objectBindings, path + ".bind", error);
-  if (objectBindings.isNull()) return bindings.fail("", "expected an object");
-  if (objectBindings.size() > 8) return bindings.fail("", "expected at most 8 bindings");
+  if (objectBindings.isNull()) return bindings.fail("", PSTR("expected an object"));
+  if (objectBindings.size() > 8) return bindings.fail("", PSTR("expected at most 8 bindings"));
   layer.bindings.reserve(objectBindings.size());
   for (JsonPairConst pair : objectBindings) {
     std::string name(pair.key().c_str(), pair.key().size());
     Binding binding;
     if (numericProperty(name, binding.property)) binding.color = false;
     else if (colorProperty(name, binding.property)) binding.color = true;
-    else return bindings.fail(name.c_str(), "unknown binding target");
-    if (!applicable(layer, binding.property, binding.color)) return bindings.fail(name.c_str(), "binding is not applicable to this layer");
+    else return bindings.fail(name.c_str(), PSTR("unknown binding target"));
+    if (!applicable(layer, binding.property, binding.color)) return bindings.fail(name.c_str(), PSTR("binding is not applicable to this layer"));
     JsonObjectConst declaration = pair.value().as<JsonObjectConst>();
     Fields fields(declaration, path + ".bind." + name, error);
-    if (declaration.isNull()) return fields.fail("", "expected an object");
+    if (declaration.isNull()) return fields.fail("", PSTR("expected an object"));
     if (binding.property == BoundProperty::Frame) {
-      if (theme.spec < 2) return bindings.fail("frame", fromFlash(fontNeedsSpec2));
+      if (theme.spec < 2) return bindings.fail("frame", fontNeedsSpec2);
       if (!parseFrameBinding(declaration, fields, path + ".bind.frame", error, theme, layer, binding)) return false;
       layer.frameBound = true;
     } else if (binding.color) {
-      if (!fields.keys("|source|stops|") || !fields.text("source", binding.source, 64)) return false;
+      if (!fields.keys(PSTR("|source|stops|")) || !fields.text("source", binding.source, 64)) return false;
       if (!declaredSource(theme, binding, fields)) return false;
       JsonArrayConst stops = declaration["stops"].as<JsonArrayConst>();
-      if (stops.isNull() || stops.size() == 0 || stops.size() > 8) return fields.fail("stops", "expected 1 to 8 stops");
+      if (stops.isNull() || stops.size() == 0 || stops.size() > 8) return fields.fail("stops", PSTR("expected 1 to 8 stops"));
       double previous = 0;
       binding.colors.stops.reserve(stops.size());   // as for the frame stops: one block, no growth by doubling
       for (size_t i = 0; i < stops.size(); ++i) {
         JsonObjectConst item = stops[i].as<JsonObjectConst>();
         Fields stop(item, path + ".bind." + name + ".stops[" + std::to_string(i) + "]", error);
         ColorStop color;
-        if (!stop.keys("|at|value|") || !stop.real("at", color.at) || !stop.color("value", color.value)) return false;
-        if (i && color.at <= previous) return stop.fail("at", "stops must be strictly increasing");
+        if (!stop.keys(PSTR("|at|value|")) || !stop.real("at", color.at) || !stop.color("value", color.value)) return false;
+        if (i && color.at <= previous) return stop.fail("at", PSTR("stops must be strictly increasing"));
         previous = color.at;
         binding.colors.stops.push_back(color);
       }
     } else {
       int lo = 0, hi = 0;
-      if (!propertyRange(binding.property, lo, hi)) return fields.fail("", "expected a numeric binding target");
-      if (!fields.keys("|source|input|output|clamp|") || !fields.text("source", binding.source, 64)) return false;
+      if (!propertyRange(binding.property, lo, hi)) return fields.fail("", PSTR("expected a numeric binding target"));
+      if (!fields.keys(PSTR("|source|input|output|clamp|")) || !fields.text("source", binding.source, 64)) return false;
       if (!declaredSource(theme, binding, fields)) return false;
       if (!twoReals(declaration["input"], fields, "input", binding.numeric.input0, binding.numeric.input1)) return false;
-      if (binding.numeric.input0 == binding.numeric.input1) return fields.fail("input", "endpoints must differ");
+      if (binding.numeric.input0 == binding.numeric.input1) return fields.fail("input", PSTR("endpoints must differ"));
       if (!twoIntegers(declaration["output"], fields, "output", lo, hi, binding.numeric.output0, binding.numeric.output1)) return false;
       if (fields.has("clamp") && !fields.boolean("clamp", binding.numeric.clamp)) return false;
     }
@@ -1126,9 +1156,9 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, La
 // ("spec: expected an integer"); say NoMemory instead, as it does when a
 // document runs out (which it reports itself).
 static bool jsonFailed(DeserializationError err, const ManifestReader& reader, std::string& error, bool overflowed = false) {
-  if (reader.failed()) error = "theme.json: could not be read";
-  else if (err) error = "theme.json: " + std::string(err.c_str()) + " at byte " + std::to_string(reader.position());
-  else if (overflowed) error = "theme.json: NoMemory at byte " + std::to_string(reader.position());
+  if (reader.failed()) assignFlash(error, PSTR("theme.json: could not be read"));
+  else if (err) error = fromFlash(PSTR("theme.json: ")) + err.c_str() + " at byte " + std::to_string(reader.position());
+  else if (overflowed) error = fromFlash(PSTR("theme.json: NoMemory at byte ")) + std::to_string(reader.position());
   else return false;
   return true;
 }
@@ -1148,7 +1178,7 @@ __attribute__((noinline)) static bool readHeader(ManifestSource& json, JsonDocum
   if (jsonFailed(err, reader, error, filter.overflowed())) return false;
   for (int c; (c = reader.read()) >= 0;) {
     if (c != ' ' && c != '\n' && c != '\r' && c != '\t') {
-      error = "theme.json: trailing content after manifest";
+      assignFlash(error, PSTR("theme.json: trailing content after manifest"));
       return false;
     }
   }
@@ -1158,7 +1188,8 @@ __attribute__((noinline)) static bool readHeader(ManifestSource& json, JsonDocum
 __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const ManifestLayout& scan, Theme& t, std::string& error) {
   for (const auto& key : scan.rootKeys) {
     if (key != "spec" && key != "theme" && key != "display" && key != "layers" && key != "data") {
-      error = printableKey(key.data(), key.size()) + ": unknown field";
+      error = printableKey(key.data(), key.size());
+      appendFlash(error, PSTR(": unknown field"));
       return false;
     }
   }
@@ -1171,39 +1202,39 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
   // ---- theme metadata ----
   auto meta = root["theme"].as<JsonObjectConst>();
   Fields m(meta, "theme", error);
-  if (!m.keys("|id|name|author|version|") || !m.text("id", t.id, 48)) return false;
-  if (!validId(t.id)) return m.fail("id", "use ASCII letters, digits, '-' or '_'");
+  if (!m.keys(PSTR("|id|name|author|version|")) || !m.text("id", t.id, 48)) return false;
+  if (!validId(t.id)) return m.fail("id", PSTR("use ASCII letters, digits, '-' or '_'"));
   if (!m.text("name", t.name, 96) || !m.text("author", t.author, 96) || !m.text("version", t.version, 32)) return false;
   // ---- display: width/height are fixed at 240x240 but still required, so a
   // manifest is explicit about the canvas it was authored for ----
   auto display = root["display"].as<JsonObjectConst>();
   Fields d(display, "display", error);
   int w = 0, h = 0;
-  if (!d.keys("|width|height|background|") || !d.number("width", 240, 240, w) || !d.number("height", 240, 240, h) || !d.color("background", t.background)) return false;
+  if (!d.keys(PSTR("|width|height|background|")) || !d.number("width", 240, 240, w) || !d.number("height", 240, 240, h) || !d.color("background", t.background)) return false;
   // ---- data sources: optional, at most 4, each with 1-8 fields ----
   bool hasData = false;
   for (JsonPairConst pair : root) if (pair.key() == "data") hasData = true;
   if (hasData) {
     auto sources = root["data"].as<JsonArrayConst>();
-    if (sources.isNull()) return r.fail("data", "expected an array of sources");
-    if (sources.size() > MaxDataSources) return r.fail("data", "expected at most 4 sources");
+    if (sources.isNull()) return r.fail("data", PSTR("expected an array of sources"));
+    if (sources.size() > MaxDataSources) return r.fail("data", PSTR("expected at most 4 sources"));
     t.data.reserve(sources.size());
     for (JsonObjectConst source : sources) {
       ThemeDataSource data;
       Fields sf(source, "data[" + std::to_string(t.data.size()) + "]", error);
       int interval = 0;
-      if (!sf.keys("|id|url|interval|insecureTls|location|fields|") || !sf.text("id", data.id, 32) || !sf.text("url", data.url, MaxDataUrl) || !sf.number("interval", 10, 86400, interval) || !sf.boolean("insecureTls", data.insecureTls, false) || !sf.boolean("location", data.location, false)) return false;
-      if (data.location && t.spec < 2) return sf.fail("location", fromFlash(fontNeedsSpec2));
-      if (!validId(data.id) || data.id.find('.') != std::string::npos) return sf.fail("id", "use ASCII letters, digits, '-' or '_'");
-      if (t.spec >= 2 && (data.id == "time" || data.id == "device")) return sf.fail("id", fromFlash(reservedId));
+      if (!sf.keys(PSTR("|id|url|interval|insecureTls|location|fields|")) || !sf.text("id", data.id, 32) || !sf.text("url", data.url, MaxDataUrl) || !sf.number("interval", 10, 86400, interval) || !sf.boolean("insecureTls", data.insecureTls, false) || !sf.boolean("location", data.location, false)) return false;
+      if (data.location && t.spec < 2) return sf.fail("location", fontNeedsSpec2);
+      if (!validId(data.id) || data.id.find('.') != std::string::npos) return sf.fail("id", PSTR("use ASCII letters, digits, '-' or '_'"));
+      if (t.spec >= 2 && (data.id == "time" || data.id == "device")) return sf.fail("id", reservedId);
       // The embedded TLS client cannot validate a server certificate, so an
       // https:// source must explicitly acknowledge that with `insecureTls`
       // rather than the firmware silently accepting unauthenticated TLS.
       size_t hostStart = data.url.rfind("https://", 0) == 0 ? 8 : data.url.rfind("http://", 0) == 0 ? 7 : std::string::npos;
-      if (hostStart == std::string::npos) return sf.fail("url", "only http:// and https:// URLs are supported");
-      if (hostStart == 8 && !data.insecureTls) return sf.fail("insecureTls", "set true to acknowledge that HTTPS certificate validation is unavailable");
+      if (hostStart == std::string::npos) return sf.fail("url", PSTR("only http:// and https:// URLs are supported"));
+      if (hostStart == 8 && !data.insecureTls) return sf.fail("insecureTls", PSTR("set true to acknowledge that HTTPS certificate validation is unavailable"));
       size_t hostEnd = data.url.find('/', hostStart);
-      if (hostStart == data.url.size() || (hostEnd == hostStart) || (data.url[hostStart] == '?' || data.url[hostStart] == '#')) return sf.fail("url", "URL must include a host");
+      if (hostStart == data.url.size() || (hostEnd == hostStart) || (data.url[hostStart] == '?' || data.url[hostStart] == '#')) return sf.fail("url", PSTR("URL must include a host"));
       // {lat} and {lon} (the device location, filled in at each fetch) belong to a
       // source that says so; the width counts each one at its longest value
       // (-90.00 is 6 bytes, -180.00 is 7). Without the key the URL is read as it always was,
@@ -1211,51 +1242,51 @@ __attribute__((noinline)) static bool parseHeader(JsonObjectConst root, const Ma
       size_t lats, lons;
       const bool clean = urlPlaceholders(data.url, lats, lons);
       if (data.location) {
-        if (!clean) return sf.fail("url", fromFlash(urlOnlyLatLon));
-        if (lats + lons == 0) return sf.fail("url", fromFlash(urlNeedsPlaceholder));
-        if (data.url.size() + (LocationLatBytes - 5) * lats + (LocationLonBytes - 5) * lons > MaxDataUrl) return sf.fail("url", fromFlash(urlTooLong));
+        if (!clean) return sf.fail("url", urlOnlyLatLon);
+        if (lats + lons == 0) return sf.fail("url", urlNeedsPlaceholder);
+        if (data.url.size() + (LocationLatBytes - 5) * lats + (LocationLonBytes - 5) * lons > MaxDataUrl) return sf.fail("url", urlTooLong);
         // The theme list shows the host to the user, who decides whether the location may go there: it
         // must be the host the client connects to, so the authority has no character that two readers of
         // the URL could read in two ways (no user info, no {lat}, no IPv6 brackets: locationAuthorityChars).
-        if (!locationAuthorityChars(data.url)) return sf.fail("url", fromFlash(urlAuthorityChars));
+        if (!locationAuthorityChars(data.url)) return sf.fail("url", urlAuthorityChars);
         const std::string host = urlHost(data.url);
         // `http://:80/f?q={lat}` has a port and no name: nothing for the list to show, nothing for the user to agree to.
-        if (host.empty()) return sf.fail("url", fromFlash(urlHostEmpty));
-        if (host.size() > MaxLocationHost) return sf.fail("url", fromFlash(urlHostTooLong));
-        if (!locationHostChars(host)) return sf.fail("url", fromFlash(urlHostChars));
-      } else if (lats + lons != 0) return sf.fail("url", fromFlash(urlNeedsLocation));
+        if (host.empty()) return sf.fail("url", urlHostEmpty);
+        if (host.size() > MaxLocationHost) return sf.fail("url", urlHostTooLong);
+        if (!locationHostChars(host)) return sf.fail("url", urlHostChars);
+      } else if (lats + lons != 0) return sf.fail("url", urlNeedsLocation);
       data.interval = static_cast<uint32_t>(interval);
       data.listIndexes = t.spec >= 2;
       auto fields = source["fields"].as<JsonArrayConst>();
-      if (fields.isNull() || fields.size() == 0 || fields.size() > MaxDataFields) return sf.fail("fields", "expected 1 to 8 fields");
+      if (fields.isNull() || fields.size() == 0 || fields.size() > MaxDataFields) return sf.fail("fields", PSTR("expected 1 to 8 fields"));
       data.fields.reserve(fields.size());
       for (JsonObjectConst field : fields) {
         ThemeDataField item;
         Fields ff(field, "data[" + std::to_string(t.data.size()) + "].fields[" + std::to_string(data.fields.size()) + "]", error);
-        if (!ff.keys("|id|path|decimals|") || !ff.text("id", item.id, 24) || !ff.text("path", item.path, 96)) return false;
+        if (!ff.keys(PSTR("|id|path|decimals|")) || !ff.text("id", item.id, 24) || !ff.text("path", item.path, 96)) return false;
         // `decimals` rounds the text of a fetched number (spec 2 only).
-        if (ff.has("decimals") && t.spec < 2) return ff.fail("decimals", fromFlash(fontNeedsSpec2));
+        if (ff.has("decimals") && t.spec < 2) return ff.fail("decimals", fontNeedsSpec2);
         if (!ff.number("decimals", 0, 3, item.decimals, false)) return false;
-        if (!validId(item.id) || item.id.find('.') != std::string::npos) return ff.fail("id", "use ASCII letters, digits, '-' or '_'");
-        for (const auto& old : data.fields) if (old.id == item.id) return ff.fail("id", "duplicate field ID");
+        if (!validId(item.id) || item.id.find('.') != std::string::npos) return ff.fail("id", PSTR("use ASCII letters, digits, '-' or '_'"));
+        for (const auto& old : data.fields) if (old.id == item.id) return ff.fail("id", PSTR("duplicate field ID"));
         size_t pathPart = 0;
         for (size_t p = 0; p <= item.path.size(); ++p) {
           if (p == item.path.size() || item.path[p] == '.') {
-            if (p == pathPart) return ff.fail("path", "use non-empty dotted JSON object keys");
+            if (p == pathPart) return ff.fail("path", PSTR("use non-empty dotted JSON object keys"));
             pathPart = p + 1;
             continue;
           }
           char c = item.path[p];
-          if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return ff.fail("path", "use a dotted JSON object path");
+          if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return ff.fail("path", PSTR("use a dotted JSON object path"));
         }
         data.fields.push_back(std::move(item));
       }
-      for (const auto& old : t.data) if (old.id == data.id) return sf.fail("id", "duplicate data source ID");
+      for (const auto& old : t.data) if (old.id == data.id) return sf.fail("id", PSTR("duplicate data source ID"));
       t.data.push_back(std::move(data));
     }
   }
   // ---- layers: 0 to MaxLayers (40 by default), drawn back to front in array order ----
-  if (!scan.layersFound || scan.layerCount > MaxLayers) return r.fail("layers", "expected an array of at most " SMALLTV_STRINGIFY(THEME_MAX_LAYERS) " layers");
+  if (!scan.layersFound || scan.layerCount > MaxLayers) return r.fail("layers", PSTR("expected an array of at most " SMALLTV_STRINGIFY(THEME_MAX_LAYERS) " layers"));
   return true;
 }
 // One element of the root `layers` array, as its own document.
@@ -1341,7 +1372,7 @@ __attribute__((noinline)) static bool parseLayers(ManifestSource& json, const Ma
 bool parseTheme(ManifestSource& json, Theme& out, std::string& error, LayerCheck* check) {
   error.clear();
   if (json.size() == 0 || json.size() > MaxManifest) {
-    error = "theme.json: expected 1 to 16384 bytes";
+    assignFlash(error, PSTR("theme.json: expected 1 to 16384 bytes"));
     return false;
   }
   ManifestLayout scan;
@@ -1380,6 +1411,24 @@ static const char animationKeys[] PROGMEM = "|id|type|x|y|width|height|source|fr
 static size_t translationCost(size_t length) {
   return sizeof(LocalizedText) + (length > std::string().capacity() ? length + 1 : 0);
 }
+// The two translation messages that are put together, out of parseTextValue()'s
+// frame (the loop stack).
+__attribute__((noinline)) static bool failLanguage(const Fields& f, const char* code, size_t size) {
+  std::string reason = fromFlash(PSTR("unknown language "));
+  reason += printableKey(code, size);
+  appendFlash(reason, PSTR(", expected en, pt, es, fr, de, it or ru"));
+  return f.fail("value", reason);
+}
+__attribute__((noinline)) static bool failTranslationBytes(const Fields& f) {
+  std::string reason = fromFlash(PSTR("the translations of a theme share "));
+  reason += std::to_string(MaxTranslationBytes);
+  appendFlash(reason, PSTR(" bytes of RAM, "));
+  reason += std::to_string(sizeof(LocalizedText));
+  appendFlash(reason, PSTR(" for each plus its text past "));
+  reason += std::to_string(std::string().capacity());
+  appendFlash(reason, PSTR(" characters"));
+  return f.fail("value", reason);
+}
 // A text layer's `value`: a string, or under spec 2 an object of strings by
 // language code. `en` is required, so there is always a text to fall back to;
 // every code must be a known one, at most once, and every string passes the
@@ -1388,26 +1437,25 @@ __attribute__((noinline)) static bool parseTextValue(JsonObjectConst o, Theme& t
   JsonObjectConst languages = o["value"].as<JsonObjectConst>();
   if (languages.isNull()) {
     if (!f.text("value", l.content, 128)) return false;
-    return validText(l.content, t) || f.fail("value", "use printable ASCII and declared clock/data variables only");
+    return validText(l.content, t) || f.fail("value", PSTR("use printable ASCII and declared clock/data variables only"));
   }
-  if (t.spec < 2) return f.fail("value", "a text per language needs spec 2");
+  if (t.spec < 2) return f.fail("value", PSTR("a text per language needs spec 2"));
   bool english = false;
   for (JsonPairConst p : languages) {
     int index = languageIndex(p.key().c_str(), p.key().size());
-    if (index < 0) return f.fail("value", "unknown language " + printableKey(p.key().c_str(), p.key().size()) + ", expected en, pt, es, fr, de, it or ru");
-    if (!p.value().is<const char*>()) return f.fail("value", "each language needs a string");
+    if (index < 0) return failLanguage(f, p.key().c_str(), p.key().size());
+    if (!p.value().is<const char*>()) return f.fail("value", PSTR("each language needs a string"));
     JsonString s = p.value().as<JsonString>();
     std::string text(s.c_str(), s.size());
-    if (text.empty() || text.size() > 128) return f.fail("value", "each language expects 1 to 128 bytes");
-    if (!validText(text, t)) return f.fail("value", "use printable ASCII and declared clock/data variables only");
+    if (text.empty() || text.size() > 128) return f.fail("value", PSTR("each language expects 1 to 128 bytes"));
+    if (!validText(text, t)) return f.fail("value", PSTR("use printable ASCII and declared clock/data variables only"));
     if (index == 0) {
       english = true;
       l.content = std::move(text);
     } else {
       size_t cost = translationCost(text.size());
       if (t.translationBytes + cost > MaxTranslationBytes)
-        return f.fail("value", "the translations of a theme share " + std::to_string(MaxTranslationBytes) + " bytes of RAM, "
-                      + std::to_string(sizeof(LocalizedText)) + " for each plus its text past " + std::to_string(std::string().capacity()) + " characters");
+        return failTranslationBytes(f);
       t.translationBytes = static_cast<uint16_t>(t.translationBytes + cost);
       if (!l.translationCount) l.firstTranslation = static_cast<uint16_t>(t.translations.size());
       ++l.translationCount;
@@ -1416,7 +1464,7 @@ __attribute__((noinline)) static bool parseTextValue(JsonObjectConst o, Theme& t
       item.text = std::move(text);
     }
   }
-  return english || f.fail("value", "the en text is required");
+  return english || f.fail("value", PSTR("the en text is required"));
 }
 // Parses one element of the root `layers` array into `l`, which parseLayers()
 // made in place (in the theme's list, or where a check keeps its one layer): a
@@ -1430,10 +1478,10 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, La
   const size_t index = ids.size();
   std::string layerPath = "layers[" + std::to_string(index) + "]";
   Fields f(o, layerPath, error);
-  if (o.isNull()) return f.fail("", "expected an object");
+  if (o.isNull()) return f.fail("", PSTR("expected an object"));
   if (!f.text("id", id, 48)) return false;
-  if (!validId(id)) return f.fail("id", "use ASCII letters, digits, '-' or '_'");
-  for (const auto& old : ids) if (old == id) return f.fail("id", "duplicate layer ID");
+  if (!validId(id)) return f.fail("id", PSTR("use ASCII letters, digits, '-' or '_'"));
+  for (const auto& old : ids) if (old == id) return f.fail("id", PSTR("duplicate layer ID"));
   ids.push_back(std::move(id));
   if (!f.text("type", type, 16) || !f.number("x", -240, 479, l.x) || !f.number("y", -240, 479, l.y)) return false;
   if (type == "text") {
@@ -1443,13 +1491,13 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, La
       // A package font (#31): fonts/<name>.stf, whose line height is the
       // layer's size, so `size` is not given.
       std::string name;
-      if (t.spec < 2) return f.fail("font", fromFlash(fontNeedsSpec2));
+      if (t.spec < 2) return f.fail("font", fontNeedsSpec2);
       if (!f.text("font", name, 32)) return false;
-      if (!validId(name)) return f.fail("font", "use ASCII letters, digits, '-' or '_'");
-      if (f.has("size")) return f.fail("size", fromFlash(sizeWithFont));
+      if (!validId(name)) return f.fail("font", PSTR("use ASCII letters, digits, '-' or '_'"));
+      if (f.has("size")) return f.fail("size", sizeWithFont);
       size_t i = 0;
       while (i < t.fonts.size() && t.fonts[i].name != name) ++i;
-      if (i == MaxFonts) return f.fail("font", fromFlash(tooManyFonts));
+      if (i == MaxFonts) return f.fail("font", tooManyFonts);
       if (i == t.fonts.size()) {
         t.fonts.emplace_back();
         t.fonts.back().name = std::move(name);
@@ -1466,17 +1514,17 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, La
     const char* anchors[] = {"top-left", "top-center", "top-right", "center-left", "center", "center-right", "bottom-left", "bottom-center", "bottom-right"};
     int a = 0;
     for (; a < 9; ++a) if (anchor == anchors[a]) break;
-    if (a == 9) return f.fail("anchor", "unsupported text anchor");
+    if (a == 9) return f.fail("anchor", PSTR("unsupported text anchor"));
     l.anchorX = a % 3;
     l.anchorY = a / 3;
   } else if (type == "image" || type == "animation") {
     l.type = type == "image" ? LayerType::Image : LayerType::Animation;
     if (!f.keys(type == "image" ? imageKeys : animationKeys) || !f.text("source", l.content, 110)) return false;
-    if (!validPath(l.content)) return f.fail("source", "expected a safe relative asset path");
+    if (!validPath(l.content)) return f.fail("source", PSTR("expected a safe relative asset path"));
     if (type == "animation") {
       int frames = 0, fps = 0;
       if (!f.number("width", 1, 240, l.width) || !f.number("height", 1, 240, l.height) || !f.number("frames", 1, 240, frames) || !f.number("fps", 1, 15, fps)) return false;
-      if (!o["loop"].is<bool>()) return f.fail("loop", "expected true or false");
+      if (!o["loop"].is<bool>()) return f.fail("loop", PSTR("expected true or false"));
       l.frames = frames;
       l.fps = fps;
       l.loop = o["loop"].as<bool>();
@@ -1484,27 +1532,27 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, La
       // frames (rounded up) so the frame clock below steps through them.
       int pause = 0;
       if (!f.number("pause", 0, 60000, pause, false)) return false;
-      if (pause && !l.loop) return f.fail("pause", fromFlash(pauseNeedsLoop));
+      if (pause && !l.loop) return f.fail("pause", pauseNeedsLoop);
       l.pauseFrames = (pause * fps + 999) / 1000;
     }
     // assetPath() appends a per-frame suffix; the *compiled* path (what
     // ends up inside the .stheme container) must itself fit the package
     // format's 120-byte path limit, not just the declared `source`.
-    if (assetPath(l, l.frames - 1).size() > 120) return f.fail("source", "compiled asset path exceeds 120 bytes");
+    if (assetPath(l, l.frames - 1).size() > 120) return f.fail("source", PSTR("compiled asset path exceeds 120 bytes"));
   } else if (type == "shape") {
     l.type = LayerType::Shape;
     std::string shape;
     if (!f.text("shape", shape, 16)) return false;
     const bool rotation = shape == "arc" || shape == "hand" || shape == "ticks";
-    if (rotation && t.spec < 2) return f.fail("shape", "arc, hand and ticks need \"spec\": 2");
+    if (rotation && t.spec < 2) return f.fail("shape", PSTR("arc, hand and ticks need \"spec\": 2"));
     if (shape != "rectangle" && shape != "circle" && shape != "line" && !rotation)
-      return f.fail("shape", t.spec < 2 ? "expected rectangle, circle or line" : "expected rectangle, circle, line, arc, hand or ticks");
+      return f.fail("shape", t.spec < 2 ? PSTR("expected rectangle, circle or line") : PSTR("expected rectangle, circle, line, arc, hand or ticks"));
     const char* allowed = shape == "rectangle" ? rectangleKeys : shape == "circle" ? circleKeys :
       shape == "arc" ? arcKeys : shape == "hand" ? handKeys : shape == "ticks" ? ticksKeys : lineKeys;
     if (!f.keys(allowed)) return false;
     l.hasFill = !o["fill"].isNull();
     l.hasStroke = !o["stroke"].isNull();
-    if (!l.hasFill && !l.hasStroke) return f.fail(shape == "line" || rotation ? "stroke" : "fill", "provide a fill or stroke color");
+    if (!l.hasFill && !l.hasStroke) return f.fail(shape == "line" || rotation ? "stroke" : "fill", PSTR("provide a fill or stroke color"));
     if ((l.hasFill && !f.color("fill", l.fill)) || (l.hasStroke && !f.color("stroke", l.stroke)) || !f.number("strokeWidth", 1, 32, l.strokeWidth, false)) return false;
     if (rotation) {
       // Every pixel of an arc, hand or tick is `stroke`; `fill` is not a key.
@@ -1526,14 +1574,14 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, La
       if (!f.number("radius", 1, 240, l.radius)) return false;
     } else {
       l.shape = Shape::Line;
-      if (!l.hasStroke) return f.fail("stroke", "required for a line");
+      if (!l.hasStroke) return f.fail("stroke", PSTR("required for a line"));
       if (!f.number("x2", -240, 479, l.x2) || !f.number("y2", -240, 479, l.y2)) return false;
     }
-  } else return f.fail("type", "expected text, image, animation or shape");
+  } else return f.fail("type", PSTR("expected text, image, animation or shape"));
   // `scroll`, `bind` and `show` are common to every layer type's own `keys()`
   // list above, so they are parsed once here rather than duplicated per branch.
   if (f.has("scroll")) {
-    if (l.type != LayerType::Text) return f.fail("scroll", "only allowed on text layers");
+    if (l.type != LayerType::Text) return f.fail("scroll", PSTR("only allowed on text layers"));
     if (!parseScroll(o, layerPath, error, l)) return false;
   }
   if (f.has("bind") && !parseBindings(o, t, layerPath, error, l)) return false;
@@ -1544,7 +1592,7 @@ __attribute__((noinline)) static bool parseLayer(JsonObjectConst o, Theme& t, La
   }
   // A frame picked by a value never runs past its last frame, and a group has
   // no "after the last frame" of its own, so there is nothing to pause.
-  if (l.frameBound && l.pauseFrames) return f.fail("pause", fromFlash(pauseFrameBound));
+  if (l.frameBound && l.pauseFrames) return f.fail("pause", pauseFrameBound);
   return true;
 }
 // A fetched value as text: strings are cut to 31 bytes, numbers and booleans
