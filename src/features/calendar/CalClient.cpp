@@ -12,6 +12,7 @@
 #ifdef ARDUINO
 #include "Platform.h"
 #include "TlsGate.h"
+#include "TlsCost.h"
 #include "Clock.h"
 #endif
 
@@ -167,10 +168,12 @@ static bool deviceLocal(int y, int mo, int d, int h, int mi, int s, int64_t& out
 
 static void fetchEnd() {
   if (!g_fetch) return;
+  const bool tls = g_fetch->tls;
   g_fetch->http.end();
   g_fetch->parser.end();
   delete g_fetch;
   g_fetch = nullptr;
+  if (tls) tlsCostEnd();   // diagnostic build: the client is gone (TlsCost.h)
 }
 
 static void storeEvents(const IcsEvent* ev, uint8_t n) {
@@ -268,8 +271,11 @@ __attribute__((noinline)) static bool startFetch(const Settings& s) {
 #endif
   if (https && !tlsHeapReady(2048)) { g_state.stage = CAL_LOW_HEAP; return false; }
 
+  // Diagnostic build (TlsCost.h): the window holds the fetch's own objects
+  // too, as in the other clients; it ends in fetchEnd().
+  if (https) tlsCostBegin(TC_CALENDAR, 2048);
   g_fetch = new (std::nothrow) Fetch();
-  if (!g_fetch) { g_state.stage = CAL_LOW_HEAP; return false; }
+  if (!g_fetch) { if (https) tlsCostEnd(); g_state.stage = CAL_LOW_HEAP; return false; }
   g_fetch->startMs = millis();
   g_fetch->tls = https;
   if (https) g_fetch->client.reset(platformMakeSecureClient(2048));
@@ -287,6 +293,7 @@ __attribute__((noinline)) static bool startFetch(const Settings& s) {
   http.addHeader(F("Accept"), webhook ? F("application/json") : F("text/calendar"));
 
   int code = http.GET();
+  if (https) tlsCostCode(code);
   g_state.http = (int16_t)code;
   if (code != HTTP_CODE_OK) { finishFetch(code < 0 ? CAL_CONNECT_FAIL : CAL_HTTP_ERROR, false); return false; }
   g_fetch->length = http.getSize();

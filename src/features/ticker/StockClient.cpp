@@ -2,6 +2,7 @@
 #include "Platform.h"
 #include "WaitingStream.h"
 #include "TlsGate.h"
+#include "TlsCost.h"
 #include <ArduinoJson.h>
 #include <math.h>
 #include <new>
@@ -574,7 +575,7 @@ static uint16_t yahooRxBuf() {
 #if defined(SMALLTV_FAMILY_ESP8266)
   if (yahooMayProbe()) {
     g_yahooProbeMs = millis();
-    g_yahooMfln = BearSSL::WiFiClientSecure::probeMaxFragmentLength(YAHOO_CHART_HOST1, 443, 512);
+    g_yahooMfln = TLS_PROBE_MFLN(YAHOO_CHART_HOST1, 512);
     if (g_yahooMfln)             g_yahooProbes = 0;
     else if (g_yahooProbes < 3)  g_yahooProbes++;
   }
@@ -606,6 +607,9 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   bool cash = (kind == PARSE_CASH_QUOTE || kind == PARSE_CASH_CHART);
   d.lowHeap = false;
 
+  // Diagnostic build: the heap this fetch takes (TlsCost.h). Declared before
+  // the client, so it ends once the client is gone.
+  TlsCostScope cost;
   std::unique_ptr<NetClient> client;
   uint16_t rx = 0;
   if (https) {
@@ -624,6 +628,7 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
       // heap skips the fetch instead of crashing inside the handshake.
       rx = 512;
       if (!tlsHeapReady(rx, ECDHE_LARGEST_BLOCK)) { d.lowHeap = true; return false; }
+      cost.begin(kind == PARSE_CASH_QUOTE ? TC_CASH_QUOTE : TC_CASH_CHART, rx, &g_cashSession);
       client.reset(platformMakeSecureClient(rx, &g_cashSession, 512, /*cheapCiphers=*/false));
     } else {
       // raw.githubusercontent.com sends a ~4 KB cert record and won't negotiate
@@ -643,6 +648,8 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
         if (probed > rx && !tlsHeapReady(probed, block)) { d.lowHeap = true; return false; }
         rx = probed;
       }
+      cost.begin(yahoo ? TC_YAHOO : kind == PARSE_GITHUB ? TC_GH_QUOTE : TC_TICKER_HOOK, rx,
+                 yahoo ? &g_yahooSession : nullptr);
       client.reset(platformMakeSecureClient(rx, yahoo ? &g_yahooSession : nullptr,
                                             512, /*cheapCiphers=*/!yahoo));
     }
@@ -669,6 +676,7 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   }
 
   int code = http.GET();
+  tlsCostCode(code);
   if (code != HTTP_CODE_OK) {
 #if defined(SMALLTV_FAMILY_ESP8266)
     // A transport error at 512 B records (a read that hit a record too large

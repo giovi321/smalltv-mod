@@ -4,6 +4,7 @@
 #include <StreamUtils.h>
 #include "WaitingStream.h"
 #include "WifiReserve.h"
+#include "TlsCost.h"
 #include "RadarDeadlineClient.h"
 #include "RadarJsonAllocator.h"
 #include <math.h>
@@ -179,8 +180,8 @@ static void probeTls(const Settings& s) {
   g_tlsProbedMs = millis();
   g_heap->session = TlsSession();   // stored params are per-host; drop them with it
   g_tlsNoMfln = false;
-  if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 512))       g_tlsRx = 512;
-  else if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 1024)) g_tlsRx = 1024;
+  if (TLS_PROBE_MFLN(host, 512))       g_tlsRx = 512;
+  else if (TLS_PROBE_MFLN(host, 1024)) g_tlsRx = 1024;
   else { g_tlsRx = 4096; g_tlsNoMfln = true; }
 #else
   (void)s;
@@ -397,6 +398,7 @@ static bool fetchUrl(const Settings& s, const String& url, bool direct) {
   const uint32_t started = millis();
   bool https = url.startsWith("https://");
 
+  TlsCostScope cost;   // diagnostic build (TlsCost.h): before the client, so it outlives it
   std::unique_ptr<NetClient> client;
   if (https) {
     // The handshake needs one contiguous block, not total free heap: 16 KB is
@@ -409,6 +411,7 @@ static bool fetchUrl(const Settings& s, const String& url, bool direct) {
     // Without MFLN the handshake to an open-data feed fails on every poll
     // (#140): say so, and send nothing until the probe finds MFLN again.
     if (direct && g_tlsNoMfln) { g_stage = RADAR_NO_MFLN; return false; }
+    cost.begin(TC_RADAR, g_tlsRx, &g_heap->session);
     client.reset(platformMakeSecureClient(g_tlsRx, &g_heap->session));   // no cert validation (public read-only API)
   } else {
     client.reset(new WiFiClient());
@@ -429,6 +432,7 @@ static bool fetchUrl(const Settings& s, const String& url, bool direct) {
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
 
   int code = http.GET();
+  tlsCostCode(code);
   g_lastHttp = code;
   if (code != HTTP_CODE_OK) {
     http.end();
