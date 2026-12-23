@@ -21,6 +21,7 @@
 #include "Clock.h"
 #include "SunTimes.h"
 #include "WgClient.h"
+#include "TcpOrphans.h"
 #ifdef BTN_PIN
 #include "ButtonDebounce.h"
 #endif
@@ -524,6 +525,10 @@ void loop() {
   // device past its own recovery page. Self-gates on WiFi STA + broker config.
   mqttLoop();
 #endif
+
+  // Closed connections that got no answer and that lwIP would retransmit for
+  // about 38 minutes, 1 KB each (#254, TcpOrphans.h).
+  tcpOrphansService();
 
   if (netMode() == NET_AP) {
     // Setup mode: AP info stays on screen, redrawn when a background retry
