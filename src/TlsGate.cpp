@@ -8,6 +8,8 @@ extern void appReleaseForTls(uint32_t needFree, uint32_t needBlock);
 static TlsGateStats g_stats;
 
 bool tlsHeapReady(uint32_t rxBuf, uint32_t needBlock) {
+  // Every fetch also needs the blocks its connect takes up front (TlsGate.h).
+  if (needBlock < tlsHandshakeBlock(rxBuf)) needBlock = tlsHandshakeBlock(rxBuf);
   const uint32_t needFree = rxBuf + TLS_HANDSHAKE_COST + WifiReserveFreeHeap;
   // First what a connect that got no answer left in lwIP, about 1 KB each
   // (#254): cheaper to give back than the theme, and the retry on the mirror
