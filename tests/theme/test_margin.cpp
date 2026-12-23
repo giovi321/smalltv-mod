@@ -1207,7 +1207,7 @@ static void testReloadWiring() {
   // unload() ends a pending accept (the loop top must not save for a theme that is gone).
   CHECK(body(mode, "void ThemeMode::unload()").find("acceptPending_ = false;") != std::string::npos);
   CHECK(before(refuse, "retry_.wait(millis());", "refusal_ = text;"));
-  CHECK(before(refuse, "error_ = WaitingForMemory;", "refusal_ = text;"));
+  CHECK(before(refuse, "error_ = FPSTR(WaitingForMemory);", "refusal_ = text;"));
   CHECK(before(refuse, "dropPackage();", "refusal_ = text;"));   // what release() frees; it also makes attempted_ false
   CHECK(before(refuse, "refusedId_ = loadedId_;", "refusalPending_ = true;"));
   // The screen says why in the refusal (error_), so the message is drawn.

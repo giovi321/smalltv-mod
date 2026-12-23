@@ -1,4 +1,5 @@
 #include "ThemePackage.h"
+#include "ThemeText.h"
 #ifdef ARDUINO
 #include "config.h"
 #endif
@@ -6,12 +7,8 @@
 #include <algorithm>
 #include <cstring>
 #include <utility>
-#ifdef ARDUINO
-#include <pgmspace.h>
-#else
+#ifndef ARDUINO
 #define PROGMEM
-#define strlen_P strlen
-#define memcpy_P memcpy
 #endif
 namespace smalltv {
 // The font messages sit in flash on the ESP8266, where a string literal
@@ -23,13 +20,6 @@ static const char missingFont[] PROGMEM = "].font: missing font: ";
 static const char cannotRead[] PROGMEM = ": cannot read";
 static const char tooManyFontFiles[] PROGMEM = ": more than 4 fonts in the package, the most a theme can use";
 static_assert(MaxFonts == 4, "tooManyFontFiles names the limit");
-// Appended in place: a temporary string took 32 B more of each caller's
-// stack frame.
-static void appendFlash(std::string& to, const char* text) {
-  const size_t at = to.size();
-  to.resize(at + strlen_P(text));
-  memcpy_P(&to[at], text, to.size() - at);
-}
 // Both container formats (STH1 packages, STI1/STI2 images) are little-endian.
 static uint16_t u16(const uint8_t* b) { return b[0] | (uint16_t(b[1]) << 8); }
 static uint32_t u32(const uint8_t* b) { return u16(b) | (uint32_t(u16(b + 2)) << 16); }
@@ -205,7 +195,7 @@ __attribute__((noinline)) bool Package::validate(ThemeSummary& summary, std::str
 __attribute__((noinline)) bool Package::openManifest(uint32_t& offset, uint32_t& length, std::string& error) {
   if (!readIndex(error)) return false;
   if (!findManifest(offset, length)) {
-    error = "Missing theme.json";
+    assignFlash(error, PSTR("Missing theme.json"));
     return false;
   }
   return true;
@@ -219,7 +209,7 @@ __attribute__((noinline)) bool Package::readIndex(std::string& error) {
   firstCompressed_ = NoSlot;
   generation_ = ++loadCount;
   std::vector<Glyph>().swap(glyphs_);
-  error = "Invalid or truncated .stheme package";
+  assignFlash(error, PSTR("Invalid or truncated .stheme package"));
   uint8_t b[12];
   uint32_t size = source_.size();
   // Header: "STH1" magic, uint16 entry count, uint16 reserved (must be 0).
@@ -336,10 +326,10 @@ bool Package::checkSpec(uint8_t spec, std::string& error) const {
   const Run* run = runOf(firstCompressed_);
   const bool font = run && run->kind == Run::Font;
   std::string path(run ? run->pathLength : 0, '\0');
-  if (!run || !source_.read(offsets_[firstCompressed_] - run->pathLength, &path[0], path.size())) path = font ? "a font" : "an image";
+  if (!run || !source_.read(offsets_[firstCompressed_] - run->pathLength, &path[0], path.size())) assignFlash(path, font ? PSTR("a font") : PSTR("an image"));
   error = path;
   if (font) appendFlash(error, fontNeedsSpec2);
-  else error += ": STI2 image needs \"spec\": 2";
+  else appendFlash(error, PSTR(": STI2 image needs \"spec\": 2"));
   return false;
 }
 // Assets are validated against the parsed manifest only after parseTheme()
@@ -350,6 +340,13 @@ __attribute__((noinline)) bool Package::checkAssets(Theme& candidate, std::strin
   for (size_t i = 0; i < candidate.layers.size(); ++i)
     if (!checkLayerAssets(i, candidate.layers[i], error)) return false;
   return true;
+}
+// "layers[N]<what><path of the frame>". Out of line: the strings of the message
+// stay off checkLayerAssets()'s frame.
+__attribute__((noinline)) static void assetError(std::string& error, size_t index, const char* what, const Layer& l, unsigned frame) {
+  error = "layers[" + std::to_string(index);
+  appendFlash(error, what);
+  error += assetPath(l, frame);
 }
 // The pictures of one layer (layer number `index`), against the package: every
 // frame must be there, an animation's frames must have the layer's width and
@@ -363,7 +360,7 @@ __attribute__((noinline)) bool Package::checkLayerAssets(size_t index, Layer& l,
     Entry e;
     const size_t slot = slotOf(assetPath(l, frame));
     if (slot == NoSlot || !describe(slot, e) || !e.stride) {
-      error = "layers[" + std::to_string(index) + "].source: missing asset: " + assetPath(l, frame);
+      assetError(error, index, PSTR("].source: missing asset: "), l, frame);
       return false;
     }
     if (l.type == LayerType::Image) {
@@ -371,7 +368,7 @@ __attribute__((noinline)) bool Package::checkLayerAssets(size_t index, Layer& l,
       l.width = static_cast<uint8_t>(e.width);
       l.height = static_cast<uint8_t>(e.height);
     } else if (l.width != e.width || l.height != e.height) {
-      error = "layers[" + std::to_string(index) + "].source: frame dimensions do not match width/height: " + assetPath(l, frame);
+      assetError(error, index, PSTR("].source: frame dimensions do not match width/height: "), l, frame);
       return false;
     }
   }
