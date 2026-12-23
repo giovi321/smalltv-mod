@@ -8,6 +8,7 @@
 #include "Net.h"
 #include "HaScreens.h"
 #include "DebouncedSave.h"
+#include "IramHeap.h"
 
 // Defined in main.cpp — re-resolve effective brightness now (the same call the
 // web UI's /api/config handler makes after a save).
@@ -141,19 +142,25 @@ static void onMessage(char* topic, uint8_t* payload, unsigned int len) {
 
 bool mqttAlloc() {
   if (H) return true;
-  // The nothrow form: this core has no exceptions, and a plain `new` that
-  // fails panics.
-  H = new (std::nothrow) MqttHeap();
-  // PubSubClient's constructor takes its buffer with malloc and says nothing
-  // when that fails. 2.8.0 records the size even then, so getBufferSize()
-  // cannot tell; setBufferSize() returns whether a buffer is there. With one,
-  // asking again for the same size keeps it (realloc to the same size); with
-  // none, it is a second try at the malloc. Without the buffer every message
-  // would be dropped, so that counts as no memory.
-  if (H && !H->mqtt.setBufferSize(MQTT_MAX_PACKET_SIZE)) {
-    delete H;
-    H = nullptr;
-  }
+  // On the ESP8266 the client and its receive buffer go to the second heap
+  // (IramHeap.h) when that has room for both: they are touched only when a
+  // message arrives or is sent, and about 1.5 KB then stay free in data RAM.
+  H = iramFirst(sizeof(MqttHeap) + MQTT_MAX_PACKET_SIZE, []() -> MqttHeap* {
+    // The nothrow form: this core has no exceptions, and a plain `new` that
+    // fails panics.
+    MqttHeap* h = new (std::nothrow) MqttHeap();
+    // PubSubClient's constructor takes its buffer with malloc and says nothing
+    // when that fails. 2.8.0 records the size even then, so getBufferSize()
+    // cannot tell; setBufferSize() returns whether a buffer is there. With one,
+    // asking again for the same size keeps it (realloc to the same size); with
+    // none, it is a second try at the malloc. Without the buffer every message
+    // would be dropped, so that counts as no memory.
+    if (h && !h->mqtt.setBufferSize(MQTT_MAX_PACKET_SIZE)) {
+      delete h;
+      h = nullptr;
+    }
+    return h;
+  });
   if (!H) return false;
   g_mqtt = &H->mqtt;
   g_mqtt->setCallback(onMessage);

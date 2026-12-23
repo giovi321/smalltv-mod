@@ -14,6 +14,7 @@
 #include "webui.h"
 #include "StatusJson.h"
 #include "TlsGate.h"
+#include "IramHeap.h"
 #include "Net.h"
 #include "Gfx.h"
 #include "OtaUpdate.h"
@@ -411,6 +412,7 @@ __attribute__((noinline)) static void statusReadings(smalltv::PieceWriter<128>& 
   uint16_t heap, blk;
   platformLows(heap, blk);
   smalltv::writeStatusLows(out, heap, blk);
+  smalltv::writeStatusIram(out, iramFreeHeap(), iramMaxFreeBlock());
 #if WITH_THEME
   themeUploadReading(heap, blk);
   smalltv::writeStatusUpload(out, heap, blk);
