@@ -24,6 +24,7 @@
 #include "Settings.h"
 #include "Net.h"
 #include "MqttClient.h"
+#include <PubSubClient.h>   // the shim (tests/ha/shim)
 #include "HaBoot.h"
 #include "HaScreens.h"
 
@@ -220,6 +221,15 @@ static void testClientBufferFails() {
   Settings s; s.setDefaults();
   mqttBegin(s);
   g_pubsubBufferFails = true;   // the object is built, its receive buffer is not
+  {
+    // As in PubSubClient 2.8.0: the size reads as set with no buffer, so
+    // only setBufferSize()'s result shows the failure.
+    int sock = 0;
+    PubSubClient c(sock);
+    (void)sock;
+    CHECK(c.getBufferSize() == MQTT_MAX_PACKET_SIZE, "buffer fails: the size reads %u", c.getBufferSize());
+    CHECK(!c.setBufferSize(MQTT_MAX_PACKET_SIZE), "buffer fails: setBufferSize reports it");
+  }
   HaState st = boot(s, "broker.example", false);
   g_pubsubBufferFails = false;
   CHECK(st == HA_STATE_NO_MEMORY, "buffer fails: state %d", (int)st);
