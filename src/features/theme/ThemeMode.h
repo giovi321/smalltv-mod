@@ -84,8 +84,11 @@ class ThemeMode : public DisplayMode {
   // (SettingsTransaction.h; 1,060 B on the ESP8266, 1,280 B allowed here).
   // On the ESP8266 with a theme running that is not free, so the theme is
   // released; on the ESP32 boards it always is, and the theme stays.
-  static constexpr uint32_t RequestFreeHeap = 8192 + 1280;
-  static constexpr uint32_t RequestLargestBlock = 3072;
+  // Reserve four rounded-up copies of the largest rotation list for
+  // the request, parsed JSON, transaction snapshot and save document.
+  static constexpr uint32_t ListBudget = 800;  // 783 characters, terminator and allocator overhead
+  static constexpr uint32_t RequestFreeHeap = 8192 + 1280 + 4 * ListBudget;
+  static constexpr uint32_t RequestLargestBlock = 3072 + ListBudget;
   void freeForRequest() override { release(RequestFreeHeap, RequestLargestBlock); }
   // The refusal for lack of memory (ThemeMargin.h), "" when there is none. It
   // lives in RAM only: not in the settings, and it survives unload() because
@@ -109,6 +112,8 @@ class ThemeMode : public DisplayMode {
   // is a new one, and asks again.
   void forgetRefusal(const char* id) {
     passedTheme_.forget(id);
+    const int slot = faceIndex(id, strlen(id));
+    if (slot >= 0) faces_[slot] = Face();
     if (refusedId_ == id) { refusal_ = ""; refusedId_ = ""; }
     locationConsent_.set(id, false);
   }
@@ -154,11 +159,33 @@ class ThemeMode : public DisplayMode {
 #endif
  private:
   void unload();
+  void showLoadError();
   bool prepareRotation(const ThemeRotation& rotation, uint16_t slot);
   static constexpr uint16_t NoSlot = UINT16_MAX;
   uint16_t clockSlot_ = NoSlot;
   uint32_t lastTick_ = 0, visibleMs_ = 0;
-  uint16_t nextOffset_ = 0;
+  // One bounded entry per selected ID. Keep deadlines, never a second
+  // engine, package or set of user data. No table when rotation is off.
+  struct Face {
+    uint32_t due[smalltv::MaxDataSources] = {};
+    uint8_t tries[smalltv::MaxDataSources] = {};
+    bool passed = false;
+  };
+  String order_;
+  std::unique_ptr<Face[]> faces_;
+  int faceIndex(const char* id, size_t length) const {
+    const char* p = order_.c_str();
+    for (int i = 0; *p; ++i) {
+      size_t n = strcspn(p, ",");
+      if (n == length && !memcmp(p, id, n)) return i;
+      p += n + (p[n] != 0);
+    }
+    return -1;
+  }
+  bool setOrder(const String& ids);
+  uint8_t face_ = 0, faceCount_ = 0;
+  uint16_t seconds_ = 0;
+  bool synced_ = false;
   uint8_t failures_ = 0;
   bool rotating_ = false, ticking_ = false, backingOff_ = false;
   void refreshData(const Settings& s);

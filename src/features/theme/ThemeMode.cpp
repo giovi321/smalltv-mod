@@ -150,6 +150,11 @@ void ThemeMode::refreshData(const Settings& s) {
     // A failure is tried again sooner (1, 2, 4, 8 minutes, never beyond the
     // interval); a success returns to the interval.
     dataNextMs_[result->index] = millis() + smalltv::fetchWaitMs(sources[result->index].interval, result->success, dataTries_[result->index]);
+    if (rotating_) {
+      const size_t i = result->index;
+      faces_[face_].due[i] = dataNextMs_[i];
+      faces_[face_].tries[i] = dataTries_[i];
+    }
   }
   // The ages change once a minute. The engine is told only when a text changed:
   // a fetch's new values, or a new age. A fetch that brings the same texts does
@@ -197,6 +202,13 @@ void ThemeMode::refreshData(const Settings& s) {
       request->finish(false);
     } else if (!startThemeDataFetch(request)) request->finish(false);
     smalltv::fetchStarted(dataTries_[i]);
+    // A switch can cancel the request before take() sees its result.
+    // Charge that attempt too, then reschedule from completion if it arrives.
+    if (rotating_) {
+      dataNextMs_[i] = millis() + smalltv::sourceIntervalMs(request->source.interval);
+      faces_[face_].due[i] = dataNextMs_[i];
+      faces_[face_].tries[i] = dataTries_[i];
+    }
     dataCursor_ = (i + 1) % sources.size();
     break;
   }
@@ -207,10 +219,21 @@ void ThemeMode::refreshData(const Settings& s) {
 // the engine's next update() as a full repaint.
 void ThemeMode::invalidate(const Settings& s) {
   const bool onScreen = s.mode == MODE_THEME || (s.mode == MODE_CAROUSEL && s.carouselTheme);
-  if (rotating_ || loadedId_ != s.themeId || !onScreen) unload();
+  const auto& rotation = s.themeRotation;
+  if (onScreen && rotating_ && rotation.enabled && order_ == rotation.ids &&
+      seconds_ == rotation.seconds && synced_ == rotation.sync) {
+    wake(s);   // Home or an unrelated save keeps the face and its timer.
+    return;
+  }
+  if (rotating_ || loadedId_ != s.themeId || !onScreen || rotation.enabled) unload();
+  if (!rotation.enabled) {
+    faces_.reset();
+    order_ = String();
+    faceCount_ = 0;
+  }
   rotating_ = ticking_ = backingOff_ = false;
   clockSlot_ = NoSlot;
-  nextOffset_ = visibleMs_ = failures_ = 0;
+  visibleMs_ = failures_ = 0;
   if (s.themeRotation.enabled) {
     pending_.drop();
     hasPrev_ = false;
@@ -258,19 +281,26 @@ __attribute__((noinline)) static void dropTheme(smalltv::Theme& theme) {
 //    frame.
 // Nothing here ends the program: the device goes on with the previous mode.
 __attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
+  bool wait = false;
   if (rotating_) {
-    // A playlist item is never a manual selection. Skip it without
-    // rolling back the saved mode or writing settings.
-    unload();
-    attempted_ = true;
-    error_ = F("Not enough memory for this theme");
-    return;
+    wait = faces_[face_].passed;
+    if (!wait) {
+      // A playlist item is never a manual selection. Skip it without
+      // rolling back the saved mode or writing settings.
+      unload();
+      attempted_ = true;
+      error_ = F("Not enough memory for this theme");
+      return;
+    }
+    ticking_ = false;
+  } else if (passedTheme_.waitsOnRefusal(loadedId_.c_str(), beforeBuild)) {
+    passedTheme_.waited(loadedId_.c_str());
+    wait = true;
   }
-  if (passedTheme_.waitsOnRefusal(loadedId_.c_str(), beforeBuild)) {
-    passedTheme_.waited(loadedId_.c_str());   // its retry is a reload; the boot theme counts its waits
+  if (wait) {
     dropPackage();
-    error_ = FPSTR(WaitingForMemory);   // messageDrawn_ is not reset: the text on the screen is this one, or the theme has drawn over it
-    retry_.wait(millis());   // attempted_ is false again: the load starts when the delay is over
+    error_ = FPSTR(WaitingForMemory);
+    retry_.wait(millis());
     return;
   }
   dataRequests_.cancel();
@@ -331,7 +361,8 @@ __attribute__((noinline)) bool ThemeMode::checkMargin() {
   if (!marginWatch_.check(millis(), ESP.getFreeHeap(), platformMaxFreeBlock(), limits)) {
     if (!marginWatch_.active()) {
       hasPrev_ = false;   // the load passed its test: the old selection no longer applies
-      if (!rotating_) passedTheme_.passed(loadedId_.c_str());   // a refusal of its reload will leave the settings alone
+      if (rotating_) faces_[face_].passed = true;
+      else passedTheme_.passed(loadedId_.c_str());
     }
     return false;
   }
@@ -339,17 +370,51 @@ __attribute__((noinline)) bool ThemeMode::checkMargin() {
   return true;
 }
 #endif
+// Reordering must not make a network source due. Carry each surviving
+// face's deadlines and memory pass across the edit by exact ID.
+bool ThemeMode::setOrder(const String& ids) {
+  if (order_ == ids) return faces_ != nullptr;
+  const int count = ThemeRotation::count(ids.c_str());
+  if (count < 2) return false;
+  const size_t extra = ids.length() + sizeof(Face) * count + 64;
+  if (ESP.getFreeHeap() < LoadFreeHeap + extra || platformMaxFreeBlock() < LoadLargestBlock)
+    return false;
+  std::unique_ptr<Face[]> next(new (std::nothrow) Face[count]);
+  String nextOrder(ids);
+  if (!next || nextOrder.length() != ids.length()) return false;
+  const char* p = ids.c_str();
+  for (int i = 0; i < count; ++i) {
+    const size_t n = strcspn(p, ",");
+    const int old = faceIndex(p, n);
+    if (old >= 0) next[i] = faces_[old];
+    p += n + (p[n] != 0);
+  }
+  order_ = std::move(nextOrder);
+  faces_ = std::move(next);
+  faceCount_ = count;
+  return true;
+}
+
+// Keep the local-time scratch space out of the package parser's call chain.
+__attribute__((noinline)) static uint16_t localSlot(uint16_t seconds) {
+  tm t{};
+  if (!clockNow(t)) return UINT16_MAX;
+  return (t.tm_hour * 3600UL + t.tm_min * 60UL + t.tm_sec) / seconds;
+}
+
 // Accumulate only visible time. wake() discards the gap after an overlay
 // or a carousel switch. Load at most one package per loop iteration.
 __attribute__((noinline)) bool ThemeMode::prepareRotation(const ThemeRotation& rotation, uint16_t slot) {
   // One transition even when a notification spans several boundaries.
   // The first valid clock reading anchors the schedule without a switch.
-  const bool boundary = clockSlot_ != NoSlot && slot != clockSlot_;
+  const bool boundary = slot != NoSlot && clockSlot_ != NoSlot && slot != clockSlot_;
   clockSlot_ = slot;
   const uint32_t now = millis();
   const bool failed = rotating_ && attempted_ && !package_;
   if (ticking_) visibleMs_ += now - lastTick_;
   lastTick_ = now;
+  if (!rotating_ && !retry_.ready(now)) return false;
+  if (rotating_ && retry_.waiting()) return true;   // retry this face even across a clock boundary
   if (failed) {
     // At most one pass over the list before backing off. Do not retry
     // broken packages on every frame when none of the clocks can run.
@@ -358,9 +423,10 @@ __attribute__((noinline)) bool ThemeMode::prepareRotation(const ThemeRotation& r
       if (visibleMs_ < 30000) return false;
       backingOff_ = false;
       failures_ = 0;
-    } else if (++failures_ >= ThemeRotation::count(rotation.ids.c_str())) {
+    } else if (++failures_ >= faceCount_) {
       visibleMs_ = 0;
       backingOff_ = ticking_ = true;
+      messageDrawn_ = false;
       return false;
     }
   } else if (rotating_ && (slot == NoSlot ? visibleMs_ < rotation.seconds * 1000UL : !boundary)) {
@@ -368,15 +434,31 @@ __attribute__((noinline)) bool ThemeMode::prepareRotation(const ThemeRotation& r
     return true;
   }
   unload();
+  if (!rotating_) {
+    if (!setOrder(rotation.ids)) {
+      error_ = FPSTR(WaitingForMemory);
+      retry_.wait(now);
+      return false;
+    }
+    face_ = 0;
+    seconds_ = rotation.seconds;
+    synced_ = rotation.sync;
+  } else {
+    face_ = (face_ + 1) % faceCount_;
+  }
   rotating_ = true;
   ticking_ = false;
   visibleMs_ = 0;
-  if (nextOffset_ >= rotation.ids.length()) nextOffset_ = 0;
-  const char* start = rotation.ids.c_str() + nextOffset_;
-  size_t n = strcspn(start, ",");
-  loadedId_.concat(start, n);
-  nextOffset_ = start[n] ? nextOffset_ + n + 1 : 0;
+  const char* start = order_.c_str();
+  for (unsigned i = 0; i < face_; ++i) start += strcspn(start, ",") + 1;
+  loadedId_.concat(start, strcspn(start, ","));
   return true;
+}
+
+void ThemeMode::showLoadError() {
+  if (messageDrawn_) return;
+  gfxMessage("THEMES", error_.c_str(), C_WHITE);
+  messageDrawn_ = true;
 }
 
 // Per-frame entry point: loads the selected theme at most once per selection
@@ -385,20 +467,11 @@ __attribute__((noinline)) bool ThemeMode::prepareRotation(const ThemeRotation& r
 // `loadedId_` together are the load state machine; everything past the load
 // block runs every call once a package is open.
 void ThemeMode::service(const Settings& s) {
-  tm t{};
-  const bool sync = s.themeRotation.enabled && s.themeRotation.sync;
-  bool valid = sync && clockNow(t);
   if (s.themeRotation.enabled) {
-    // At most 8640 intervals per local day. Compare slots so a late frame
-    // still catches the boundary. The retry delay always uses millis().
-    uint16_t slot = NoSlot;
-    if (valid) {
-      const uint32_t seconds = t.tm_hour * 3600UL + t.tm_min * 60UL + t.tm_sec;
-      slot = seconds / s.themeRotation.seconds;
-    }
+    const uint16_t slot = s.themeRotation.sync ? localSlot(s.themeRotation.seconds) : NoSlot;
     if (!prepareRotation(s.themeRotation, slot)) {
-      if (!messageDrawn_) gfxMessage("THEMES", "No playable themes", C_WHITE);
-      messageDrawn_ = true;
+      if (backingOff_ && !messageDrawn_) error_ = F("No playable themes");
+      showLoadError();
       return;
     }
   } else if (loadedId_ != s.themeId) {
@@ -446,7 +519,8 @@ void ThemeMode::service(const Settings& s) {
     // Parsed, and nothing built yet: refuse a theme the engine would take the
     // heap under the Wi-Fi reserve with, before it does (ThemeMode::refusedBeforeBuild).
     else if (refusedBeforeBuild(theme)) {
-      // Dropped. The settings are put right at the top of the next loop
+      if (rotating_) showLoadError();
+      // For a manual selection the settings are put right at the top of the next loop
       // (applyRefusal), which also invalidates the mode and clears the error
       // text. Nothing is drawn in this frame: the frame after that loads again
       // from the corrected settings and draws the reason (or the previous
@@ -464,6 +538,12 @@ void ThemeMode::service(const Settings& s) {
       if (!keepData_ || dataNextMs_.size() != theme.data.size()) {
         dataNextMs_.assign(theme.data.size(), 0);
         dataTries_.assign(theme.data.size(), 0);
+        if (rotating_) {
+          for (size_t i = 0; i < theme.data.size(); ++i) {
+            dataNextMs_[i] = faces_[face_].due[i];
+            dataTries_[i] = faces_[face_].tries[i];
+          }
+        }
         engine_.dropValues();
         // Only a spec 2 theme can use "<source>.age"; a spec 1 theme gets none.
         dataAges_.reset(theme.data.size(), theme.spec >= 2);
@@ -480,15 +560,12 @@ void ThemeMode::service(const Settings& s) {
     }
   }
   if (!package_) {
-    if (rotating_ && attempted_) return;
-    if (!messageDrawn_) {
-      gfxMessage("THEMES", error_.c_str(), C_WHITE);
-      messageDrawn_ = true;
-    }
+    showLoadError();
     return;
   }
   refreshData(s);
-  if (!sync) valid = clockNow(t);
+  tm t{};
+  const bool valid = clockNow(t);
   Panel panel;
   engine_.setLanguage(smalltv::languageFromCode(s.clock.lang.c_str()));
   auto dirty = engine_.update(millis(), valid ? &t : nullptr);

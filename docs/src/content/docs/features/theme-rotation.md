@@ -28,9 +28,21 @@ Until the device has the time, the visible-time timer applies.
 To remove a selected file, first uncheck it and save. To use one face
 again, turn rotation off, save and select **Use theme**.
 
+Pressing Home or saving unrelated settings keeps the current face.
+Changing the order or timer starts again at the first face.
+
+## Clocks with live data
+
+Each source keeps its next update time across switches and reordering.
+Only the visible face keeps its fetched values, so a returning face can
+show placeholders until the next update. For a face that needs fresh
+data throughout its visit, allow enough display time for a full update
+interval.
+
 ## If a face does not appear
 
-The device skips faces it cannot load. If none can load, it retries
+A face that passed the memory check waits five seconds before retrying
+when memory is temporarily low. The device skips missing or invalid faces. If none can load, it retries
 after 30 seconds of visible clock time. Check that the selected
 [themes](/smalltv-mod/features/themes/) are still installed.
 

@@ -690,6 +690,10 @@ bool loadSettings(Settings& s) {
   if (err) return false;
 
   settingsApplyJson(s, doc.as<JsonObjectConst>());
+#if WITH_THEME
+  doc.clear();
+  s.themeRotation.relocateIds();
+#endif
   return true;
 }
 

@@ -1624,6 +1624,97 @@ static void testAnIdenticalFetchAllocatesNothingMore() {
   CHECK_EQUAL(identical, idleFrameAllocations());   // a frame that is told of nothing builds nothing
 }
 
+static void testRotationInput() {
+  using Error = ThemeRotation::Error;
+  ThemeRotation r;
+  JsonDocument doc;
+  auto o = doc.to<JsonObject>();
+  o["enabled"] = true;
+  CHECK(r.validate(o) == Error::TooFew);
+  o["ids"] = "a,b";
+  for (const char* json : {"0", "9", "3601", "12.5", "true", "null", "\"60\""}) {
+    JsonDocument input;
+    CHECK(!deserializeJson(input, json));
+    o["seconds"] = input.as<JsonVariantConst>();
+    CHECK(r.validate(o) == Error::Seconds);
+  }
+  o["seconds"] = 3600;
+  o["sync"] = 1;
+  CHECK(r.validate(o) == Error::Flags);
+  o["sync"] = false;
+  for (auto list : {"a,a", "a,", "a,,b", "../a,b", "a, b"}) {
+    o["ids"] = list;
+    CHECK(r.validate(o) == Error::Ids);
+  }
+  o["ids"] = 42;
+  CHECK(r.validate(o) == Error::Ids);
+  std::string full;
+  for (int n = 0; n < 16; ++n) {
+    if (n) full += ',';
+    full += std::string(48, char('a' + n));
+  }
+  o["ids"] = full;
+  CHECK(r.validate(o) == Error::None);
+  r.read(o);
+  doc.clear();
+  r.relocateIds();
+  CHECK(r.enabled && r.ids.length() == 783 && r.seconds == 3600);
+  o = doc.to<JsonObject>();
+  o["ids"] = "single";
+  CHECK(r.validate(o) == Error::TooFew);
+  o["ids"] = full + ",q";
+  CHECK(r.validate(o) == Error::Ids);
+  r.read(o);
+  CHECK(r.ids.length() == 783);
+}
+
+static void testRotationDeadlines() {
+  for (auto id : {"slow1", "slow2"}) {
+    auto manifest = dataManifest(id, 0, 1);
+    manifest.replace(manifest.find("interval\":10"), 12, "interval\":60");
+    LittleFS.files[std::string("/themes/") + id + ".stheme"] = wrapPackage(manifest);
+  }
+  dataDevice("slow1");
+  auto& r = cfg.themeRotation;
+  r.ids = "slow1,slow2";
+  r.seconds = 10;
+  r.enabled = true;
+  appInvalidate();
+  g_millis = UINT32_MAX - 11000;
+  frames(15500);
+  CHECK(fetchesStarted == 2 && g_themeMode.runs("slow2"));
+  appInvalidate();   // unrelated save or Home
+  frames(4000);
+  CHECK(g_themeMode.runs("slow2"));
+  frames(1000);
+  CHECK(g_themeMode.runs("slow1") && fetchesStarted == 2);
+  r.ids = "slow2,slow1";
+  appInvalidate();
+  frames(39000);
+  CHECK(fetchesStarted == 2);
+  frames(15000);
+  CHECK(fetchesStarted == 4);
+}
+
+static void testRotationReload() {
+  reset(MODE_THEME, Light);
+  auto& r = cfg.themeRotation;
+  r.ids = "heavy,light";
+  r.enabled = true;
+  r.seconds = 10;
+  appInvalidate();
+  frames(20000);
+  CHECK(g_themeMode.runs(Light));
+  noRoomFor(Heavy);
+  frames(400);
+  CHECK(lastText() == Waiting);
+  plenty();
+  frames(4000);
+  CHECK(!g_themeMode.runs(Light) && !g_themeMode.runs(Heavy));
+  frames(1000);
+  CHECK(g_themeMode.runs(Heavy) && saves == 0);
+}
+
 static void testRotation() {
   install(Other, 1, 4);
   reset(MODE_CAROUSEL, Light);
@@ -1633,7 +1724,7 @@ static void testRotation() {
   auto o = doc.to<JsonObject>();
   o["ids"] = "other,missing,light";
   o["enabled"] = true;
-  o["seconds"] = 1;
+  o["seconds"] = 10;
   r.read(o);
   CHECK(r.enabled && r.seconds == 10 && r.includes(Light));
   CHECK(!r.includes("oth") && ThemeRotation::count("one,one") < 0);
@@ -1652,7 +1743,7 @@ static void testRotation() {
   frames(5000);
   CHECK(g_themeMode.runs(Other));
   frames(200);
-  CHECK(g_themeMode.runs(Light) && screen.empty());
+  CHECK(g_themeMode.runs(Light) && lastText() == "Theme file not found");
   frames(10000);
   CHECK(g_themeMode.runs(Other) && saves == 0 && cfg.themeId == Light);
   r.ids = "heavy,light";
@@ -1862,6 +1953,9 @@ int main() {
   testTheBlockIsGivenBackWhenTheThemeLeavesTheScreen();
   testAFailedFetchMakesNoBlock();
   testAChangedPackageStartsWithNoValues();
+  testRotationInput();
+  testRotationDeadlines();
+  testRotationReload();
   testRotation();
   testClockAlignedRotation();
   testRotationReleasesPreviousTheme();
