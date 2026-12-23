@@ -7,7 +7,9 @@
 #include <string>
 #ifdef ARDUINO
 #include <pgmspace.h>
-#endif
+#else
+// The host tests only. On the ESP8266 memcpy_P is a function, not a macro:
+// an #ifndef there would turn it into plain memcpy, which faults on flash.
 #ifndef PSTR
 #define PSTR(s) (s)
 #endif
@@ -16,6 +18,7 @@
 #endif
 #ifndef memcpy_P
 #define memcpy_P memcpy
+#endif
 #endif
 
 namespace smalltv {
