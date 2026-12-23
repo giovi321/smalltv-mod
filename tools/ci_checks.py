@@ -7,12 +7,15 @@
           that the workflow stages into dist/.
   ycbcr   Check that Arduino_GFX's YCbCr tables are in flash, not DRAM, in
           the ESP8266 images (tools/patch_gfx_ycbcr.py).
+  ram     Add up the static RAM of the ESP8266 images and fail when less than
+          a threshold of the DRAM is left.
 
 Run from the repo root:
 
   python3 tools/ci_checks.py size
   python3 tools/ci_checks.py assets
   python3 tools/ci_checks.py ycbcr
+  python3 tools/ci_checks.py ram
 
 Where the numbers come from (nothing is hardcoded per env):
   - The env list and each env's partition table or linker script come from
@@ -178,7 +181,7 @@ def cmd_assets(args):
 # so the ELF names them _ZL<length><name>.
 YCBCR_TABLES = ("Y2I16", "CR2R16", "CR2G16", "CB2G16", "CB2B16",
                 "CLIPR", "CLIPG", "CLIPB", "CLIPRBE", "CLIPGBE", "CLIPBBE")
-YCBCR_ENVS = "smalltv,smalltv_lean,smalltv_noupdate"
+ESP8266_ENVS = "smalltv,smalltv_lean,smalltv_noupdate"
 # ESP8266 memory map: DRAM is 0x3FFE8000-0x3FFFFFFF, the flash-mapped code and
 # PROGMEM data (irom0) start at 0x40200000.
 ESP8266_FLASH_BASE = 0x40200000
@@ -224,6 +227,50 @@ def cmd_ycbcr(args):
     return 1 if bad else 0
 
 
+# The sections PlatformIO adds up for its "RAM:" line on the ESP8266.
+RAM_SECTIONS = (".data", ".rodata", ".bss")
+ESP8266_DRAM = 0x14000
+# One floor for all: lean and noupdate only leave code out of smalltv, so what
+# grows them grows smalltv, which has the least left. Policy: 3.22.0 left
+# 35,168 B on smalltv, 864 B above this. That is room for features (the
+# calendar release, 3.20.0, took 200 B) and not for a 1 KB static buffer.
+DEFAULT_MIN_LEFT = 34304
+
+
+def cmd_ram(args):
+    pio_home = args.pio_home or os.environ.get("PLATFORMIO_CORE_DIR") \
+        or os.path.join(os.path.expanduser("~"), ".platformio")
+    size = args.size or os.path.join(pio_home, "packages", "toolchain-xtensa",
+                                     "bin", "xtensa-lx106-elf-size")
+    bad = []
+    for name in args.envs.split(","):
+        elf = os.path.join(args.build_dir, name, "firmware.elf")
+        if not os.path.isfile(elf):
+            bad.append("%s: %s is missing (build the env first)" % (name, elf))
+            continue
+        out = subprocess.run([size, "-A", "-d", elf], check=True,
+                             capture_output=True, text=True).stdout
+        found = {m.group(1): int(m.group(2)) for m in
+                 re.finditer(r"^(\.\S+)\s+(\d+)\s", out, re.M)}
+        missing = [s for s in RAM_SECTIONS if s not in found]
+        if missing:
+            # A sum without them would be too low and pass.
+            bad.append("%s: no %s section in the ELF; the check cannot see the "
+                       "static RAM" % (name, ", ".join(missing)))
+            continue
+        used = sum(found[s] for s in RAM_SECTIONS)
+        left = ESP8266_DRAM - used
+        print("%-18s %5d B static RAM (%s), %5d B left"
+              % (name, used, ", ".join("%s %d" % (s, found[s]) for s in RAM_SECTIONS), left))
+        if left < args.min_left:
+            bad.append("%s: %d B of static RAM leave %d B of the %d B DRAM, "
+                       "need at least %d B" % (name, used, left, ESP8266_DRAM, args.min_left))
+    print("minimum left: %d B" % args.min_left)
+    for b in bad:
+        print("::error::ram gate: " + b)
+    return 1 if bad else 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -245,10 +292,18 @@ def main():
 
     y = sub.add_parser("ycbcr", help="Arduino_GFX YCbCr tables in flash, not DRAM")
     y.add_argument("--build-dir", default=".pio/build")
-    y.add_argument("--envs", default=YCBCR_ENVS, help="comma separated ESP8266 envs")
+    y.add_argument("--envs", default=ESP8266_ENVS, help="comma separated ESP8266 envs")
     y.add_argument("--pio-home", help="PlatformIO core dir (default ~/.platformio)")
     y.add_argument("--nm", help="xtensa-lx106-elf-nm (default: from the PlatformIO toolchain)")
     y.set_defaults(fn=cmd_ycbcr)
+
+    r = sub.add_parser("ram", help="static RAM of the ESP8266 images")
+    r.add_argument("--build-dir", default=".pio/build")
+    r.add_argument("--min-left", type=int, default=DEFAULT_MIN_LEFT)
+    r.add_argument("--envs", default=ESP8266_ENVS, help="comma separated ESP8266 envs")
+    r.add_argument("--pio-home", help="PlatformIO core dir (default ~/.platformio)")
+    r.add_argument("--size", help="xtensa-lx106-elf-size (default: from the PlatformIO toolchain)")
+    r.set_defaults(fn=cmd_ram)
 
     args = p.parse_args()
     sys.exit(args.fn(args))

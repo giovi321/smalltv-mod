@@ -25,6 +25,7 @@ A board-specific limit is accepted only where the hardware cannot support the fe
 - State which boards the change ran on and which were only built. An untested board is fine, an unstated one is not
 - On the ESP8266, report free heap while the feature runs alongside the stock ticker's TLS fetch
 - CI fails any image left with less than 8 KB free in its app slot
+- CI fails an ESP8266 image whose static RAM leaves less than 34,304 B of the 80 KB DRAM
 
 ## ESP8266 memory and untrusted input
 

@@ -38,6 +38,12 @@ run or check them; questions about a theme go to its author.
   [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
   For Russian dates, select Russian before downloading and use smalltv-mod
   v3.21.0 or later.
+- [Island Time](https://github.com/dotdavid/smalltv-islandtime) by
+  [@dotdavid](https://github.com/dotdavid): a pixel-art castaway goes about his
+  day on a tiny island, with live weather and the real moon phase. Seven holiday
+  editions, each theme in °C or °F and with a 12- or 24-hour clock. Needs
+  firmware v3.19.0 or later (the device location in a data source).
+  Licence: MIT.
 
 ## Design in SmallTV Studio
 
