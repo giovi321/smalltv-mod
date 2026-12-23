@@ -28,7 +28,7 @@ It needs no API key, account or backend, only outbound HTTPS. The device uses a 
 
 ## cash.ch, for Swiss instruments
 
-Yahoo does not list many Swiss products: structured products, AMCs, tracker certificates and anything quoted off-exchange. The Swiss finance portal [cash.ch](https://www.cash.ch) does. The device queries cash.ch's public GraphQL endpoint directly over HTTPS with two small requests per symbol: a ~200-byte quote (price and day change) and a short series of daily closes for the sparkline. No API key or account is needed.
+Yahoo does not list many Swiss products: structured products, AMCs, tracker certificates and anything quoted off-exchange. The Swiss finance portal [cash.ch](https://www.cash.ch) does. The device queries cash.ch's public GraphQL endpoint directly over HTTPS with one small request per symbol, which returns the quote (price and day change) and a short series of daily closes for the sparkline. No API key or account is needed.
 
 With this source the `symbol` field is a cash.ch listing key in the form `valor-marketId-currencyId`, for example `123456789-246-333`, not a ticker. The web UI's **cash.ch symbol finder** (Ticker tab) turns a pasted cash.ch link, ISIN, valor or instrument name into a key: it queries cash.ch's search from your browser, and one click adds the result as a ticker. To find a key by hand, open the instrument's page on cash.ch, open the browser dev tools' Network tab filtered to `graphql`, reload, and read the key from `variables.id` or `listingKeys` of any chart request.
 

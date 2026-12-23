@@ -320,9 +320,9 @@
 #define YAHOO_CHART_PATH  "/v8/finance/chart/"
 #define YAHOO_USER_AGENT  "Mozilla/5.0 (SmallTV)"
 
-// cash.ch public GraphQL endpoint. The device sends two small hand-written
-// GraphQL queries per symbol as plain GETs (?query=...): a ~200 B quote and a
-// slim daily-close series for the sparkline. No API key, no cookies, no
+// cash.ch public GraphQL endpoint. The device sends one small hand-written
+// GraphQL query per symbol as a plain GET (?query=...): the quote and, for the
+// sparkline, a slim daily-close series. No API key, no cookies, no
 // required headers. The symbol is the cash.ch listing key
 // `valor-marketId-currencyId` (see the docs for how to find it).
 // cash.ch's CDN requires ECDHE. The ESP32 targets (mbedTLS) do this easily. The

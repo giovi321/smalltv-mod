@@ -73,7 +73,7 @@ const fn=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '+h
 // (#144): the filter is built and the result applied in noinline helpers, so
 // neither sits on the loop stack under the TLS read.
 for (const [fn,base] of [['parseWebhook','webhook'],['parseYahoo','yahoo'],
-                         ['parseCashQuote','cashQuote'],['parseCashChart','cashChart']]) {
+                         ['parseCash','cash']]) {
  for (const h of [base+'Filter',base+'Apply'])
   assert.match(client,new RegExp('__attribute__\\(\\(noinline\\)\\) static \\w+ '+h+'\\('),h+' is noinline');
  const i=client.indexOf('static bool '+fn+'(');
