@@ -6,6 +6,7 @@
 #include "WifiReserve.h"
 #include "ThemeDataClient.h"
 #include "ThemeFootprint.h"
+#include "ThemeText.h"
 #include <Arduino_GFX_Library.h>
 #include <font/glcdfont.h>
 #include <algorithm>
@@ -43,7 +44,11 @@ class Panel : public smalltv::Display {
 // waits instead.
 constexpr uint32_t LoadFreeHeap = ThemeMode::ParseFreeHeap;
 constexpr uint32_t LoadLargestBlock = ThemeMode::ParseLargestBlock;
-const char* const WaitingForMemory = "Waiting for free memory";
+// In flash: read with strcmp_P and FPSTR() only.
+const char WaitingForMemory[] PROGMEM = "Waiting for free memory";
+#ifndef FPSTR
+#define FPSTR(p) (p)   // the host tests
+#endif
 }
 void ThemeMode::begin(const Settings& s) {
   // The theme the settings hold now passed and was saved in an earlier boot: a
@@ -248,7 +253,7 @@ __attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
   if (passedTheme_.waitsOnRefusal(loadedId_.c_str(), beforeBuild)) {
     passedTheme_.waited(loadedId_.c_str());   // its retry is a reload; the boot theme counts its waits
     dropPackage();
-    error_ = WaitingForMemory;   // messageDrawn_ is not reset: the text on the screen is this one, or the theme has drawn over it
+    error_ = FPSTR(WaitingForMemory);   // messageDrawn_ is not reset: the text on the screen is this one, or the theme has drawn over it
     retry_.wait(millis());   // attempted_ is false again: the load starts when the delay is over
     return;
   }
@@ -264,7 +269,7 @@ __attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
   engine_.setTheme(smalltv::Theme{}, millis());
   // The screen says why, and the refusal is kept (GET /api/themes,
   // /api/status) until a new pick, an install or a delete of this theme.
-  const char* const text = "not enough memory to run this theme";
+  const auto text = F("not enough memory to run this theme");
   error_ = text;
   refusal_ = text;
   refusedId_ = loadedId_;
@@ -331,8 +336,8 @@ void ThemeMode::service(const Settings& s) {
   // A web request, or the buffers of its reply, can briefly hold the heap a
   // load needs; the load then waits, checked again every frame.
   const bool loadFits = ESP.getFreeHeap() >= LoadFreeHeap && platformMaxFreeBlock() >= LoadLargestBlock;
-  if (!attempted_ && !loadFits && error_ != WaitingForMemory) {
-    error_ = WaitingForMemory;
+  if (!attempted_ && !loadFits && strcmp_P(error_.c_str(), WaitingForMemory)) {
+    error_ = FPSTR(WaitingForMemory);
     messageDrawn_ = false;
   }
   // A reload that the memory check refused waits for its delay (retry_).
@@ -345,15 +350,15 @@ void ThemeMode::service(const Settings& s) {
     std::string error;
     smalltv::Theme theme;
     // After a refusal the setting no longer names the theme; say why instead.
-    if (!smalltv::validId(s.themeId.c_str())) error = refusal_.length() ? refusal_.c_str() : "Select an installed theme";
+    if (!smalltv::validId(s.themeId.c_str())) smalltv::assignFlash(error, refusal_.length() ? refusal_.c_str() : PSTR("Select an installed theme"));
     else {
       file_.reset(new ThemeFile);
-      if (!file_->open("/themes/" + s.themeId + ".stheme")) error = "Theme file not found";
+      if (!file_->open("/themes/" + s.themeId + ".stheme")) smalltv::assignFlash(error, PSTR("Theme file not found"));
       else {
         package_.reset(new smalltv::Package(*file_));
         if (!package_->load(theme, error)) package_.reset();
         else if (theme.id != s.themeId.c_str()) {
-          error = "Theme ID mismatch";
+          smalltv::assignFlash(error, PSTR("Theme ID mismatch"));
           package_.reset();
         }
       }
@@ -426,7 +431,7 @@ void ThemeMode::service(const Settings& s) {
   if (!smalltv::render(engine_, dirty, *package_, panel)) {
     dataRequests_.cancel();
     dataRequests_.take();
-    error_ = "Could not read theme asset";
+    error_ = F("Could not read theme asset");
     package_.reset();
     file_.reset();
     messageDrawn_ = false;

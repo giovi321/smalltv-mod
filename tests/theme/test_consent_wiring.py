@@ -103,7 +103,7 @@ class RouteTests(unittest.TestCase):
         handler = body(WEB, "void setLocationConsent()")
         self.assertIn('case smalltv::GrantVerdict::NoLocation:\n      reply(400, F("This theme does not use the device location"));\n      return;', handler)
         self.assertIn('case smalltv::GrantVerdict::MemoryError:\n      reply(503, F("Not enough memory to check this theme; nothing was changed. Try again."));\n      return;', handler)
-        self.assertIn('case smalltv::GrantVerdict::Invalid:\n      reply(400, "Invalid installed theme");\n      return;', handler)
+        self.assertIn('case smalltv::GrantVerdict::Invalid:\n      reply(400, F("Invalid installed theme"));\n      return;', handler)
         # the switch is set only after the package was read and has hosts
         # the line written has the switch on, and the set is changed only once it was written
         written = handler.index("writeGrant(id, found)")
