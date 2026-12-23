@@ -1,6 +1,7 @@
 #include "ThemeDataClient.h"
 #if WITH_THEME
 #include "Platform.h"
+#include "TlsCost.h"
 #if !defined(SMALLTV_ESP8266)
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -99,9 +100,11 @@ void noteFetch(Outcome outcome) { g_fetchStats.note(static_cast<int>(outcome)); 
 __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   if (request.cancelled()) return Outcome::Failed;
   Deadline deadline(request);
+  TlsCostScope cost;   // diagnostic build (TlsCost.h): before the client, so it outlives it
   std::unique_ptr<NetClient> client;
   if (request.source.url.rfind("https://", 0) == 0) {
     if (ESP.getFreeHeap() < 18000) return Outcome::Refused;
+    cost.begin(TC_THEME, 0);   // 0: the core's default buffers
     auto secure = new(std::nothrow) BoundedClient<SecureClient>(deadline);
     if (!secure) return Outcome::Failed;
     // HTTPS reaches this path only after the manifest explicitly opted in.
@@ -127,7 +130,9 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   http.useHTTP10(true);
   if (!http.begin(*client, request.source.url.c_str())) return Outcome::Failed;
   http.addHeader("Accept", "application/json");
-  if (http.GET() != HTTP_CODE_OK || deadline.expired()) return Outcome::Failed;
+  const int code = http.GET();
+  tlsCostCode(code);
+  if (code != HTTP_CODE_OK || deadline.expired()) return Outcome::Failed;
 #if defined(SMALLTV_ESP8266)
   // The network objects are up now, so the heap that is free is what the parse
   // has. The allocator keeps the parse inside DataParseBudget; refuse when

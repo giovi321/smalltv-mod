@@ -1,5 +1,6 @@
 #include "UsageClient.h"
 #include "TlsGate.h"
+#include "TlsCost.h"
 #include "Platform.h"
 #include "WaitingStream.h"
 #include <ArduinoJson.h>
@@ -96,9 +97,11 @@ static bool fetchUsage(const Settings& s) {
   if (url.length() < 8) return false;
   bool https = url.startsWith("https://");
 
+  TlsCostScope cost;   // diagnostic build (TlsCost.h): before the client, so it outlives it
   std::unique_ptr<NetClient> client;
   if (https) {
     if (!tlsHeapReady(2048)) return false;   // total + largest block + Wi-Fi SDK reserve (TlsGate.h); skip, don't crash
+    cost.begin(TC_USAGE, 2048);
     client.reset(platformMakeSecureClient(2048));   // LAN / self-hosted endpoint
   } else {
     client.reset(new WiFiClient());
@@ -114,6 +117,7 @@ static bool fetchUsage(const Settings& s) {
   http.addHeader("Accept", "application/json");
 
   int code = http.GET();
+  tlsCostCode(code);
   if (code != HTTP_CODE_OK) { http.end(); return false; }
 
   WaitingStream body(http.getStream(), s.httpTimeout);   // see WaitingStream.h

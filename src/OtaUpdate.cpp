@@ -1,5 +1,6 @@
 #include "OtaUpdate.h"
 #include "TlsGate.h"
+#include "TlsCost.h"
 #include "Platform.h"
 #include <ArduinoJson.h>
 #include <LittleFS.h>
@@ -30,8 +31,8 @@ String otaTakeBootResult() { return String(); }
 #if defined(SMALLTV_FAMILY_ESP8266)
 // Prefer MFLN so BearSSL can run with a tiny buffer; fall back to 4 KB.
 static uint16_t probeMfln(const char* host) {
-  if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 512))  return 512;
-  if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 1024)) return 1024;
+  if (TLS_PROBE_MFLN(host, 512))  return 512;
+  if (TLS_PROBE_MFLN(host, 1024)) return 1024;
   return 4096;
 }
 #endif
@@ -66,10 +67,17 @@ OtaLatest otaCheckLatest(const Settings& s) {
     r.tag = ""; r.url = ""; r.newer = false;   // clear partial state from any prior attempt
     bool retryable = false;
 
+#if defined(SMALLTV_FAMILY_ESP8266)
+    // Diagnostic build: the probe runs before the client is made, so the
+    // window (TlsCost.h) holds the check's own connection only.
+    const uint16_t rx = probeMfln(GH_API_HOST);
+    TlsCostScope cost;   // before the client, so it outlives it
+    cost.begin(TC_UPDATE, rx);
+#endif
     SecureClient client;
     client.setInsecure();
 #if defined(SMALLTV_FAMILY_ESP8266)
-    client.setBufferSizes(probeMfln(GH_API_HOST), 512);
+    client.setBufferSizes(rx, 512);
 #else
     client.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);   // the core's default is 120 s (#223)
 #endif
@@ -93,6 +101,7 @@ OtaLatest otaCheckLatest(const Settings& s) {
     } else {
       http.addHeader("Accept", "application/vnd.github+json");
       int code = http.GET();
+      tlsCostCode(code);
       if (code == 403 && http.header("x-ratelimit-remaining") == "0") {
         r.error = F("GitHub rate limit, try again later");   // not retryable
       } else if (code != HTTP_CODE_OK) {

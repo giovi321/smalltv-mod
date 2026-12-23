@@ -4,6 +4,7 @@
 #include "Platform.h"
 #include "config.h"
 #include "CrashRecord.h"
+#include "TlsCost.h"
 
 #if defined(SMALLTV_FAMILY_ESP32)
 #include <esp_sntp.h>
@@ -75,6 +76,9 @@ static os_timer_t s_lowsTimer;
 static void lowsTick(void*) {
   if (s_lows.blockDue()) s_lows.sample(ESP.getFreeHeap(), ESP.getMaxFreeBlockSize());
   else s_lows.sampleHeap(ESP.getFreeHeap());
+#if TLS_COST_ON
+  tlsCostTick();   // the diagnostic fetch window, when one is open (TlsCost.h)
+#endif
 }
 void platformCrashLowsReset() { s_lows.reset(); }
 void platformLows(uint16_t& heap, uint16_t& blk) {

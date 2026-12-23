@@ -13,6 +13,7 @@
 #include "webui.h"
 #include "StatusJson.h"
 #include "TlsGate.h"
+#include "TlsCost.h"
 #include "Net.h"
 #include "Gfx.h"
 #include "OtaUpdate.h"
@@ -403,6 +404,65 @@ __attribute__((noinline)) static void statusTls(smalltv::PieceWriter<128>& out) 
   const TlsGateStats& g = tlsGateStats();
   smalltv::writeStatusTls(out, g.free, g.block, g.skipped);
 }
+#if TLS_COST_ON
+// Diagnostic build: `,"tlsCost":{...}`, what the last HTTPS fetches took
+// (TlsCost.h). Per kind with a fetch since boot: count, the largest cost
+// (before - low) over full and resumed handshakes, the lowest largest block.
+// Then the last fetches, oldest first. A sibling for the same reason as
+// statusFetch.
+__attribute__((noinline)) static void statusTlsCost(smalltv::PieceWriter<128>& out) {
+  using smalltv::statusout::member;
+  const TlsCostStats& t = tlsCostStats();
+  member(out, PSTR(",\"tlsCost\":{\"thunkMax\":"), t.thunkMax);
+  member(out, PSTR(",\"thunkSize\":"), t.thunkSize);
+  member(out, PSTR(",\"contFree\":"), platformFreeContStack());
+  member(out, PSTR(",\"maxAlloc\":"), tlsCostMaxAlloc());
+  member(out, PSTR(",\"overlaps\":"), t.overlaps);
+  smalltv::jsonout::raw(out, PSTR(",\"kinds\":{"));
+  bool first = true;
+  for (uint8_t i = 0; i < TC_KINDS; i++) {
+    const TlsCostKindStats& k = t.kinds[i];
+    if (!k.n) continue;
+    smalltv::jsonout::raw(out, first ? PSTR("\"") : PSTR(",\""));
+    first = false;
+    smalltv::jsonout::raw(out, tlsCostKindName(i));
+    member(out, PSTR("\":{\"n\":"), k.n);
+    member(out, PSTR(",\"maxFull\":"), k.maxFull);
+    member(out, PSTR(",\"maxResumed\":"), k.maxResumed);
+    member(out, PSTR(",\"minLowBlk\":"), k.minLowBlk);
+    smalltv::jsonout::raw(out, PSTR("}"));
+  }
+  smalltv::jsonout::raw(out, PSTR("},\"last\":["));
+  for (uint8_t j = 0; j < t.used; j++) {
+    const TlsCostRec& r = t.ring[(t.head + TLS_COST_RING - t.used + j) % TLS_COST_RING];
+    smalltv::jsonout::raw(out, j ? PSTR(",{\"kind\":\"") : PSTR("{\"kind\":\""));
+    smalltv::jsonout::raw(out, tlsCostKindName(r.kind));
+    member(out, PSTR("\",\"code\":"), r.code);
+    member(out, PSTR(",\"rx\":"), r.rx);
+    member(out, PSTR(",\"before\":"), r.before);
+    member(out, PSTR(",\"beforeBlk\":"), r.beforeBlk);
+    member(out, PSTR(",\"low\":"), r.low);
+    member(out, PSTR(",\"lowTick\":"), r.lowTick);
+    member(out, PSTR(",\"lowBlk\":"), r.lowBlk);
+    member(out, PSTR(",\"after\":"), r.after);
+    member(out, PSTR(",\"cost\":"), r.before > r.low ? uint32_t(r.before - r.low) : 0u);
+    member(out, PSTR(",\"thunk\":"), r.thunk);
+    member(out, PSTR(",\"ms\":"), r.ms);
+    member(out, PSTR(",\"ticks\":"), r.ticks);
+    if (r.maxAlloc) member(out, PSTR(",\"maxAlloc\":"), r.maxAlloc);
+    if (r.flags & TC_SESSION) {
+      smalltv::jsonout::raw(out, PSTR(",\"cipher\":"));
+      smalltv::statusout::hex(out, r.cipher, 4);
+      smalltv::jsonout::raw(out, PSTR(",\"kx\":\""));
+      smalltv::jsonout::raw(out, tlsCostKx(r.cipher));
+      smalltv::jsonout::raw(out, (r.flags & TC_RESUMED) ? PSTR("\",\"resumed\":true}") : PSTR("\",\"resumed\":false}"));
+    } else {
+      smalltv::jsonout::raw(out, PSTR("}"));
+    }
+  }
+  smalltv::jsonout::raw(out, PSTR("]}"));
+}
+#endif
 #if defined(SMALLTV_ESP8266)
 // The heap readings (lows since boot; heap and block at the last install's
 // validation); a sibling for the same reason as statusFetch. Reads only.
@@ -487,6 +547,9 @@ static void handleStatus() {
   statusFetch(out);
 #endif
   statusTls(out);
+#if TLS_COST_ON
+  statusTlsCost(out);
+#endif
 #if defined(SMALLTV_ESP8266)
   statusReadings(out);
 #endif
