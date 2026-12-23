@@ -104,6 +104,28 @@ int main() {
                           "{\"/generate_204\", HTTP_ANY, handleNotFound, nullptr}"})
     CHECK(count(portal, row) == 1);
 
+  // ---- D: the native fallbacks of the _P functions ------------------------------
+  // On the ESP8266 memcpy_P is a function, not a macro, so a fallback under
+  // `#ifndef memcpy_P` fires there and makes every later memcpy_P the ROM's
+  // memcpy: the status reply's writeFlash() then read its PSTR keys with it
+  // and the device rebooted at the first GET /api/status (#267). The headers
+  // WebPortal.cpp includes key the fallback to the platform, and stop the
+  // ESP8266 build when the macro exists.
+  for (const char* path : {"src/RouteTable.h", "src/JsonStream.h"}) {
+    const std::string text = slurp(path);
+    CHECK(!text.empty());
+    CHECK(count(text, "#ifndef memcpy_P") == 0);
+    CHECK(count(text, "#if defined(ARDUINO_ARCH_ESP8266) && defined(memcpy_P)") == 1);
+  }
+  {
+    // RouteTable.h comes before JsonStream.h in WebPortal.cpp: its fallback is
+    // in the #else of the platform test.
+    const std::string rt = slurp("src/RouteTable.h");
+    const size_t plat = rt.find("#if defined(ARDUINO_ARCH_ESP8266) || defined(ARDUINO_ARCH_ESP32)");
+    const size_t els = rt.find("#else", plat), def = rt.find("#define memcpy_P memcpy", plat);
+    CHECK(plat != std::string::npos && els != std::string::npos && def != std::string::npos && els < def);
+  }
+
   std::printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

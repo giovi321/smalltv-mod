@@ -19,11 +19,20 @@
 #pragma once
 #include <stddef.h>
 #include <string.h>
+// The fallback is for the native test only. It must not be keyed to the
+// macro memcpy_P being undefined: on the ESP8266 memcpy_P is a function
+// (newlib's sys/string.h), so that test passed there and turned memcpy_P into
+// memcpy for every file included after this one. In WebPortal.cpp that was
+// JsonStream.h, whose writeFlash() then read the PSTR keys of /api/status
+// with the ROM's memcpy: a byte read from flash, LoadStoreError, a reboot at
+// the first status request.
 #if defined(ARDUINO_ARCH_ESP8266) || defined(ARDUINO_ARCH_ESP32)
 #include <pgmspace.h>
-#endif
-#ifndef memcpy_P
+#else
 #define memcpy_P memcpy
+#endif
+#if defined(ARDUINO_ARCH_ESP8266) && defined(memcpy_P)
+#error "memcpy_P is a macro on the ESP8266: a fallback meant for native code redefined it"
 #endif
 
 namespace smalltv {
