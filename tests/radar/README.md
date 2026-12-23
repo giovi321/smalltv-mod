@@ -34,9 +34,8 @@ packet gaps beneath the decoder; StreamUtils is not an aircraft-data parser.
 ESP8266 direct-feed MFLN probes try 512 and 1024 bytes, then select a 4096-byte
 fallback buffer. Either provider can send larger TLS records, and smaller
 records can still leave insufficient ordinary heap for packets or parsing.
-HTTPS webhooks currently share the adsb.fi probe/cache key, rather than probing
-their own URL's host. A plain HTTP LAN URL bypasses TLS, not parser allocation
-checks. The 16000-byte TLS largest-block floor is a conservative preflight,
+An HTTPS webhook is probed at its own URL's host and port. A plain HTTP LAN URL
+bypasses TLS, not parser allocation checks. The 16000-byte TLS largest-block floor is a conservative preflight,
 not a measured handshake allocation size or a guarantee against resets. Direct
 ESP8266 feeds without MFLN are not polled; upstream re-probes after an hour
 or a settings save.

@@ -15,7 +15,10 @@ class String : public std::string {
   String(float n, int) : std::string(std::to_string(n)) {}
   String(unsigned n) : std::string(std::to_string(n)) {}
   bool startsWith(const char* s) const { return find(s) == 0; }
-  int indexOf(char c) const { auto n = find(c); return n == npos ? -1 : int(n); }
+  int indexOf(char c, unsigned from = 0) const { auto n = find(c, from); return n == npos ? -1 : int(n); }
+  int indexOf(const char* s) const { auto n = find(s); return n == npos ? -1 : int(n); }
+  String substring(unsigned from, unsigned to) const { return String(substr(from, to - from)); }
+  long toInt() const { return atol(c_str()); }
   bool equalsIgnoreCase(const char* s) const {
     std::string lower = *this, other = s;
     for (char& c : lower) c = char(tolower(static_cast<unsigned char>(c)));

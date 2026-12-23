@@ -29,15 +29,16 @@ static uint32_t g_lastOkMs = 0;
 static bool     g_error = false;
 static uint32_t g_nextPollMs = 0;
 
-// ESP8266 TLS receive-buffer choice: probe the selected direct provider for
+// ESP8266 TLS receive-buffer choice: probe the server being polled for
 // 512/1024-byte Maximum Fragment Length support, otherwise use 4096 bytes.
 // The fallback cannot hold every legal TLS record. Either direct feed can fail
 // if its records are larger, or if the remaining ordinary heap is insufficient.
 // Plain HTTP on a LAN avoids TLS allocations; it still needs parser/packet RAM.
 static uint16_t    g_tlsRx = 0;
-// Host g_tlsRx was probed against, compared by pointer: both candidates are the
-// same two string literals every time, so identity is enough.
-static const char* g_tlsProbedHost = nullptr;
+// Server g_tlsRx was probed against: a direct feed's host or the webhook's, with
+// its port. "" while nothing is probed.
+static String      g_tlsProbedHost;
+static uint16_t    g_tlsProbedPort = 0;
 // The probe found no MFLN at 512 or 1024 (ESP8266 only). The 4 KB fallback
 // then fails on every poll: both open-data feeds send 16 KB records since
 // 2026-11 (#140), and BearSSL cannot read a record larger than its buffer.
@@ -100,7 +101,7 @@ static void radarHeapGive() {
   delete g_heap;
   g_heap = nullptr;
   g_tlsRx = 0;                 // the session went with it: probe again
-  g_tlsProbedHost = nullptr;
+  g_tlsProbedHost = "";
   g_tlsNoMfln = false;
 }
 
@@ -113,7 +114,7 @@ void radarInit(const Settings& s) {
   // switched the source, or wants to try the server again now.
   if (g_tlsNoMfln) {
     g_tlsRx = 0;
-    g_tlsProbedHost = nullptr;
+    g_tlsProbedHost = "";
     g_tlsNoMfln = false;
   }
   g_count = 0;
@@ -169,21 +170,33 @@ static bool reprobeDue() { return (uint32_t)(millis() - g_tlsProbedMs) >= RADAR_
 static bool noMflnHolds(const Settings& s) {
   return g_tlsNoMfln && g_tlsProbedHost == directHost(s) && !reprobeDue();
 }
-// Re-probed when the provider changes, since each host answers for itself.
+// Re-probed when the server changes, since each host answers for itself.
 // Neither adsb.lol nor adsb.fi negotiates MFLN since 2026-11 (#140).
-static void probeTls(const Settings& s) {
+static void probeTls(const String& url) {
 #if defined(SMALLTV_FAMILY_ESP8266)
-  const char* host = directHost(s);
-  if (g_tlsRx && g_tlsProbedHost == host && !(g_tlsNoMfln && reprobeDue())) return;
+  // The host and port HTTPClient::begin() connects to: the authority ends at the
+  // first '/', user info at the first '@' in it, the host at the next ':'.
+  int from = url.indexOf("://") + 3;
+  int end = url.indexOf('/', from);
+  if (end < 0) end = url.length();
+  const int at = url.indexOf('@', from);
+  if (at >= 0 && at < end) from = at + 1;
+  const int colon = url.indexOf(':', from);
+  const bool hasPort = colon >= 0 && colon < end;
+  const String host = url.substring(from, hasPort ? colon : end);
+  const uint16_t port = hasPort ? (uint16_t)url.substring(colon + 1, end).toInt() : 443;
+  if (g_tlsRx && g_tlsProbedHost == host && g_tlsProbedPort == port &&
+      !(g_tlsNoMfln && reprobeDue())) return;
   g_tlsProbedHost = host;
+  g_tlsProbedPort = port;
   g_tlsProbedMs = millis();
   g_heap->session = TlsSession();   // stored params are per-host; drop them with it
   g_tlsNoMfln = false;
-  if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 512))       g_tlsRx = 512;
-  else if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, 443, 1024)) g_tlsRx = 1024;
+  if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, port, 512))       g_tlsRx = 512;
+  else if (BearSSL::WiFiClientSecure::probeMaxFragmentLength(host, port, 1024)) g_tlsRx = 1024;
   else { g_tlsRx = 4096; g_tlsNoMfln = true; }
 #else
-  (void)s;
+  (void)url;
 #endif
 }
 
@@ -405,7 +418,7 @@ static bool fetchUrl(const Settings& s, const String& url, bool direct) {
     // failed the allocation, and failed healthy ones that would have worked.)
     if (direct && noMflnHolds(s)) { g_stage = RADAR_NO_MFLN; return false; }
     if (platformMaxFreeBlock() < 16000) { g_stage = RADAR_LOW_HEAP; return false; }
-    probeTls(s);
+    probeTls(url);
     // Without MFLN the handshake to an open-data feed fails on every poll
     // (#140): say so, and send nothing until the probe finds MFLN again.
     if (direct && g_tlsNoMfln) { g_stage = RADAR_NO_MFLN; return false; }
