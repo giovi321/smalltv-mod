@@ -34,6 +34,26 @@ bool g_pubsubBufferFails = false;
 int  g_pubsubLive = 0;
 int  g_pubsubConnects = 0;
 int  g_pubsubLoops = 0;
+int  g_pubsubSubscribes = 0;
+int  g_pubsubUnsubscribes = 0;
+bool g_pubsubConnectOk = false;
+
+// /ha_screens.json in memory, for the tests of the store given back and taken
+// again; the other tests run without a file, as before.
+#include <string>
+static std::string g_haFile;
+static bool g_haFileThere = false;
+static int  g_haFileWrites = 0;
+static File haFileOpen(const char* path, const char* mode) {
+  if (strcmp(path, "/ha_screens.json")) return File();
+  if (mode[0] == 'w') { g_haFile.clear(); g_haFileThere = true; g_haFileWrites++; return File::writer(&g_haFile); }
+  return g_haFileThere ? File::reader((const uint8_t*)g_haFile.data(), g_haFile.size()) : File();
+}
+static bool haFileRemove(const char* path) {
+  if (strcmp(path, "/ha_screens.json") || !g_haFileThere) return false;
+  g_haFileThere = false; g_haFile.clear();
+  return true;
+}
 void (*g_pubsubCallback)(char*, uint8_t*, unsigned int) = nullptr;
 
 static uint32_t g_now = 0;
@@ -316,6 +336,154 @@ static void testColors() {
   CHECK(liveBlocks() == 0, "colors: store given back");
 }
 
+// ---- the store only while Home Assistant is shown (#254) ----------------------
+static const size_t kStoreBytes = sizeof(HaScreen) * HA_MAX_SCREENS;
+
+// The rule, and the size it is about.
+static void testStoreRule() {
+  CHECK(kHaStoreOnDemand, "rule: on demand on the ESP8266 (the test builds with SMALLTV_ESP8266)");
+  CHECK(haStoreWanted(true, true) && !haStoreWanted(false, true), "rule: on demand follows shown");
+  CHECK(haStoreWanted(true, false) && haStoreWanted(false, false), "rule: an ESP32 keeps the store");
+  CHECK(sizeof(HaScreen) == 1448 && HA_MAX_SCREENS == 4 && kStoreBytes == 5792,
+        "rule: the store is 4 x 1,448 B = 5,792 B (%zu x %d = %zu)", sizeof(HaScreen), (int)HA_MAX_SCREENS, kStoreBytes);
+}
+
+// Nothing held at boot (no broker host, safe mode, no room): the sync takes
+// nothing and changes nothing, whatever the mode on screen.
+static void testSyncWithoutBoot() {
+  Settings s; s.setDefaults();
+  mqttBegin(s);
+  boot(s, "", false);
+  g_seen = 0;
+  haStoreSync(true); haStoreSync(false); haStoreSync(true);
+  CHECK(g_seen == 0 && liveBlocks() == 0 && haState() == HA_STATE_OFF, "sync, off: nothing tried (%d)", g_seen);
+  CHECK(haProblem(false) == nullptr && !strcmp(haProblem(true), "reboot"), "sync, off: the notes are the old ones");
+  boot(s, "broker.example", true);
+  g_seen = 0;
+  haStoreSync(true);
+  CHECK(g_seen == 0 && liveBlocks() == 0 && !strcmp(haProblem(true), "safe"), "sync, safe mode: nothing tried");
+  boot(s, "broker.example", false, 1);
+  g_seen = 0;
+  haStoreSync(true);
+  CHECK(g_seen == 0 && liveBlocks() == 0 && !strcmp(haProblem(true), "memory"), "sync, no room at boot: nothing tried");
+  boot(s, "", false);
+}
+
+// One loop turn of main.cpp's Home Assistant part.
+static void turn(bool shown) { mqttLoop(); haStoreSync(shown); }
+
+// Shown at boot, taken off the screen, put back: the store goes and comes
+// back with its screens, the client stays, the screen topic follows.
+static void testReleaseAndReentry() {
+  LittleFS.onOpen = haFileOpen; LittleFS.onRemove = haFileRemove;
+  g_haFileThere = false; g_haFile.clear(); g_haFileWrites = 0;
+  Settings s; s.setDefaults();
+  mqttBegin(s);
+  CHECK(boot(s, "broker.example", false) == HA_STATE_READY, "release: ready");
+  haStoreSync(true);
+  CHECK(liveBlocks() == 2 && haScreensHeld(), "release: shown at boot keeps the store");
+  const size_t withStore = liveBytes();
+  haScreensBegin();
+  haScreensTakeDirty();
+
+  // The broker answers: screens, brightness and the HA status are subscribed.
+  g_pubsubConnectOk = true; g_pubsubSubscribes = g_pubsubUnsubscribes = 0;
+  g_now += 200000; turn(true);
+  CHECK(mqttConnected() && g_pubsubSubscribes == 3, "release: connected, %d subscriptions", g_pubsubSubscribes);
+  deliver("hall", (const uint8_t*)kScreen, sizeof(kScreen) - 1);
+  CHECK(haScreensLive() == 1 && g_haFileWrites == 0, "release: a screen arrived, its write waits out the debounce");
+
+  // Taken off the screen before the debounce is over: the screen is written
+  // first, then the block goes; the client and its buffer stay.
+  turn(false);
+  CHECK(!haScreensHeld() && liveBlocks() == 1, "release: store given back, %d blocks live", liveBlocks());
+  CHECK(withStore - liveBytes() == kStoreBytes, "release: %zu B back, expected %zu", withStore - liveBytes(), kStoreBytes);
+  CHECK(g_haFileWrites == 1 && g_haFile.find("\"hall\"") != std::string::npos, "release: the pending screen is in the file");
+  CHECK(g_pubsubLive == 1 && mqttConnected() && haState() == HA_STATE_READY, "release: the client stays connected");
+  CHECK(haProblem(true) == nullptr, "release: nothing to report");
+  CHECK(haScreensLive() == 0 && haScreenAt(0) == nullptr && !haScreensTakeDirty(), "release: no screens, nothing dirty");
+  turn(false);
+  CHECK(g_pubsubUnsubscribes == 1, "release: the screen topic is unsubscribed (%d)", g_pubsubUnsubscribes);
+  turn(false);
+  CHECK(g_pubsubUnsubscribes == 1 && g_pubsubSubscribes == 3, "release: once only");
+
+  // A screen that still arrives is dropped: no block, no screen, no write, and
+  // the debounce timer does not empty the file later.
+  const std::string saved = g_haFile;
+  const int seen = g_seen;
+  deliver("zone", (const uint8_t*)kScreen, sizeof(kScreen) - 1);
+  deliver("hall", nullptr, 0);
+  g_now += 60000; turn(false);
+  CHECK(liveBlocks() == 1 && g_seen == seen && haScreensLive() == 0, "release: a late screen is dropped");
+  CHECK(g_haFileWrites == 1 && g_haFile == saved, "release: the file is left as it was");
+  // The mode's own calls while it has no store.
+  haScreensBegin(); haScreensReload();
+  CHECK(!haScreensHeld() && g_haFile == saved, "release: begin and reload do nothing");
+
+  // Put back on screen: the store is taken, loads the file at once and the
+  // screen topic is subscribed again, so the broker sends its retained copies.
+  turn(true);
+  CHECK(haScreensHeld() && liveBlocks() == 2 && liveBytes() == withStore, "re-entry: store taken again");
+  CHECK(haScreensLive() == 1 && haScreenAt(0) && !strcmp(haScreenAt(0)->name, "hall"), "re-entry: the saved screen is back");
+  CHECK(haScreensTakeDirty(), "re-entry: the mode repaints");
+  turn(true);
+  CHECK(g_pubsubSubscribes == 4 && g_pubsubUnsubscribes == 1, "re-entry: screen topic subscribed again (%d)", g_pubsubSubscribes);
+  deliver("zone", (const uint8_t*)kScreen, sizeof(kScreen) - 1);   // a retained copy from the broker
+  CHECK(haScreensLive() == 2, "re-entry: retained screens land in the store");
+  turn(true);
+  CHECK(g_pubsubSubscribes == 4, "re-entry: once only");
+
+  // Connected while the store is away: brightness and status only; the screen
+  // topic comes with the store.
+  turn(false); turn(false);
+  CHECK(!haScreensHeld() && g_pubsubUnsubscribes == 2, "reconnect: released again");
+  g_staUp = false; turn(false); g_staUp = true;     // the link drops
+  CHECK(!mqttConnected(), "reconnect: link down");
+  g_pubsubSubscribes = 0;
+  g_now += 200000; turn(false);
+  CHECK(mqttConnected() && g_pubsubSubscribes == 2, "reconnect: without the screen topic (%d)", g_pubsubSubscribes);
+  turn(true); turn(true);
+  CHECK(haScreensHeld() && g_pubsubSubscribes == 3 && haScreensLive() == 2, "reconnect: store and topic come back together");
+
+  g_pubsubConnectOk = false;
+  boot(s, "", false);
+  CHECK(liveBlocks() == 0, "release: off gives everything back");
+  LittleFS.onOpen = nullptr; LittleFS.onRemove = nullptr;
+}
+
+// Not shown at boot: the store goes back before anything else is taken, and
+// comes when Home Assistant is put on screen. No room then: the note says
+// memory, the next try is a second later, and it clears when it fits.
+static void testTakenLater() {
+  Settings s; s.setDefaults();
+  mqttBegin(s);
+  CHECK(boot(s, "broker.example", false) == HA_STATE_READY, "later: ready");
+  haStoreSync(false);
+  CHECK(!haScreensHeld() && liveBlocks() == 1 && g_pubsubLive == 1, "later: only the client is kept");
+  CHECK(haProblem(true) == nullptr, "later: nothing to report");
+  touchEveryPath(s, false, "later, no store");
+
+  g_failIn = 1; g_seen = 0;
+  haStoreSync(true);
+  CHECK(!haScreensHeld() && g_seen == 1 && liveBlocks() == 1, "later: no room, nothing taken");
+  CHECK(!strcmp(haProblem(true), "memory"), "later: Status says memory");
+  g_failIn = 0;
+  g_now += 500; haStoreSync(true);
+  CHECK(g_seen == 1 && !haScreensHeld(), "later: not tried again within the second");
+  g_now += 600; haStoreSync(true);
+  CHECK(g_seen == 2 && haScreensHeld() && liveBlocks() == 2, "later: taken at the next try");
+  CHECK(g_firstSize == kStoreBytes, "later: one block of %zu B", g_firstSize);
+  CHECK(haProblem(true) == nullptr, "later: the note is gone");
+  // No room, then taken off the screen again: the note goes with the wish.
+  haStoreSync(false);
+  g_failIn = 1; haStoreSync(true); g_failIn = 0;
+  CHECK(!strcmp(haProblem(true), "memory"), "later: short again");
+  haStoreSync(false);
+  CHECK(haProblem(true) == nullptr && liveBlocks() == 1, "later: not shown, nothing to report");
+  boot(s, "", false);
+  CHECK(liveBlocks() == 0, "later: off gives everything back");
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);   // a crash must not swallow the lines before it
   testOff();
@@ -328,6 +496,10 @@ int main() {
   testRetryAfterFailure();
   testBeginBeforeStore();
   testColors();
+  testStoreRule();
+  testSyncWithoutBoot();
+  testReleaseAndReentry();
+  testTakenLater();
   if (g_failed) {
     printf("ha alloc tests: %d of %d checks FAILED\n", g_failed, g_checks);
     return 1;

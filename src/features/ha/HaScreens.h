@@ -67,6 +67,12 @@ struct HaScreen {
 // (no screens, nothing to clear, nothing dirty), so no caller needs a check.
 bool haScreensAlloc();     // take the store (HA_MAX_SCREENS screens, ONE block); false: no heap
 void haScreensFree();      // give it back (also: forget what it held)
+bool haScreensHeld();      // the store is in memory
+// Give the store back while Home Assistant is not shown (HaBoot.h, #254): a
+// change still waiting out the debounce is written to /ha_screens.json first,
+// so the file has what the store had. Taken again, the store loads the file
+// (haScreensBegin) and the broker's retained copies overwrite it, as at boot.
+void haScreensRelease();
 
 void haScreensBegin();     // load /ha_screens.json (idempotent)
 void haScreensService();   // debounced persist; call every loop tick

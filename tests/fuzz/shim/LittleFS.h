@@ -34,8 +34,12 @@ struct File {
 struct FSClass {
   bool begin() { return false; }
   bool format() { return false; }
-  File open(const char*, const char*) { return File(); }
+  File open(const char* path, const char* mode) { return onOpen ? onOpen(path, mode) : File(); }
   bool rename(const char*, const char*) { return false; }
-  bool remove(const char*) { return false; }
+  bool remove(const char* path) { return onRemove ? onRemove(path) : false; }
+  // A test that needs files sets these (tests/ha keeps /ha_screens.json in
+  // memory); unset, there is no file, as before.
+  File (*onOpen)(const char*, const char*) = nullptr;
+  bool (*onRemove)(const char*) = nullptr;
 };
 extern FSClass LittleFS;

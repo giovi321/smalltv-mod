@@ -36,7 +36,7 @@ The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap,
 | `smalltv` | 46,404 B | baseline |
 | `smalltv_lean` | 38,744 B | 7,660 B |
 
-Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image.
+Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image. On the ESP8266 the screen store is given back while Home Assistant is neither the display mode nor ticked in the carousel, and taken again when it is (`haStoreSync()`); the MQTT client stays.
 
 Five more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
 

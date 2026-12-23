@@ -439,6 +439,15 @@ void haScreensFree() {
   g_count = 0;
   g_loaded = false;
   g_dirty = false;
+  g_persistDue = false;   // nothing left to write: a write now would empty the file
+}
+
+bool haScreensHeld() { return g_screens != nullptr; }
+
+void haScreensRelease() {
+  if (!g_screens) return;
+  if (g_persistDue) { g_persistDue = false; persistNow(); }   // don't lose a pending change
+  haScreensFree();
 }
 
 void haScreensBegin() {

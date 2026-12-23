@@ -163,6 +163,19 @@ bool appCarouselHasPage(const Settings& s) {
   return false;
 }
 
+#if WITH_HA
+// True when Home Assistant is, or can become, the mode on screen: the mode
+// itself, a page of the carousel, or the first compiled mode where
+// activeMode() falls back to it (as appModeCompiled and appCarouselHasPage
+// say for the ticker). The screen store is held only then (HaBoot.h, #254).
+bool appHaShown(const Settings& s) {
+  if (s.mode == MODE_HA) return true;
+  const bool first = kModeCount && kModes[0]->modeConst() == MODE_HA;
+  if (s.mode == MODE_CAROUSEL) return s.carouselHa || (first && !appCarouselHasPage(s));
+  return first && !appModeCompiled(s.mode);
+}
+#endif
+
 static Settings g_settings;
 static String   g_resetReason;        // why the chip last reset (diagnostics)
 static bool     g_safeMode = false;   // last reset was an exception -> don't re-enter the crash
@@ -422,6 +435,9 @@ void setup() {
   // and only when a broker host is set. If the heap says no, or this is safe
   // mode, Home Assistant stays off and /api/status says why.
   haBoot(haWanted(g_settings), g_safeMode);
+  // The screen store goes back at once when Home Assistant is not shown, so
+  // what is taken next does not sit above a hole (#254).
+  haStoreSync(appHaShown(g_settings));
 #endif
 
   Serial.println("[boot] display");
@@ -523,6 +539,9 @@ void loop() {
   // retained screen that re-arrives on every connect) must not boot-loop the
   // device past its own recovery page. Self-gates on WiFi STA + broker config.
   mqttLoop();
+  // The screen store follows the settings: taken when Home Assistant is put
+  // on screen, given back when it is taken off (HaBoot.h, #254).
+  haStoreSync(appHaShown(g_settings));
 #endif
 
   if (netMode() == NET_AP) {

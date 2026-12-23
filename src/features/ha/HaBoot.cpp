@@ -5,8 +5,11 @@
 #include "MqttClient.h"
 
 static HaState g_state = HA_STATE_OFF;
+static bool     g_storeShort = false;   // shown, but the heap had no room for the store
+static uint32_t g_storeTry = 0;         // millis() of the last try
 
 HaState haBoot(bool wanted, bool safeMode) {
+  g_storeShort = false;
   haScreensFree();   // started over: nothing from an earlier call is kept
   mqttFree();
   if (!wanted) return g_state = HA_STATE_OFF;
@@ -24,13 +27,30 @@ HaState haBoot(bool wanted, bool safeMode) {
 
 HaState haState() { return g_state; }
 
+void haStoreSync(bool shown) {
+  if (g_state != HA_STATE_READY) return;   // nothing held, nothing to follow
+  if (!haStoreWanted(shown)) {
+    g_storeShort = false;
+    haScreensRelease();   // writes a pending change first; harmless without a store
+    return;
+  }
+  if (haScreensHeld()) return;
+  const uint32_t now = millis();
+  if (g_storeShort && (uint32_t)(now - g_storeTry) < 1000) return;
+  g_storeTry = now;
+  g_storeShort = !haScreensAlloc();
+  // The saved screens at once; MqttClient.cpp sees the store and subscribes,
+  // and the broker's retained copies follow.
+  if (!g_storeShort) haScreensBegin();
+}
+
 const char* haProblem(bool wantedNow) {
   if (wantedNow) {
     switch (g_state) {
       case HA_STATE_NO_MEMORY: return "memory";
       case HA_STATE_SAFE_MODE: return "safe";
       case HA_STATE_OFF:       return "reboot";   // switched on since boot
-      case HA_STATE_READY:     return nullptr;
+      case HA_STATE_READY:     return g_storeShort ? "memory" : nullptr;
     }
   }
   // Switched off since boot: the memory is given back at the next boot. When
