@@ -145,9 +145,12 @@ bool mqttAlloc() {
   // fails panics.
   H = new (std::nothrow) MqttHeap();
   // PubSubClient's constructor takes its buffer with malloc and says nothing
-  // when that fails: the buffer size reads 0. Without the buffer every
-  // message would be dropped, so that counts as no memory.
-  if (H && !H->mqtt.getBufferSize()) {
+  // when that fails. 2.8.0 records the size even then, so getBufferSize()
+  // cannot tell; setBufferSize() returns whether a buffer is there. With one,
+  // asking again for the same size keeps it (realloc to the same size); with
+  // none, it is a second try at the malloc. Without the buffer every message
+  // would be dropped, so that counts as no memory.
+  if (H && !H->mqtt.setBufferSize(MQTT_MAX_PACKET_SIZE)) {
     delete H;
     H = nullptr;
   }
