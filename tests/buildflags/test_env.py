@@ -461,5 +461,44 @@ class CheckC2IsaTest(unittest.TestCase):
             self.assertIn("toolchain-riscv32-esp", run.stdout + run.stderr)
 
 
+class RamGateTest(unittest.TestCase):
+    """tools/ci_checks.py ram, with a stand-in that prints like `size -A -d`."""
+
+    def run_gate(self, sections, *args, elf=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            size = Path(tmp) / "size"
+            rows = "".join("%s %d 1073610752\n" % s for s in sections)
+            size.write_text("#!/bin/sh\ncat <<'END'\nsection size addr\n%sEND\n" % rows)
+            size.chmod(0o755)
+            if elf:
+                (Path(tmp) / "smalltv").mkdir()
+                (Path(tmp) / "smalltv" / "firmware.elf").touch()
+            return subprocess.run([sys.executable, "-I", str(ROOT / "tools" / "ci_checks.py"), "ram", "--envs", "smalltv",
+                                   "--build-dir", tmp, "--size", str(size), *args], capture_output=True, text=True)
+
+    def assert_fails(self, run, text):
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("::error::", run.stdout)
+        self.assertIn(text, run.stdout)
+
+    def test_the_limit_is_on_the_sum_of_the_three_sections(self):
+        # 81920 - (1000 + 2000 + 3000) = 75920; .text is not RAM.
+        sections = [(".data", 1000), (".rodata", 2000), (".bss", 3000), (".text", 90000)]
+        run = self.run_gate(sections, "--min-left", "75920")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assert_fails(self.run_gate(sections, "--min-left", "75921"), "leave 75920 B")
+
+    def test_a_missing_section_or_image_fails(self):
+        for gone in (".data", ".rodata", ".bss"):
+            sections = [(s, 8) for s in (".data", ".rodata", ".bss") if s != gone]
+            self.assert_fails(self.run_gate(sections), "no %s section" % gone)
+        self.assert_fails(self.run_gate([], elf=False), "firmware.elf is missing")
+
+    def test_ci_runs_the_gate_after_the_build(self):
+        text = read(".github/workflows/build.yml")
+        self.assertRegex(text, r"(?m)^\s*run: python3 tools/ci_checks\.py ram\s*$")
+        self.assertLess(text.index("run: pio run"), text.index("tools/ci_checks.py ram"))
+
+
 if __name__ == "__main__":
     unittest.main()
