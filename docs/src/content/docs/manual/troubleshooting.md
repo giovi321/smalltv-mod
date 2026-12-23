@@ -44,7 +44,7 @@ The device gets the time from the internet, and checks it only when something ne
 
 ## The radar scope is empty, or a ticker is blank, with no error shown
 
-The original ESP8266 model is short of memory. Both features check that enough memory is free before opening an HTTPS connection. When it is not, they skip the attempt instead of crashing, so nothing on screen explains it. The radar and a cash.ch ticker need a 16,000-byte contiguous block for the TLS handshake. A Yahoo Finance ticker needs, from v3.13.0, free heap for its receive buffer plus 15,700 bytes for the handshake and 5,120 bytes kept for the WiFi code, and a 6,400-byte block.
+The original ESP8266 model is short of memory. Both features check that enough memory is free before opening an HTTPS connection. When it is not, they skip the attempt instead of crashing, so nothing on screen explains it. The radar and a cash.ch ticker need a 16,000-byte contiguous block for the TLS handshake. A Yahoo Finance ticker needs, from v3.13.0, free heap for its receive buffer plus 17,000 bytes for the handshake and 5,120 bytes kept for the WiFi code, and a 6,900-byte block.
 
 Since 2.12.1 the Status tab has a **Radar** line naming the last poll's outcome, and `skipped, low heap` is this case. The largest free block is shown next to Free heap on the same page. When the block is under 16,000, memory is the cause, and changing the data source will not help because the device never gets as far as sending a request.
 
