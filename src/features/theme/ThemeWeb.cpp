@@ -565,6 +565,10 @@ void listThemes() {
 // the device while it loads never reaches flash.
 void selectTheme() {
   if (!auth()) return;
+  if (settings->themeRotation.enabled) {
+    reply(409, F("Disable rotation and save before selecting a single theme"));
+    return;
+  }
   String id;
   if (!requestId(id)) return;
   // Validation parses a second theme; free the running one first if the heap
@@ -712,7 +716,11 @@ void deleteTheme() {
     return;
   }
   bool onScreen = settings->mode == MODE_THEME || (settings->mode == MODE_CAROUSEL && settings->carouselTheme);
-  if (settings->themeId == id && onScreen) {
+  if (settings->themeRotation.includes(id)) {
+    reply(409, F("Remove this theme from rotation and save first"));
+    return;
+  }
+  if (settings->themeId == id && onScreen && !settings->themeRotation.enabled) {
     // The theme that runs is kept without parsing it. Another one is read
     // with the running copy freed: a second load next to it ran out of memory
     // for the heavy themes (UP26), and a load that fails must not read as an

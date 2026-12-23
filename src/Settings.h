@@ -10,6 +10,9 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include "config.h"
+#if WITH_THEME
+#include "features/theme/ThemeRotation.h"
+#endif
 
 struct SymbolCfg {
   char    symbol[MAX_SYMBOL_LEN];
@@ -258,6 +261,9 @@ struct Settings {
   String hostname;      // mDNS name => http://<hostname>.local
 
   // --- Active feature ---
+#if WITH_THEME
+  ThemeRotation themeRotation;
+#endif
   String themeId;       // installed .stheme ID; empty until selected
   uint8_t mode;         // MODE_STOCKS / MODE_USAGE / MODE_RADAR / MODE_CAROUSEL / MODE_HA
 

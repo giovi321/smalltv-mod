@@ -33,6 +33,8 @@ Networks must be 2.4 GHz. If your network is not in the scan, see [Troubleshooti
 
 **Theme clocks**: pick an installed clock face and press **Use theme**, remove one with **Remove**, or choose a `.stheme` file and press **Install .stheme** to add one. Themes are made in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/), and the format is in [Theme clocks](/smalltv-mod/features/themes/). The lean ESP8266 image leaves this card out.
 
+Enable **Rotate clock themes** to [cycle through selected faces](/smalltv-mod/features/theme-rotation/) in display order.
+
 **Screen**:
 
 - Brightness as a percentage (90 by default)
