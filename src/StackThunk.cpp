@@ -1,5 +1,5 @@
 // A copy of the ESP8266 core's cores/esp8266/StackThunk.cpp (core 3.1.2, LGPL 2.1,
-// header below), with a larger BearSSL stack: 7,200 B instead of 6,200 B. Measured on a
+// header below), with a larger BearSSL stack: 6,700 B instead of 6,200 B. Measured on a
 // standard image, Yahoo and cash.ch handshakes peaked at 5,940 B of the 6,200 (#254); an
 // overflow there is a crash. The linker takes these definitions, so the core's object
 // is never pulled in. The stack is allocated only while a TLS client exists.
@@ -49,7 +49,7 @@ uint32_t *stack_thunk_save = NULL;  /* Saved A1 while in BearSSL */
 uint32_t stack_thunk_refcnt = 0;
 
 /* Largest stack usage seen in the wild at  6120; 5,940 B measured here (#254) */
-#define _stackSize (7200/4)
+#define _stackSize (6700/4)
 #define _stackPaint 0xdeadbeef
 
 /* Add a reference, and allocate the stack if necessary */

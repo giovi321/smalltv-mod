@@ -22,13 +22,13 @@
 // candles. #135 has the tables. On 3.23.0 with a diagnostic image (ECDHE
 // suites, 512 B buffer, 60 minutes on a standard image): Yahoo up to
 // 16,584 B over 31 fetches, cash.ch quotes up to 17,008 B over 30, charts
-// up to 16,312 B over 26. 17,008 B less the buffer, plus the 1,000 B the
+// up to 16,312 B over 26. 17,008 B less the buffer, plus the 500 B the
 // larger stack thunk below adds, rounded up.
-#define TLS_HANDSHAKE_COST 17500u
+#define TLS_HANDSHAKE_COST 17000u
 // The largest single allocation of that fetch: the BearSSL stack thunk, in
-// every fetch, 7,200 B from 3.25.0 (src/StackThunk.cpp). Plus the
+// every fetch, 6,700 B from 3.25.0 (src/StackThunk.cpp). Plus the
 // allocator's header, rounded up.
-#define TLS_LARGEST_BLOCK   7400u
+#define TLS_LARGEST_BLOCK   6900u
 
 // True when a handshake with an `rxBuf`-byte receive buffer fits and still
 // leaves WifiReserveFreeHeap (WifiReserve.h), and the largest block holds
