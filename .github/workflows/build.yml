@@ -268,6 +268,12 @@ jobs:
       - name: Test abort of closed connections without an answer
         run: sh tests/tcp/run.sh
 
+      # The web server's routes as one table in flash, not a handler on the
+      # heap for each (#254): the rules of the table, and a check that the
+      # ESP8266 image registers one handler for it.
+      - name: Test web route table
+        run: sh tests/web/run.sh
+
       # The manual firmware upload on the ESP8266: the core's update buffer
       # must fit into the largest free block, or the upload is refused with a
       # clear text. The rule, the page showing the text, and a check that

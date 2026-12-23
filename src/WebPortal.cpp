@@ -4,6 +4,7 @@
 #include "DigestAuth.h"
 #include "UploadLatch.h"
 #include "UpdateBuffer.h"
+#include "RouteTable.h"
 #if defined(SMALLTV_FAMILY_ESP8266)
 #include <MD5Builder.h>
 #include <bearssl/bearssl_hash.h>   // br_sha256_*: BearSSL's hash, already linked for TLS
@@ -1074,6 +1075,74 @@ static void handleNotFound() {
   }
 }
 
+// ---- routes ----------------------------------------------------------------
+// One table in flash, not a handler on the heap for each route (RouteTable.h,
+// #254). The first row that fits a request takes it, as the first handler did.
+// The theme routes are ThemeWeb.cpp's own.
+static const smalltv::Route<HTTPMethod> kRoutes[] PROGMEM = {
+  {"/", HTTP_GET, handleRoot, nullptr},
+  {"/api/config", HTTP_GET, handleGetConfig, nullptr},
+  {"/api/config", HTTP_POST, handlePostConfig, nullptr},
+  {"/api/status", HTTP_GET, handleStatus, nullptr},
+  {"/api/scan", HTTP_GET, handleScan, nullptr},
+  {"/api/reboot", HTTP_POST, handleReboot, nullptr},
+#if WITH_RAIN && RAIN_MAP_SUPPORTED
+  {"/rainmap.js", HTTP_GET, rainMapWebScript, nullptr},
+  {"/api/rain/map", HTTP_GET, rainMapWebGet, nullptr},
+  {"/api/rain/map", HTTP_POST, rainMapWebPost, handleRainMapUpload},
+  {"/api/rain/map", HTTP_DELETE, rainMapWebDelete, nullptr},
+#elif WITH_RAIN
+  {"/api/rain/map", HTTP_GET, handleRainMapNone, nullptr},
+#endif
+  {"/api/factory", HTTP_POST, handleFactory, nullptr},
+  {"/api/crash/clear", HTTP_POST, handleCrashClear, nullptr},
+  {"/api/refresh", HTTP_POST, handleRefresh, nullptr},
+  {"/api/export", HTTP_GET, handleExport, nullptr},
+  {"/api/import", HTTP_POST, handleImport, nullptr},
+  {"/api/checkupdate", HTTP_GET, handleCheckUpdate, nullptr},
+  {"/api/selfupdate", HTTP_POST, handleSelfUpdate, nullptr},
+  {"/api/usage", HTTP_POST, handleUsagePush, nullptr},   // daemon pushes usage here
+  {"/api/activity", HTTP_POST, handleActivity, nullptr}, // Claude Code hooks
+#if WITH_HA
+  {"/api/ha/clear", HTTP_POST, handleHaClear, nullptr},  // purge HA screens (device + broker retained)
+#endif
+#if WITH_NOTIFY
+  {"/api/notify", HTTP_POST, handleNotify, nullptr},     // full-screen attention overlay
+#endif
+  {"/update", HTTP_POST, handleUpdateDone, handleUpdateUpload},
+  // Common captive-portal probe endpoints
+  {"/generate_204", HTTP_ANY, handleNotFound, nullptr},
+  {"/gen_204", HTTP_ANY, handleNotFound, nullptr},
+  {"/hotspot-detect.html", HTTP_ANY, handleNotFound, nullptr},
+  {"/connecttest.txt", HTTP_ANY, handleNotFound, nullptr},
+};
+static const size_t kRouteCount = sizeof kRoutes / sizeof kRoutes[0];
+
+#if defined(SMALLTV_FAMILY_ESP8266)
+// The one handler the server asks for every route of the table.
+class RouteTableHandler : public esp8266webserver::RequestHandler<WiFiServer> {
+ public:
+  bool canHandle(HTTPMethod method, const String& uri) override {
+    smalltv::Route<HTTPMethod> r;
+    return smalltv::routeFind(kRoutes, kRouteCount, HTTP_ANY, method, uri.c_str(), r);
+  }
+  bool canUpload(const String& uri) override {
+    smalltv::Route<HTTPMethod> r;
+    return smalltv::routeFindUpload(kRoutes, kRouteCount, HTTP_ANY, HTTP_POST, uri.c_str(), r);
+  }
+  bool handle(ESP8266WebServer&, HTTPMethod method, const String& uri) override {
+    smalltv::Route<HTTPMethod> r;
+    if (!smalltv::routeFind(kRoutes, kRouteCount, HTTP_ANY, method, uri.c_str(), r)) return false;
+    r.fn();
+    return true;
+  }
+  void upload(ESP8266WebServer&, const String& uri, HTTPUpload&) override {
+    smalltv::Route<HTTPMethod> r;
+    if (smalltv::routeFindUpload(kRoutes, kRouteCount, HTTP_ANY, HTTP_POST, uri.c_str(), r)) r.ufn();
+  }
+};
+#endif
+
 // ---------------------------------------------------------------------------
 void webPortalBegin(Settings& settings) {
   S = &settings;
@@ -1090,43 +1159,19 @@ void webPortalBegin(Settings& settings) {
 #if WITH_THEME
   themeWebBegin(server, settings, requireAuth, guardAllowed, loginOk, uploadInProgress);
 #endif
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/config", HTTP_GET, handleGetConfig);
-  server.on("/api/config", HTTP_POST, handlePostConfig);
-  server.on("/api/status", HTTP_GET, handleStatus);
-  server.on("/api/scan", HTTP_GET, handleScan);
-  server.on("/api/reboot", HTTP_POST, handleReboot);
 #if WITH_RAIN && RAIN_MAP_SUPPORTED
   rainMapWebBegin(settings, {rainMapUploadAllowed, requireAuth, rainMapSendJson, rainMapSendGzip});
-  server.on("/rainmap.js", HTTP_GET, rainMapWebScript);
-  server.on("/api/rain/map", HTTP_GET, rainMapWebGet);
-  server.on("/api/rain/map", HTTP_POST, rainMapWebPost, handleRainMapUpload);
-  server.on("/api/rain/map", HTTP_DELETE, rainMapWebDelete);
-#elif WITH_RAIN
-  server.on("/api/rain/map", HTTP_GET, handleRainMapNone);
 #endif
-  server.on("/api/factory", HTTP_POST, handleFactory);
-  server.on("/api/crash/clear", HTTP_POST, handleCrashClear);
-  server.on("/api/refresh", HTTP_POST, handleRefresh);
-  server.on("/api/export", HTTP_GET, handleExport);
-  server.on("/api/import", HTTP_POST, handleImport);
-  server.on("/api/checkupdate", HTTP_GET, handleCheckUpdate);
-  server.on("/api/selfupdate", HTTP_POST, handleSelfUpdate);
-  server.on("/api/usage", HTTP_POST, handleUsagePush);   // daemon pushes usage here
-  server.on("/api/activity", HTTP_POST, handleActivity); // Claude Code hooks
-#if WITH_HA
-  server.on("/api/ha/clear", HTTP_POST, handleHaClear);  // purge HA screens (device + broker retained)
+#if defined(SMALLTV_FAMILY_ESP8266)
+  server.addHandler(new RouteTableHandler());
+#else
+  // The ESP32 has the heap for a handler a route, and its server another
+  // handler interface: the same table, registered row by row.
+  for (size_t i = 0; i < kRouteCount; i++) {
+    if (kRoutes[i].ufn) server.on(kRoutes[i].uri, kRoutes[i].method, kRoutes[i].fn, kRoutes[i].ufn);
+    else                server.on(kRoutes[i].uri, kRoutes[i].method, kRoutes[i].fn);
+  }
 #endif
-#if WITH_NOTIFY
-  server.on("/api/notify", HTTP_POST, handleNotify);     // full-screen attention overlay
-#endif
-  server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
-
-  // Common captive-portal probe endpoints
-  server.on("/generate_204", handleNotFound);
-  server.on("/gen_204", handleNotFound);
-  server.on("/hotspot-detect.html", handleNotFound);
-  server.on("/connecttest.txt", handleNotFound);
   server.onNotFound(handleNotFound);
 
   // Headers the guard reads; the server drops all others.
