@@ -8,12 +8,15 @@
 #include <new>
 
 namespace {
+// The fetch's deadline: `limitMs` from its start (smalltv::dataTimeoutMs), or
+// a cancel.
 struct Deadline {
   smalltv::DataFetch& request;
+  const uint32_t limitMs;
   uint32_t started = millis();
-  explicit Deadline(smalltv::DataFetch& r) : request(r) {}
+  Deadline(smalltv::DataFetch& r, uint32_t limit) : request(r), limitMs(limit) {}
   bool expired() const {
-    return request.cancelled() || uint32_t(millis() - started) >= smalltv::DataTimeoutMs;
+    return request.cancelled() || uint32_t(millis() - started) >= limitMs;
   }
 };
 
@@ -98,16 +101,21 @@ void noteFetch(Outcome outcome) { g_fetchStats.note(static_cast<int>(outcome)); 
 // FetchFreeHeap guesses at, and the parse takes at most DataParseBudget more.
 __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   if (request.cancelled()) return Outcome::Failed;
-  Deadline deadline(request);
+  const bool https = request.source.url.rfind("https://", 0) == 0;
+  // 3 s, or 10 s for HTTPS on the ESP32 boards, where the fetch has a task of
+  // its own (ThemeData.h). The connect, handshake and idle timeouts below and
+  // the read of the reply all take this one value.
+  const uint32_t timeoutMs = smalltv::dataTimeoutMs(https);
+  Deadline deadline(request, timeoutMs);
   std::unique_ptr<NetClient> client;
-  if (request.source.url.rfind("https://", 0) == 0) {
+  if (https) {
     if (ESP.getFreeHeap() < 18000) return Outcome::Refused;
     auto secure = new(std::nothrow) BoundedClient<SecureClient>(deadline);
     if (!secure) return Outcome::Failed;
     // HTTPS reaches this path only after the manifest explicitly opted in.
     secure->setInsecure();
 #if !defined(SMALLTV_ESP8266)
-    secure->setHandshakeTimeout(smalltv::DataTimeoutMs / 1000);
+    secure->setHandshakeTimeout(timeoutMs / 1000);
 #endif
     client.reset(secure);
   } else client.reset(new(std::nothrow) BoundedClient<WiFiClient>(deadline));
@@ -116,13 +124,13 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   // Deadline (via BoundedClient::allowed()) already bounds every socket call
   // on every platform, so these are ESP32-only belt-and-suspenders.
 #if !defined(SMALLTV_ESP8266)
-  client->setConnectionTimeout(smalltv::DataTimeoutMs);
+  client->setConnectionTimeout(timeoutMs);
 #endif
   HTTPClient http;
 #if !defined(SMALLTV_ESP8266)
-  http.setConnectTimeout(smalltv::DataTimeoutMs);
+  http.setConnectTimeout(timeoutMs);
 #endif
-  http.setTimeout(smalltv::DataTimeoutMs);
+  http.setTimeout(timeoutMs);
   http.setReuse(false);
   http.useHTTP10(true);
   if (!http.begin(*client, request.source.url.c_str())) return Outcome::Failed;
@@ -136,7 +144,7 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   if (ESP.getFreeHeap() < smalltv::FetchParseHeap) return Outcome::Refused;
 #endif
   BodyStream stream{http.getStream(), deadline};
-  const bool complete = smalltv::readDataValues(stream, http.getSize(), request.source, request.values);
+  const bool complete = smalltv::readDataValues(stream, http.getSize(), request.source, request.values, smalltv::DataParseBudget, timeoutMs);
   http.end();
   return complete && !request.cancelled() ? Outcome::Ok : Outcome::Failed;
 }
@@ -171,7 +179,7 @@ bool themeFetchRoom(uint32_t extra) {
 // No FreeRTOS on this chip: run the bounded fetch synchronously on the
 // caller's own stack, the same "one blocking call per main-loop tick"
 // pattern the ticker and radar clients already use here. Deadline (inside
-// fetchThemeSource) already bounds this to DataTimeoutMs plus body-read
+// fetchThemeSource) already bounds this to DataTimeoutMs (HTTPS too: dataTimeoutMs) plus body-read
 // time, the same order of magnitude a TLS handshake already costs this
 // chip elsewhere.
 bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
