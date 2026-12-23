@@ -18,6 +18,9 @@ extern bool g_pubsubBufferFails;   // no heap for the receive buffer while set
 extern int  g_pubsubLive;          // objects built and not yet destroyed
 extern int  g_pubsubConnects;      // connect() calls
 extern int  g_pubsubLoops;         // loop() calls
+extern bool g_pubsubConnectOk;     // connect() finds the broker
+extern int  g_pubsubSubscribes;    // subscribe() calls the client took
+extern int  g_pubsubUnsubscribes;  // unsubscribe() calls the client took
 extern void (*g_pubsubCallback)(char*, uint8_t*, unsigned int);   // as set by setCallback()
 
 class PubSubClient {
@@ -48,13 +51,15 @@ class PubSubClient {
   PubSubClient& setServer(const char*, uint16_t) { return *this; }
   bool connect(const char*, const char*, const char*, const char*, uint8_t, bool, const char*) {
     g_pubsubConnects++;
-    return false;   // the broker is never there
+    up_ = g_pubsubConnectOk;   // the broker is not there unless the test says so
+    return up_;
   }
   bool connected() { return up_; }
   void disconnect() { up_ = false; }
   bool loop() { g_pubsubLoops++; return up_; }
   bool publish(const char*, const char*, bool = false) { return up_; }
-  bool subscribe(const char*) { return up_; }
+  bool subscribe(const char*) { if (up_) g_pubsubSubscribes++; return up_; }
+  bool unsubscribe(const char*) { if (up_) g_pubsubUnsubscribes++; return up_; }
 
  private:
   uint8_t* buffer_ = nullptr;

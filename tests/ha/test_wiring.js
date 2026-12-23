@@ -28,6 +28,29 @@ const at=(t,s)=>{const i=t.indexOf(s);assert.ok(i>=0,'not found: '+s);return i};
  assert.match(setup.slice(Math.max(0,ha-40),ha),/#if WITH_HA|WITH_HA/,'only in builds with Home Assistant');
 }
 
+// The screen store only while Home Assistant is shown (#254): given back in
+// setup() before the display and the network take their memory, and followed
+// in loop() after the client's turn; the client follows the store.
+{
+ const setup=main.slice(at(main,'void setup()'));
+ const ha=at(setup,'haBoot(');
+ const sync=at(setup,'haStoreSync(appHaShown(g_settings));');
+ assert.ok(ha<sync&&sync<at(setup,'gfxBegin('),'setup gives the store back right after haBoot');
+ const loop=main.slice(at(main,'void loop()'));
+ const turn=at(loop,'mqttLoop();');
+ assert.ok(at(loop,'if (g_safeMode)')<turn,'after the return of safe mode');
+ assert.match(loop.slice(turn,turn+120),/mqttLoop\(\);\s*haStoreSync\(appHaShown\(g_settings\)\);/,'loop follows the settings after mqttLoop');
+ const shown=main.slice(at(main,'bool appHaShown(const Settings& s)'),at(main,'static Settings g_settings;'));
+ assert.match(shown,/s\.mode == MODE_HA/,'the mode itself');
+ assert.match(shown,/s\.mode == MODE_CAROUSEL\) return s\.carouselHa/,'a page of the carousel');
+ const follow=mqtt.slice(at(mqtt,'static void followScreenStore()'),at(mqtt,'static bool brokerChanged()'));
+ assert.match(follow,/haScreensHeld\(\)/,'the screen topic follows the store');
+ assert.match(follow,/subscribe\(H->screenSub\)[^;]*unsubscribe\(H->screenSub\)/,'subscribed with a store, unsubscribed without');
+ const conn=mqtt.slice(at(mqtt,'void mqttLoop()'));
+ assert.ok(!/g_mqtt->subscribe\(H->screenSub\)/.test(conn),'the connect does not subscribe the screen topic on its own');
+ assert.match(boot,/haScreensRelease\(\)/,'the sync gives the store back through the release that writes first');
+}
+
 // No fixed arrays or objects left: the store and the client come from boot.
 assert.ok(!/static\s+HaScreen\s+g_screens\s*\[/.test(screens),'g_screens must not be a static array');
 assert.ok(!/static\s+PubSubClient\s+g_mqtt\b/.test(mqtt),'the MQTT client must not be a static object');

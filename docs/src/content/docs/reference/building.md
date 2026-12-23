@@ -38,7 +38,7 @@ The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap,
 
 CI fails when the static RAM of an ESP8266 image leaves less than 34,304 bytes of that arena (`python3 tools/ci_checks.py ram`, which also runs after a local build of the three ESP8266 images).
 
-Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image.
+Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image. On the ESP8266 the screen store is given back while Home Assistant is neither the display mode nor ticked in the carousel, and taken again when it is (`haStoreSync()`); the MQTT client stays.
 
 Five more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
 
