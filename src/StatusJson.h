@@ -283,6 +283,17 @@ template <class Out> void writeStatusLows(Out& out, uint16_t heap, uint16_t blk)
   if (blk != 0xFFFF) statusout::member(out, PSTR(",\"lowBlk\":"), blk);
 }
 
+// `,"iramHeap":N,"iramBlk":N`: the free bytes and the largest block of the
+// ESP8266's second heap (IramHeap.h). Left out on an image without one
+// (`heap` 0: a second heap that exists always has its last block free or in
+// use by a caller that reads this). `heap` and `maxblk` above stay the data
+// RAM heap, which is what the TLS gate counts.
+template <class Out> void writeStatusIram(Out& out, uint32_t heap, uint32_t blk) {
+  if (!heap) return;
+  statusout::member(out, PSTR(",\"iramHeap\":"), heap);
+  statusout::member(out, PSTR(",\"iramBlk\":"), blk);
+}
+
 // `,"uploadHeap":N,"uploadBlk":N`: the free heap and the largest block at the
 // start of the validation in finishUpload() (after the running theme is
 // released, with the upload buffer still held), from the last theme install
