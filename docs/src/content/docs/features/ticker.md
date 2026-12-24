@@ -3,7 +3,15 @@ title: Stock and crypto ticker
 description: Live prices, change and a sparkline for up to 8 rotating symbols.
 ---
 
-The ticker is the default mode. It shows one symbol at a time and rotates through your list on a timer.
+The ticker is the default mode. By default it shows one symbol at a time and rotates through your list on a timer.
+
+## Multi-ticker dashboard
+
+Enable **Multi-ticker dashboard** in the Ticker tab to display up to six symbols per page. Seven or eight symbols rotate across two pages at the usual interval. The optional portfolio summary follows the last page.
+
+Each row shows a name (or symbol), price and percentage using the same change setting as the single-symbol view. Turn off **Name / symbol** to use symbols instead of custom names. Price, change, inverted colors and rotation dots follow your settings. Charts and their labels appear only in the single-symbol view.
+
+A pending quote shows `...`. A failed request shows `ERR` until the first quote arrives. A red underline marks a cached price after a failed refresh.
 
 ## What it shows
 

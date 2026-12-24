@@ -194,6 +194,34 @@ int main() {
   static Body body;
   networkBody() = &body;
 
+  block("Dashboard: opt-in, settings round trip and six-row pages");
+  {
+    fresh();
+    Settings s = device(MODE_STOCKS, true, 8);
+    CHECK(!s.ticker.dashboard);
+    JsonDocument doc;
+    s.ticker.dashboard = true;
+    s.ticker.toJson(doc.to<JsonObject>());
+    TickerSettings restored;
+    restored.setDefaults();
+    restored.fromJson(doc.as<JsonObjectConst>());
+    CHECK(restored.dashboard);
+    CHECK(dashboardPages(0) == 0 && dashboardPages(1) == 1);
+    CHECK(dashboardPages(6) == 1 && dashboardPages(7) == 2 && dashboardPages(8) == 2);
+    CHECK(dashboardEnd(0, 3) == 3 && dashboardEnd(0, 8) == 6 && dashboardEnd(6, 8) == 8);
+    stocksInit(s);
+    drawDashboard(s, 0, 2);
+    CHECK(drew("MARKETS"));
+    clearScreen();
+    drawDashboard(s, 1, 2);
+    CHECK(drew("MARKETS"));
+    CHECK(blockAllocs == 1);
+    char price[28] = "CAD 1234567808.00";
+    smalltv::fitMarketPrice(price, sizeof(price), "CAD ", 1234567808.0f, 90);
+    CHECK(smalltv::marketTextWidth(price) <= 90 && std::strncmp(price, "CAD ", 4) == 0);
+    fresh();
+  }
+
   // ---- A: taken in stocksInit() when in use, not otherwise -----------------
   block("A: taken when the ticker is in use");
   {

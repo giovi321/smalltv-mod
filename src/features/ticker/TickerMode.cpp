@@ -1,3 +1,4 @@
+#include "DashboardPriceLayout.h"
 #include "TickerMode.h"
 #include <Arduino_GFX_Library.h>
 #include "Gfx.h"
@@ -191,6 +192,135 @@ static void drawStock(const StockData& d, uint8_t pageIndex, uint8_t pageCount,
   if (d.error) gfx->fillCircle(6, 6, 3, C_RED);
 }
 
+// ---- compact dashboard -----------------------------------------------------
+// The 240x240 panel comfortably fits six rows with a readable size-2 symbol
+// and size-2 price/percentage columns with compact horizontal spacing. MAX_SYMBOLS is 8, so a normal
+// configuration needs at most two dashboard pages. The values come entirely
+// from the existing StockData cache: changing page never causes a fetch.
+static const uint8_t DASHBOARD_ROWS = 6;
+
+static uint8_t dashboardPages(uint8_t n) {
+  return (uint8_t)((n + DASHBOARD_ROWS - 1) / DASHBOARD_ROWS);
+}
+
+static uint8_t dashboardEnd(uint8_t first, uint8_t count) {
+  return first + DASHBOARD_ROWS < count ? first + DASHBOARD_ROWS : count;
+}
+
+static void drawMarketText(Arduino_GFX* gfx, const char* text, int x, int y,
+                           uint16_t color) {
+  gfx->setTextSize(2);
+  for (; *text; ++text) {
+    // A transparent background keeps the padded cell from erasing its neighbor.
+    if (*text != ' ') gfx->drawChar(x + smalltv::marketGlyphOffset(*text), y,
+                                  (unsigned char)*text, color, color);
+    x += smalltv::marketCellAdvance(*text);
+  }
+}
+
+static void drawDashboard(const Settings& s, uint8_t pageIndex, uint8_t pageCount) {
+  Arduino_GFX* gfx = gfxDev();
+  if (!gfx) return;
+  gfx->fillScreen(C_BLACK);
+
+  uint16_t upC   = s.ticker.colorInverted ? C_RED : C_GREEN;
+  uint16_t downC = s.ticker.colorInverted ? C_GREEN : C_RED;
+
+  // Header and page dots.
+  gfxDrawCentered("MARKETS", 5, 3, C_WHITE);
+  if (s.ticker.showPageDots && pageCount > 1) {
+    int total = pageCount * 10 - 4;
+    int x0 = (TFT_WIDTH - total) / 2;
+    for (uint8_t i = 0; i < pageCount; i++)
+      gfx->fillCircle(x0 + i * 10 + 2, 28, 2, i == pageIndex ? C_WHITE : C_DGRAY);
+  }
+
+  const uint8_t first = pageIndex * DASHBOARD_ROWS;
+  const uint8_t last = dashboardEnd(first, stocksCount());
+  const int rowY = 39;
+  const int rowH = 30;
+
+  for (uint8_t i = first; i < last; i++) {
+    const StockData& d = stockAt(i);
+    int y = rowY + (i - first) * rowH;
+
+    // Symbol/name: keep this column readable and prevent long names from
+    // colliding with the price column.
+    const char* label = s.ticker.showName && d.name[0] ? d.name : d.symbol;
+    char nm[12];
+    snprintf(nm, sizeof(nm), "%.11s", label);
+    gfx->setTextColor(C_WHITE);
+    const int PRICE_LEFT = 60;
+    const int NAME_MAX_W = PRICE_LEFT - 4 - 2;
+    // Use a smaller font for labels that would run into the price column.
+    uint8_t nameSize = gfxTextW(nm, 2) <= NAME_MAX_W ? 2 : 1;
+    while (nm[0] && gfxTextW(nm, nameSize) > NAME_MAX_W)
+      nm[strlen(nm) - 1] = 0;
+    gfx->setTextSize(nameSize);
+    gfx->setCursor(4, y);
+    gfx->print(nm);
+
+    if (!d.valid) {
+      const char* st = d.error ? "ERR" : "...";
+      gfx->setTextSize(1);
+      gfx->setTextColor(d.error ? C_RED : C_GRAY);
+      gfx->setCursor(TFT_WIDTH - gfxTextW(st, 1) - 4, y + 4);
+      gfx->print(st);
+      continue;
+    }
+
+    // Use the same change basis as the single-symbol view.
+    float chg, pct;
+    bool has = s.ticker.showChange && stockDisplayChange(d, s.ticker, chg, pct);
+    bool up = has ? (chg >= 0) : true;
+    uint16_t trendC = !has ? C_GRAY : (up ? upC : downC);
+
+    char num[20], priceLine[28], pctLine[12];
+    fmtPrice(d.price, num, sizeof(num));
+    snprintf(priceLine, sizeof(priceLine), "%s%s", d.currency, num);
+    if (!s.ticker.showChange) pctLine[0] = 0;
+    else if (has) snprintf(pctLine, sizeof(pctLine), "%+.2f%%", pct);
+    else     strcpy(pctLine, "--");
+
+    // Reserve the first 60 pixels for the label. Keep the regular spacing for
+    // the percentage unless compact spacing is needed to make room.
+    constexpr int gap = 4;
+    const int right = TFT_WIDTH - 4;
+    int pctX = right - gfxTextW(pctLine, 2);
+    const bool compactPct = smalltv::marketTextWidth(priceLine) > pctX - PRICE_LEFT - gap;
+    if (compactPct) {
+      pctX = right - smalltv::marketTextWidth(pctLine);
+      drawMarketText(gfx, pctLine, pctX, y, trendC);
+    } else {
+      gfx->setTextSize(2);
+      gfx->setTextColor(trendC);
+      gfx->setCursor(pctX, y);
+      gfx->print(pctLine);
+    }
+    smalltv::fitMarketPrice(priceLine, sizeof(priceLine), d.currency, d.price,
+                            pctX - PRICE_LEFT - gap);
+    const int px = pctX - smalltv::marketTextWidth(priceLine) - gap;
+    if (s.ticker.showPrice && px >= PRICE_LEFT) drawMarketText(gfx, priceLine, px, y, C_WHITE);
+
+    // A cached quote remains readable but is explicitly flagged as stale.
+    if (d.error) gfx->fillRect(4, y + 17, 12, 2, C_RED);
+
+    // Subtle row divider, except after the last visible row.
+    if (i + 1 < last)
+      gfx->drawFastHLine(4, y + 22, TFT_WIDTH - 8, C_DGRAY);
+  }
+
+  // Page indicator as text only when there is more than one page.
+  if (pageCount > 1) {
+    char pg[8];
+    snprintf(pg, sizeof(pg), "%u/%u", pageIndex + 1, pageCount);
+    gfx->setTextSize(1);
+    gfx->setTextColor(C_GRAY);
+    gfx->setCursor(TFT_WIDTH - gfxTextW(pg, 1) - 4, 225);
+    gfx->print(pg);
+  }
+}
+
 // ---- portfolio page --------------------------------------------------------
 // Compact value: the 240 px row has ~6 characters for it at text size 2.
 static void fmtVal(float v, char* out, size_t n) {
@@ -314,7 +444,7 @@ void TickerMode::begin(const Settings& s) {
   curPage_ = 0;
   lastRotate_ = millis();
   renderedLastOk_ = 0xFFFFFFFF;
-  renderedError_ = false;
+  renderedError_ = 0;
   needRender_ = true;
 }
 
@@ -322,6 +452,7 @@ void TickerMode::invalidate(const Settings& s) {
   stocksInit(s);
   tryMs_ = millis();
   stocksForceRefresh();
+  curPage_ = 0;
   renderedLastOk_ = 0xFFFFFFFF;
   needRender_ = true;
 }
@@ -342,10 +473,12 @@ void TickerMode::render(const Settings& s) {
     gfxMessage("Set webhook", netIP().c_str(), C_YELLOW);
     return;
   }
-  uint8_t pages = n + (hasPortfolioPage(s) ? 1 : 0);
+  uint8_t marketPages = s.ticker.dashboard ? dashboardPages(n) : n;
+  uint8_t pages = marketPages + (hasPortfolioPage(s) ? 1 : 0);
   if (curPage_ >= pages) curPage_ = 0;
-  if (curPage_ >= n) drawPortfolio(curPage_, pages, s);
-  else               drawStock(stockAt(curPage_), curPage_, pages, s);
+  if (curPage_ >= marketPages) drawPortfolio(curPage_, pages, s);
+  else if (s.ticker.dashboard) drawDashboard(s, curPage_, marketPages);
+  else drawStock(stockAt(curPage_), curPage_, pages, s);
 }
 
 void TickerMode::service(const Settings& s) {
@@ -363,7 +496,8 @@ void TickerMode::service(const Settings& s) {
   stocksService(s);
 
   uint8_t n = stocksCount();
-  uint8_t pages = n + (hasPortfolioPage(s) ? 1 : 0);
+  uint8_t marketPages = s.ticker.dashboard ? dashboardPages(n) : n;
+  uint8_t pages = marketPages + (hasPortfolioPage(s) ? 1 : 0);
 
   // Rotate to the next page (symbols, then the portfolio summary)
   if (pages > 1 && millis() - lastRotate_ >= (uint32_t)s.ticker.rotateSec * 1000UL) {
@@ -372,26 +506,23 @@ void TickerMode::service(const Settings& s) {
     needRender_ = true;
   }
 
-  // Re-render when the displayed data changed. The portfolio page watches all
-  // symbols at once via a summed fingerprint of their last-update stamps.
-  if (n > 0 && curPage_ < n) {
-    const StockData& d = stockAt(curPage_);
-    if (d.lastOkMs != renderedLastOk_ || d.error != renderedError_) {
-      needRender_ = true;
-      renderedLastOk_ = d.lastOkMs;
-      renderedError_ = d.error;
+  // Watch only visible rows. The portfolio depends on the whole list.
+  if (n > 0) {
+    const bool portfolio = curPage_ >= marketPages;
+    const uint8_t rows = s.ticker.dashboard ? DASHBOARD_ROWS : 1;
+    const uint8_t first = portfolio ? 0 : curPage_ * rows;
+    const uint8_t last = portfolio ? n : (s.ticker.dashboard ? dashboardEnd(first, n) : first + 1);
+    uint32_t stamp = 0;
+    uint8_t errors = 0;
+    for (uint8_t i = first; i < last; ++i) {
+      const StockData& quote = stockAt(i);
+      stamp += quote.lastOkMs;
+      if (quote.error) errors |= uint8_t(1U << (i - first));
     }
-  } else if (n > 0 && pages > n) {
-    uint32_t h = 0;
-    bool err = false;
-    for (uint8_t i = 0; i < n; i++) {
-      h += stockAt(i).lastOkMs;
-      err |= stockAt(i).error;
-    }
-    if (h != renderedLastOk_ || err != renderedError_) {
+    if (stamp != renderedLastOk_ || errors != renderedError_) {
       needRender_ = true;
-      renderedLastOk_ = h;
-      renderedError_ = err;
+      renderedLastOk_ = stamp;
+      renderedError_ = errors;
     }
   }
 
