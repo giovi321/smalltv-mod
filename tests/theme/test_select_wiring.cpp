@@ -98,7 +98,7 @@ int main() {
   CHECK(inspect.find("isMemoryError(") != std::string::npos, "inspectInstalledTheme() does not call isMemoryError()");
   const std::string del = body(catalog, "inline DeleteVerdict deleteVerdict(");
   CHECK(!del.empty(), "deleteVerdict() not found");
-  CHECK(del.find("inspectInstalledTheme(") != std::string::npos, "deleteVerdict() does not go through inspectInstalledTheme()");
+  CHECK(del.find("selectVerdict(") != std::string::npos, "deleteVerdict() does not use the same validation as select");
   CHECK(del.find("NoMemory") == std::string::npos && verdict.find("NoMemory") == std::string::npos, "a verdict tests the text by itself");
   // One place spells the test: isMemoryError() itself.
   CHECK(count(catalog, "find(\"NoMemory\")") == 1, "the NoMemory test is written %zu times in ThemeCatalog.h", count(catalog, "find(\"NoMemory\")"));

@@ -613,6 +613,38 @@ static void sendParseError(DeserializationError err) {
     server.send(400, "application/json", String("{\"ok\":false,\"error\":\"bad json (") + err.c_str() + ")\"}");
 }
 
+static bool checkRotation(JsonDocument& doc) {
+#if WITH_THEME
+  JsonVariantConst value = doc[F("themeRotation")];
+  if (value.isUnbound()) return true;
+  using Error = ThemeRotation::Error;
+  const auto o = value.as<JsonObjectConst>();
+  String reason;
+  switch (S->themeRotation.validate(o)) {
+    case Error::None:
+      // Reserve before mutating any settings so allocation failure cannot
+      // silently turn a valid update into a partial one.
+      if (o["ids"].isUnbound() || S->themeRotation.ids.reserve(o["ids"].as<JsonString>().size()))
+        return true;
+      sendParseError(DeserializationError::NoMemory);
+      return false;
+    case Error::Object: reason = F("themeRotation must be an object"); break;
+    case Error::Ids: reason = F("Expected up to 16 unique, valid theme IDs separated by commas"); break;
+    case Error::Flags: reason = F("enabled and sync must be booleans"); break;
+    case Error::Seconds: reason = F("seconds must be an integer from 10 to 3600"); break;
+    case Error::TooFew: reason = F("Select at least two themes to enable rotation"); break;
+  }
+  doc.clear();
+  doc["ok"] = false;
+  doc["error"] = reason;
+  sendJson(doc, 400);
+  return false;
+#else
+  (void)doc;
+  return true;
+#endif
+}
+
 static void handlePostConfig() {
   if (!requireAuth()) return;
   if (!server.hasArg("plain")) { server.send(400, "text/plain", "no body"); return; }
@@ -626,6 +658,7 @@ static void handlePostConfig() {
     sendParseError(err);
     return;
   }
+  if (!checkRotation(doc)) return;
 
   String oldNet = netFingerprint(*S);
   String oldWg = wgFingerprint(*S);
@@ -787,6 +820,7 @@ static void handleImport() {
     sendParseError(err);
     return;
   }
+  if (!checkRotation(doc)) return;
   if (!applyAndSaveSettings(*S,
         [&](Settings& settings) { settingsApplyJson(settings, doc.as<JsonObjectConst>()); doc.clear(); },
         [](const Settings& settings) { return saveSettings(settings); })) {

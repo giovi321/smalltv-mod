@@ -55,6 +55,7 @@ Open-source firmware for the GeekMagic SmallTV, a desk cube with a 1.54" colour 
 - [Calendar](https://giovi321.github.io/smalltv-mod/features/calendar/): the next event of your calendar with a countdown, and the two after it, from a Google, iCloud, Nextcloud or Outlook iCal link or a JSON webhook. On the ESP8266 an HTTPS feed needs a [relay](https://github.com/giovi321/smalltv-mod/tree/main/tools/calendar-relay)
 - [Home Assistant screens](https://giovi321.github.io/smalltv-mod/features/ha/): a JSON draw list published over MQTT becomes a full screen
 - [Theme clocks](https://giovi321.github.io/smalltv-mod/features/themes/): installable `.stheme` clock faces, designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/)
+- [Clock theme rotation](https://giovi321.github.io/smalltv-mod/features/theme-rotation/) lets you switch faces on a timer or in sync with local time.
 - [Notifications](https://giovi321.github.io/smalltv-mod/features/notify/): one HTTP request puts a message on the screen for a few seconds
 - [Sunrise and sunset brightness](https://giovi321.github.io/smalltv-mod/features/sun/), a night schedule, an optional web password, and a [WireGuard tunnel](https://giovi321.github.io/smalltv-mod/features/wireguard/) on the ESP32 boards
 

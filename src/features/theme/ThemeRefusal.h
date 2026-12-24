@@ -149,6 +149,7 @@ class LoadRetry {
     waiting_ = true;
   }
   void cancel() { waiting_ = false; }
+  bool waiting() const { return waiting_; }
   // True when no wait is on, or its delay is over. The first time the delay is
   // found over, the wait ends: `now - until_` read as a signed number turns
   // negative again 2^31 ms (24.8 days) later, and a wait that stayed set would

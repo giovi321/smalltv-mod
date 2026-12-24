@@ -421,21 +421,24 @@ inline uint32_t fetchSkipped(uint8_t& tries) {
 }
 // Failures in a row so far.
 inline uint8_t fetchFailures(uint8_t tries) { return tries == 0 ? 0 : tries - 1; }
-// A fetch of the source ended: updates the count and returns the wait until the
-// next one, in milliseconds. `intervalS` is the source's interval in seconds
-// (the theme parser allows 10 to 86,400, so the product cannot overflow).
-inline uint32_t fetchWaitMs(uint32_t intervalS, bool success, uint8_t& tries) {
+// A cancelled request uses the same retry schedule as a failed one.
+inline uint32_t fetchRetryMs(uint32_t intervalS, uint8_t& tries) {
   const uint32_t intervalMs = intervalS * 1000u;
-  if (success) {
-    tries = 1;
-    return intervalMs;
-  }
   if (tries == 0) tries = 1;
   if (tries < 255) ++tries;
   const uint8_t failures = fetchFailures(tries);
   if (failures > RetryShortWaits) return intervalMs;
   const uint32_t retryMs = RetryFirstWaitMs << (failures - 1);
   return retryMs < intervalMs ? retryMs : intervalMs;
+}
+
+// A fetch of the source ended: updates the count and returns the wait until the
+// next one, in milliseconds. `intervalS` is the source's interval in seconds
+// (the theme parser allows 10 to 86,400, so the product cannot overflow).
+inline uint32_t fetchWaitMs(uint32_t intervalS, bool success, uint8_t& tries) {
+  if (!success) return fetchRetryMs(intervalS, tries);
+  tries = 1;
+  return intervalS * 1000u;
 }
 
 // The worker owns a shared reference, so changing/unloading a theme never frees
