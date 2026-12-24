@@ -116,5 +116,27 @@ vm.createContext(context);vm.runInContext(code,context);
   saveToast='';saveContext[save]();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(saveToast,'Save failed: not enough memory',save);
  }
+ assert(html.includes('type="checkbox" id="themeSync"'));
+ assert(html.includes("sc('themeSync',!!rot.sync)"));
+ assert(html.includes("sync:gc('themeSync')"));
+ // Choose two installed faces, reorder them and remove one.
+ const element=()=>({children:[],set textContent(v){this.children=[]},append(...a){this.children.push(...a)},
+  appendChild(e){this.children.push(e)},setAttribute(){}});
+ context.document.createElement=element;
+ nodes.themeRotationPanel=element();nodes.themeOrder=element();nodes.themeOrderNote=element();
+ context.gc=()=>true;
+ context.themeEntries=[{id:'one',name:'One'},{id:'bad',valid:false},{id:'two',name:'Two'}];
+ context.drawThemeOrder();
+ const rows=()=>nodes.themeOrder.children;
+ assert.equal(rows().length,2);
+ for(const i of [0,1]){
+  const box=rows()[i].children[0];box.checked=true;box.onchange();
+ }
+ assert.equal(context.themeOrder.join(','),'one,two');
+ assert(rows()[0].children[2].disabled);
+ rows()[1].children[2].onclick();
+ assert.equal(context.themeOrder.join(','),'two,one');
+ const box=rows()[0].children[0];box.checked=false;box.onchange();
+ assert.equal(context.themeOrder.join(','),'one');
  console.log('theme web UI tests passed');
 })().catch(error=>{console.error(error);process.exitCode=1});

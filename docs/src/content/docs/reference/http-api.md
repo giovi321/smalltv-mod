@@ -39,6 +39,22 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `POST /api/ha/clear` | Wipes every Home Assistant screen from the device and deletes the broker's retained copies: `{"ok":true,"cleared":N,"broker":<bool>}` |
 | `GET /api/themes`, `POST /api/themes/install`, `/select`, `/delete`, `/location` | Theme packages, see [Theme clocks](/smalltv-mod/features/themes/#http-api) |
 
+## Clock rotation settings
+
+On builds with theme support, send a partial update to `POST /api/config`.
+For example, after installing both packages, this sets a 30-second
+[rotation](/smalltv-mod/features/theme-rotation/) aligned to local time.
+
+```json
+{"themeRotation":{"enabled":true,"ids":"pixel-room,terminal-ops","seconds":30,"sync":true}}
+```
+
+The `ids` string lists up to 16 distinct package IDs in display order,
+separated by commas. Rotation requires at least two IDs. Use an integer
+from 10 to 3600 for `seconds` and booleans for `enabled` and `sync`.
+Invalid rotation settings return HTTP 400 with an `error` message and
+leave the settings unchanged. The same validation applies to imports.
+
 ## The status reply
 
 `GET /api/status` is written in 128-byte pieces as the values are read, so it goes out chunked. An HTTP/1.0 client gets plain JSON that ends when the connection closes. A client that stops reading has its connection dropped (v3.10.0 or later). Members marked "when set" are left out otherwise.

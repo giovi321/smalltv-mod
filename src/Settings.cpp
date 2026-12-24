@@ -642,6 +642,9 @@ void Settings::setDefaults() {
 
   mode = DEFAULT_MODE;
   themeId = "";
+#if WITH_THEME
+  themeRotation = ThemeRotation();
+#endif
   carouselSec = DEFAULT_CAROUSEL_SEC;
   carouselTicker = carouselUsage = carouselRadar = carouselHa = true;
   carouselRain = false;    // opt in: fetches from a third-party service, nobody gets it from an upgrade
@@ -687,6 +690,10 @@ bool loadSettings(Settings& s) {
   if (err) return false;
 
   settingsApplyJson(s, doc.as<JsonObjectConst>());
+#if WITH_THEME
+  doc.clear();
+  s.themeRotation.relocateIds();
+#endif
   return true;
 }
 
@@ -741,6 +748,10 @@ void settingsToJson(const Settings& s, JsonObject root, bool includeSecrets) {
 
   // Mode + shared HTTP/display
   root["themeId"] = s.themeId;
+#if WITH_THEME
+  if (s.themeRotation.ids.length() || s.themeRotation.seconds != 60 || s.themeRotation.sync)
+    s.themeRotation.write(root[F("themeRotation")].to<JsonObject>());
+#endif
   root["mode"]              = (s.mode == MODE_THEME)    ? "theme"
                             : (s.mode == MODE_RAIN)     ? "rain"
                             : (s.mode == MODE_CALENDAR) ? "calendar"
@@ -832,6 +843,9 @@ void settingsApplyJson(Settings& s, JsonObjectConst root) {
            : m.equalsIgnoreCase("stocks")   ? MODE_STOCKS
            : s.mode;   // empty or unknown: a save that names no mode keeps the stored one
   }
+#if WITH_THEME
+  s.themeRotation.read(root[F("themeRotation")].as<JsonObjectConst>());
+#endif
   if (root["themeId"].is<const char*>()) {
     String id = root["themeId"].as<String>();
     bool valid = id.length() <= 48;

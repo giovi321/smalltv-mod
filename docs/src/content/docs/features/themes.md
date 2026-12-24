@@ -22,6 +22,11 @@ are in `examples/themes/pixel-room/`. `examples/themes/live-status.stheme`
 demonstrates scrolling text and fetched-data bindings; see
 [Example: a dynamic dashboard](#example-a-dynamic-dashboard).
 
+## Rotate clock themes
+
+To cycle through installed faces, [set the order and timing of clock
+rotation](/smalltv-mod/features/theme-rotation/) in **Display → Theme clocks**.
+
 ## Community themes
 
 Themes that others publish in repositories of their own. This project does not

@@ -93,12 +93,19 @@ void gfxMessage(const char* title, const char* msg, uint16_t) { screen.push_back
 // fetched value or a request would, so that the check after the load (and not
 // the one before the build) is what refuses.
 static bool heapFallsInTheFrame = false;
-bool clockNow(struct tm&) {
+static int localSeconds = -1;
+bool clockNow(struct tm& t) {
   if (heapFallsInTheFrame) {
     ESP.freeHeap = 3000;
     ESP.maxBlock = 2000;
   }
-  return false;
+  if (localSeconds < 0) return false;
+  t.tm_hour = localSeconds / 3600;
+  t.tm_min = localSeconds / 60 % 60;
+  t.tm_sec = localSeconds % 60;
+  t.tm_mday = 1;
+  t.tm_year = 126;
+  return true;
 }
 // A theme's data fetch, as the test wants it (ThemeDataClient.cpp is not built
 // here). It ends at once, so the frame after it collects the result. It needs
@@ -1617,7 +1624,291 @@ static void testAnIdenticalFetchAllocatesNothingMore() {
   CHECK_EQUAL(identical, idleFrameAllocations());   // a frame that is told of nothing builds nothing
 }
 
+static void testRotationInput() {
+  using Error = ThemeRotation::Error;
+  ThemeRotation r;
+  JsonDocument doc;
+  auto o = doc.to<JsonObject>();
+  o["enabled"] = true;
+  CHECK(r.validate(o) == Error::TooFew);
+  o["ids"] = "a,b";
+  for (const char* json : {"0", "9", "3601", "12.5", "true", "null", "\"60\""}) {
+    JsonDocument input;
+    CHECK(!deserializeJson(input, json));
+    o["seconds"] = input.as<JsonVariantConst>();
+    CHECK(r.validate(o) == Error::Seconds);
+  }
+  o["seconds"] = 3600;
+  o["sync"] = 1;
+  CHECK(r.validate(o) == Error::Flags);
+  o["sync"] = false;
+  for (auto list : {"a,a", "a,", "a,,b", "../a,b", "a, b"}) {
+    o["ids"] = list;
+    CHECK(r.validate(o) == Error::Ids);
+  }
+  o["ids"] = 42;
+  CHECK(r.validate(o) == Error::Ids);
+  std::string full;
+  for (int n = 0; n < 16; ++n) {
+    if (n) full += ',';
+    full += std::string(48, char('a' + n));
+  }
+  o["ids"] = full;
+  CHECK(r.validate(o) == Error::None);
+  r.read(o);
+  doc.clear();
+  r.relocateIds();
+  CHECK(r.enabled && r.ids.length() == 783 && r.seconds == 3600);
+  o = doc.to<JsonObject>();
+  o["ids"] = "single";
+  CHECK(r.validate(o) == Error::TooFew);
+  o["ids"] = full + ",q";
+  CHECK(r.validate(o) == Error::Ids);
+  r.read(o);
+  CHECK(r.ids.length() == 783);
+}
+
+static void testRotationDeadlines() {
+  for (auto id : {"slow1", "slow2"}) {
+    auto manifest = dataManifest(id, 0, 1);
+    manifest.replace(manifest.find("interval\":10"), 12, "interval\":60");
+    LittleFS.files[std::string("/themes/") + id + ".stheme"] = wrapPackage(manifest);
+  }
+  dataDevice("slow1");
+  auto& r = cfg.themeRotation;
+  r.ids = "slow1,slow2";
+  r.seconds = 10;
+  r.enabled = true;
+  appInvalidate();
+  g_millis = UINT32_MAX - 11000;
+  frames(15500);
+  CHECK(fetchesStarted == 2 && g_themeMode.runs("slow2"));
+  appInvalidate();   // unrelated save or Home
+  frames(4000);
+  CHECK(g_themeMode.runs("slow2"));
+  frames(1000);
+  CHECK(g_themeMode.runs("slow1") && fetchesStarted == 2);
+  r.ids = "slow2,slow1";
+  appInvalidate();
+  frames(39000);
+  CHECK(fetchesStarted == 2);
+  frames(15000);
+  CHECK(fetchesStarted == 4);
+}
+
+static void testRotationCancelledFetch() {
+  auto manifest = dataManifest("weather", 0, 1);
+  manifest.replace(manifest.find("interval\":10"), 12, "interval\":600");
+  LittleFS.files["/themes/weather.stheme"] = wrapPackage(manifest);
+  dataDevice("weather");
+  auto& r = cfg.themeRotation;
+  r.ids = "weather,light";
+  r.seconds = 30;
+  r.enabled = r.sync = true;
+  appInvalidate();
+  localSeconds = 29;
+  frames(100);
+  CHECK(fetchesStarted == 1);
+  localSeconds = 30;  // switch before take() can collect the result
+  frames(30000);
+  localSeconds = 60;
+  frames(29900);
+  CHECK(g_themeMode.runs("weather") && fetchesStarted == 1);
+  frames(300);
+  CHECK(fetchesStarted == 2);
+  localSeconds = 90;
+  frames(30000);
+  localSeconds = 120;
+  frames(100000);
+  CHECK(fetchesStarted == 2);  // the completed retry earned the full interval
+  localSeconds = -1;
+}
+
+static void testRotationReload() {
+  reset(MODE_THEME, Light);
+  auto& r = cfg.themeRotation;
+  r.ids = "heavy,light";
+  r.enabled = true;
+  r.seconds = 10;
+  appInvalidate();
+  frames(20000);
+  CHECK(g_themeMode.runs(Light));
+  noRoomFor(Heavy);
+  frames(400);
+  CHECK(lastText() == Waiting);
+  plenty();
+  frames(4000);
+  CHECK(!g_themeMode.runs(Light) && !g_themeMode.runs(Heavy));
+  frames(1000);
+  CHECK(g_themeMode.runs(Heavy) && saves == 0);
+}
+
+static void testRotationPersistentRefusal() {
+  reset(MODE_THEME, Light);
+  auto& r = cfg.themeRotation;
+  r.ids = "heavy,light";
+  r.enabled = true;
+  r.seconds = 10;
+  appInvalidate();
+  frames(20000);
+  noRoomFor(Heavy);
+  frames(14900);
+  CHECK(lastText() == Waiting);
+  frames(600);
+  CHECK(g_themeMode.runs(Light) && saves == 0);
+  plenty();
+  frames(10000);
+  CHECK(g_themeMode.runs(Heavy) && saves == 0);
+}
+
+static void testRotation() {
+  install(Other, 1, 4);
+  reset(MODE_CAROUSEL, Light);
+  cfg.carouselTheme = true;
+  auto& r = cfg.themeRotation;
+  JsonDocument doc;
+  auto o = doc.to<JsonObject>();
+  o["ids"] = "other,missing,light";
+  o["enabled"] = true;
+  o["seconds"] = 10;
+  r.read(o);
+  CHECK(r.enabled && r.seconds == 10 && r.includes(Light));
+  CHECK(!r.includes("oth") && ThemeRotation::count("one,one") < 0);
+  CHECK(ThemeRotation::count("one,../bad") < 0 && ThemeRotation::count("one,") < 0);
+  JsonDocument saved;
+  r.write(saved.to<JsonObject>());
+  ThemeRotation copy;
+  copy.read(saved.as<JsonObjectConst>());
+  CHECK(copy.ids == r.ids && copy.seconds == r.seconds && copy.enabled);
+  appInvalidate();
+  g_millis = UINT32_MAX-2000;
+  frames(5100);
+  CHECK(g_themeMode.runs(Other));
+  g_millis += 60000; // another page or notification
+  g_themeMode.wake(cfg);
+  frames(5000);
+  CHECK(g_themeMode.runs(Other));
+  frames(200);
+  CHECK(g_themeMode.runs(Light) && lastText() == "Theme file not found");
+  frames(10000);
+  CHECK(g_themeMode.runs(Other) && saves == 0 && cfg.themeId == Light);
+  r.ids = "heavy,light";
+  appInvalidate();
+  noRoomFor(Heavy);
+  frames(100);
+  plenty();
+  frames(100);
+  CHECK(g_themeMode.runs(Light) && saves == 0 && cfg.carouselTheme);
+  r.ids = "gone,missing";
+  appInvalidate();
+  frames(500);
+  CHECK(lastText() == "No playable themes");
+  install("gone", 1, 4);
+  frames(31000);
+  CHECK(g_themeMode.runs("gone"));
+  r.enabled = false;
+  appInvalidate();
+  frames(100);
+  CHECK(g_themeMode.runs(Light) && saves == 0);
+}
+
+static void testClockAlignedRotation() {
+  install(Other, 1, 4);
+  reset(MODE_THEME, Light);
+  auto& r = cfg.themeRotation;
+  CHECK(!r.sync);
+  r.ids = "light,other";
+  r.seconds = 30;
+  r.enabled = r.sync = true;
+  JsonDocument doc;
+  r.write(doc.to<JsonObject>());
+  ThemeRotation copy;
+  copy.read(doc.as<JsonObjectConst>());
+  CHECK(copy.enabled && copy.sync && copy.seconds == 30);
+  appInvalidate();
+  frames(100);
+  CHECK(g_themeMode.runs(Light));
+  frames(30000);  // no wall clock yet
+  CHECK(g_themeMode.runs(Other));
+  localSeconds = 29;
+  frames(100);
+  CHECK(g_themeMode.runs(Other));
+  localSeconds = 30;
+  frames(500);
+  CHECK(g_themeMode.runs(Light));
+  localSeconds = 59;
+  frames(100);
+  CHECK(g_themeMode.runs(Light));
+  localSeconds = 61;  // missed the exact second
+  frames(100);
+  CHECK(g_themeMode.runs(Other));
+  g_themeMode.wake(cfg);
+  localSeconds = 184;
+  frames(100);
+  CHECK(g_themeMode.runs(Light));
+  r.seconds = 60;
+  appInvalidate();
+  localSeconds = 86369;
+  frames(100);
+  localSeconds = 86399;
+  frames(100);
+  CHECK(g_themeMode.runs(Light));
+  localSeconds = 0;
+  frames(100);
+  CHECK(g_themeMode.runs(Other));
+  localSeconds = 30;
+  frames(100);
+  CHECK(g_themeMode.runs(Other));
+  localSeconds = 60;
+  frames(100);
+  CHECK(g_themeMode.runs(Light) && saves == 0);
+  localSeconds = -1;
+}
+
+static void testRotationReleasesPreviousTheme() {
+  install(Other, 1, 4);
+  reset(MODE_THEME, Light);
+  cfg.themeRotation.ids = "light,other";
+  cfg.themeRotation.enabled = true;
+  cfg.themeRotation.seconds = 10;
+  appInvalidate();
+  frames(100);
+  CHECK(g_themeMode.runs(Light));
+  // Warm up both packages, then compare live allocations at the same point in each cycle.
+  frames(10000);
+  CHECK(g_themeMode.runs(Other));
+  frames(10000);
+  CHECK(g_themeMode.runs(Light));
+  const long before = g_live;
+  for (int i = 0; i < 100; ++i) {
+    frames(10000);
+    CHECK(g_themeMode.runs(Other));
+    frames(10000);
+    CHECK(g_themeMode.runs(Light));
+    CHECK_EQUAL(g_live, before);
+  }
+  CHECK(saves == 0);
+}
+
 #include "test_mode_flow_location.h"
+
+static void testRotationUsesEachThemesLocationConsent() {
+  LittleFS.files["/themes/loc.stheme"] = makeDataPackage("loc", WeatherUrl, true);
+  LittleFS.files["/themes/loc2.stheme"] = makeDataPackage("loc2", WeatherUrl, true);
+  startOnline("loc", 51.5f, 10.25f);
+  cfg.themeRotation.ids = "loc2,loc";
+  cfg.themeRotation.enabled = true;
+  cfg.themeRotation.seconds = 10;
+  appInvalidate();
+  frames(500);
+  CHECK(g_themeMode.runs("loc2") && fetchedUrls.empty() && allNotes(4));
+  frames(10000);
+  CHECK(g_themeMode.runs("loc") && fetchedUrls.size() == 1);
+  notedOutcomes.clear();
+  frames(10000);
+  CHECK(g_themeMode.runs("loc2") && fetchedUrls.size() == 1 && allNotes(4));
+  WiFi.up = false;
+}
 
 int main() {
   install(Heavy, 32, 128);
@@ -1708,6 +1999,15 @@ int main() {
   testTheBlockIsGivenBackWhenTheThemeLeavesTheScreen();
   testAFailedFetchMakesNoBlock();
   testAChangedPackageStartsWithNoValues();
+  testRotationInput();
+  testRotationDeadlines();
+  testRotationCancelledFetch();
+  testRotationReload();
+  testRotationPersistentRefusal();
+  testRotation();
+  testClockAlignedRotation();
+  testRotationReleasesPreviousTheme();
+  testRotationUsesEachThemesLocationConsent();
   testALocationSourceFetchesTheFilledUrl();
   testAChangedLocationIsUsedByTheNextFetch();
   testNoLocationMakesNoRequest();
