@@ -203,11 +203,13 @@ void ThemeMode::refreshData(const Settings& s) {
     } else if (!startThemeDataFetch(request)) request->finish(false);
     smalltv::fetchStarted(dataTries_[i]);
     // A switch can cancel the request before take() sees its result.
-    // Charge that attempt too, then reschedule from completion if it arrives.
+    // Charge a failure only in the saved copy. A completed request replaces
+    // it using the live counter, so an actual failure counts just once.
     if (rotating_) {
-      dataNextMs_[i] = millis() + smalltv::sourceIntervalMs(request->source.interval);
-      faces_[face_].due[i] = dataNextMs_[i];
-      faces_[face_].tries[i] = dataTries_[i];
+      auto& face = faces_[face_];
+      face.tries[i] = dataTries_[i];
+      face.due[i] = millis() + smalltv::fetchRetryMs(request->source.interval, face.tries[i]);
+      dataNextMs_[i] = face.due[i];
     }
     dataCursor_ = (i + 1) % sources.size();
     break;
@@ -283,7 +285,8 @@ __attribute__((noinline)) static void dropTheme(smalltv::Theme& theme) {
 __attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
   bool wait = false;
   if (rotating_) {
-    wait = faces_[face_].passed;
+    // A previously playable face may no longer fit. Bound retries per visit.
+    wait = faces_[face_].passed && memoryWaits_ < 3;
     if (!wait) {
       // A playlist item is never a manual selection. Skip it without
       // rolling back the saved mode or writing settings.
@@ -292,6 +295,7 @@ __attribute__((noinline)) void ThemeMode::refuseForMemory(bool beforeBuild) {
       error_ = F("Not enough memory for this theme");
       return;
     }
+    ++memoryWaits_;
     ticking_ = false;
   } else if (passedTheme_.waitsOnRefusal(loadedId_.c_str(), beforeBuild)) {
     passedTheme_.waited(loadedId_.c_str());
@@ -447,6 +451,7 @@ __attribute__((noinline)) bool ThemeMode::prepareRotation(const ThemeRotation& r
     face_ = (face_ + 1) % faceCount_;
   }
   rotating_ = true;
+  memoryWaits_ = 0;
   ticking_ = false;
   visibleMs_ = 0;
   const char* start = order_.c_str();

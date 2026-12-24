@@ -34,6 +34,7 @@ Changing the order or timer starts again at the first face.
 ## Clocks with live data
 
 Each source keeps its next update time across switches and reordering.
+A request interrupted by a switch follows the failure retry schedule.
 Only the visible face keeps its fetched values, so a returning face can
 show placeholders until the next update. For a face that needs fresh
 data throughout its visit, allow enough display time for a full update
@@ -41,8 +42,9 @@ interval.
 
 ## If a face does not appear
 
-A face that passed the memory check waits five seconds before retrying
-when memory is temporarily low. The device skips missing or invalid faces. If none can load, it retries
+A previously loaded face gets up to three retries, five seconds apart.
+If it still needs more memory, rotation moves on and tries it again
+on the next pass. The device skips missing or invalid faces. If none can load, it retries
 after 30 seconds of visible clock time. Check that the selected
 [themes](/smalltv-mod/features/themes/) are still installed.
 

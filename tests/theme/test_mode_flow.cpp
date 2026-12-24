@@ -1696,6 +1696,34 @@ static void testRotationDeadlines() {
   CHECK(fetchesStarted == 4);
 }
 
+static void testRotationCancelledFetch() {
+  auto manifest = dataManifest("weather", 0, 1);
+  manifest.replace(manifest.find("interval\":10"), 12, "interval\":600");
+  LittleFS.files["/themes/weather.stheme"] = wrapPackage(manifest);
+  dataDevice("weather");
+  auto& r = cfg.themeRotation;
+  r.ids = "weather,light";
+  r.seconds = 30;
+  r.enabled = r.sync = true;
+  appInvalidate();
+  localSeconds = 29;
+  frames(100);
+  CHECK(fetchesStarted == 1);
+  localSeconds = 30;  // switch before take() can collect the result
+  frames(30000);
+  localSeconds = 60;
+  frames(29900);
+  CHECK(g_themeMode.runs("weather") && fetchesStarted == 1);
+  frames(300);
+  CHECK(fetchesStarted == 2);
+  localSeconds = 90;
+  frames(30000);
+  localSeconds = 120;
+  frames(100000);
+  CHECK(fetchesStarted == 2);  // the completed retry earned the full interval
+  localSeconds = -1;
+}
+
 static void testRotationReload() {
   reset(MODE_THEME, Light);
   auto& r = cfg.themeRotation;
@@ -1712,6 +1740,24 @@ static void testRotationReload() {
   frames(4000);
   CHECK(!g_themeMode.runs(Light) && !g_themeMode.runs(Heavy));
   frames(1000);
+  CHECK(g_themeMode.runs(Heavy) && saves == 0);
+}
+
+static void testRotationPersistentRefusal() {
+  reset(MODE_THEME, Light);
+  auto& r = cfg.themeRotation;
+  r.ids = "heavy,light";
+  r.enabled = true;
+  r.seconds = 10;
+  appInvalidate();
+  frames(20000);
+  noRoomFor(Heavy);
+  frames(14900);
+  CHECK(lastText() == Waiting);
+  frames(600);
+  CHECK(g_themeMode.runs(Light) && saves == 0);
+  plenty();
+  frames(10000);
   CHECK(g_themeMode.runs(Heavy) && saves == 0);
 }
 
@@ -1955,7 +2001,9 @@ int main() {
   testAChangedPackageStartsWithNoValues();
   testRotationInput();
   testRotationDeadlines();
+  testRotationCancelledFetch();
   testRotationReload();
+  testRotationPersistentRefusal();
   testRotation();
   testClockAlignedRotation();
   testRotationReleasesPreviousTheme();

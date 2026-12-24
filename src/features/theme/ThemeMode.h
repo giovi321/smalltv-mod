@@ -186,7 +186,7 @@ class ThemeMode : public DisplayMode {
   uint8_t face_ = 0, faceCount_ = 0;
   uint16_t seconds_ = 0;
   bool synced_ = false;
-  uint8_t failures_ = 0;
+  uint8_t failures_ = 0, memoryWaits_ = 0;
   bool rotating_ = false, ticking_ = false, backingOff_ = false;
   void refreshData(const Settings& s);
   void acceptSelection(const Settings& s);
