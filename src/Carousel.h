@@ -39,7 +39,7 @@ inline bool carouselHas(const Settings& s, const DisplayMode* m) {
 
 class Carousel {
  public:
-  Carousel(DisplayMode* const* modes, size_t count) : modes_(modes), count_(count) {}
+  constexpr Carousel(DisplayMode* const* modes, size_t count) : modes_(modes), count_(count) {}
 
   // Every loop pass in MODE_CAROUSEL: rotates when the page's time is up, or
   // when its tick was taken away, and returns the page to run (nullptr when no

@@ -6,6 +6,7 @@
 #include <LittleFS.h>
 #include "Carousel.h"
 #include <stdio.h>
+#include <initializer_list>
 #include <string>
 
 FSClass LittleFS;
