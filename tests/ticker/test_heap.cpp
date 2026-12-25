@@ -114,7 +114,7 @@ static void compiled(std::initializer_list<unsigned> modes) { compiledModes = 0;
 bool appModeCompiled(uint8_t mode) { return (compiledModes >> mode) & 1u; }
 
 // The app's second hook (main.cpp: appCarouselHasPage): true when at least one
-// compiled-in mode is ticked in the carousel. Like main.cpp's carouselHas(), it
+// compiled-in mode is ticked in the carousel. Like Carousel.h's carouselHas(), it
 // reads the settings flag of each mode that is in the list.
 bool appCarouselHasPage(const Settings& s) {
   struct Page { uint8_t mode; bool ticked; };
@@ -462,7 +462,7 @@ int main() {
   block("F: the carousel with no page ticked counts as the ticker in use");
   {
     fresh();
-    // main.cpp: carouselNext() stays on the first page, the ticker, when no
+    // Carousel.h stays on the first page, the ticker, when no
     // page is ticked, and activeMode() returns it. So the ticker is in use.
     Settings none = device(MODE_CAROUSEL, false);
     none.carouselUsage = none.carouselRadar = none.carouselHa = false;
