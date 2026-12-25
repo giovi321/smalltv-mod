@@ -30,13 +30,17 @@ class SecureClient : public WiFiClient {
 };
 inline bool& probeSupportsMfln() { static bool supported = true; return supported; }
 inline unsigned& probeCalls() { static unsigned calls = 0; return calls; }
+inline std::string& probedServer() { static std::string server; return server; }   // "host:port" of the last probe
+inline unsigned& tlsRxUsed() { static unsigned rx = 0; return rx; }                 // receive buffer of the last TLS client
 namespace BearSSL {
 class WiFiClientSecure {
  public:
-  static bool probeMaxFragmentLength(const char*, unsigned, unsigned) { ++probeCalls(); return probeSupportsMfln(); }
+  static bool probeMaxFragmentLength(const String& host, uint16_t port, uint16_t) {
+    ++probeCalls(); probedServer() = host + ":" + std::to_string(port); return probeSupportsMfln();
+  }
 };
 }
-inline SecureClient* platformMakeSecureClient(unsigned, TlsSession*) { return new SecureClient; }
+inline SecureClient* platformMakeSecureClient(unsigned rx, TlsSession*) { tlsRxUsed() = rx; return new SecureClient; }
 inline unsigned platformMaxFreeBlock() { return ESP.maxBlock; }
 #define HTTP_CODE_OK 200
 #define HTTPC_ERROR_ENCODING -9
