@@ -82,4 +82,30 @@ for (const [fn,base] of [['parseWebhook','webhook'],['parseYahoo','yahoo'],
  assert.ok(body.includes(base+'Filter(filter);')&&body.includes('return '+base+'Apply(s, d, doc);'),fn+' calls its helpers');
  assert.ok(body.split('\n').length<=10,fn+' holds nothing but the parse');
 }
+// Dashboard is opt-in and uses the same boolean list for load and save.
+assert.match(html, /id="dashboard" type="checkbox"/);
+assert.match(html, /var T_BOOL=\[[^\]]*'dashboard'/);
+assert.ok(html.includes('T_BOOL.forEach(function(k){sc(k,t[k])})'));
+assert.ok(html.includes('T_BOOL.forEach(function(k){t[k]=gc(k)})'));
+assert.ok(mode.includes('s.ticker.dashboard ? dashboardPages(n) : n'));
+// Exercise the page arithmetic from the display code, including a partial last page.
+const rows = Number(mode.match(/DASHBOARD_ROWS = (\d+);/)[1]);
+const page = name => {
+ const body = fn(mode, 'static uint8_t '+name+'(');
+ const expr = body.match(/return ([^;]+);/)[1].replace('(uint8_t)', '');
+ return vars => Math.trunc(vm.runInNewContext(expr, {DASHBOARD_ROWS:rows, ...vars}));
+};
+const pages = page('dashboardPages'), end = page('dashboardEnd');
+assert.equal(rows, 6);
+for (let n=0; n<=8; ++n) {
+ assert.equal(pages({n}), Math.ceil(n/6));
+ const seen=[];
+ for (let i=0;i<pages({n});++i) {
+  const first=i*rows, last=end({first,count:n});
+  assert.ok(last<=n && last-first<=rows);
+  for(let j=first;j<last;++j) seen.push(j);
+ }
+ assert.deepEqual(seen,Array.from({length:n},(_,i)=>i));
+}
+assert.ok(mode.includes('stockDisplayChange(d, s.ticker, chg, pct)'));
 console.log('ticker wiring: all passed');

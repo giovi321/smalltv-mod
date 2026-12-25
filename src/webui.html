@@ -299,6 +299,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
     <option value="true">Red up / Green down</option></select>
   </div>
   <div class="card"><h2>What to show</h2>
+   <div class="chk"><input id="dashboard" type="checkbox"><label for="dashboard">Multi-ticker dashboard (6 per page)</label></div>
    <div class="chk"><input id="showName" type="checkbox"><label>Name / symbol</label></div>
    <div class="chk"><input id="showPrice" type="checkbox"><label>Price</label></div>
    <div class="chk"><input id="showChange" type="checkbox"><label>Change &amp; % change</label></div>
@@ -612,7 +613,7 @@ document.querySelectorAll('nav button').forEach(function(b){b.onclick=function()
 // field groups by their location in the nested config
 var T_TEXT=['webhookUrl','range'];                   // ticker strings
 var T_NUM=['rotateSec','pollSec','points'];          // ticker numbers
-var T_BOOL=['showName','showPrice','showChange','showChart','showRangeLabel','showUpdatedAgo','showPageDots','showPortfolio'];
+var T_BOOL=['dashboard','showName','showPrice','showChange','showChart','showRangeLabel','showUpdatedAgo','showPageDots','showPortfolio'];
 
 // IANA -> POSIX TZ. The device stores/uses the POSIX rule; this map lives in the
 // browser so the firmware carries no tz database (same idea as the cash finder).
