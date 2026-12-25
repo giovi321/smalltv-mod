@@ -27,6 +27,7 @@ class TickerMode : public DisplayMode {
   uint32_t tryMs_ = 0;              // when stocksInit() last tried to take the price block
   uint32_t renderedLastOk_ = 0xFFFFFFFF;
   uint8_t  renderedError_ = 0;  // one error bit per visible ticker
+  bool     dashboardVisible_ = false;
   bool     needRender_ = true;
 };
 

@@ -218,21 +218,27 @@ static void drawMarketText(Arduino_GFX* gfx, const char* text, int x, int y,
   }
 }
 
-static void drawDashboard(const Settings& s, uint8_t pageIndex, uint8_t pageCount) {
+static uint8_t dashboardFlags(const StockData& d) {
+  return (d.valid ? 1 : 0) | (d.error ? 2 : 0) | (d.lowHeap ? 4 : 0);
+}
+
+static void drawDashboard(const Settings& s, uint8_t pageIndex, uint8_t pageCount,
+                          bool fullPage = true, uint8_t dirty = 0) {
   Arduino_GFX* gfx = gfxDev();
   if (!gfx) return;
-  gfx->fillScreen(C_BLACK);
-
   uint16_t upC   = s.ticker.colorInverted ? C_RED : C_GREEN;
   uint16_t downC = s.ticker.colorInverted ? C_GREEN : C_RED;
 
-  // Header and page dots.
-  gfxDrawCentered("MARKETS", 5, 3, C_WHITE);
-  if (s.ticker.showPageDots && pageCount > 1) {
-    int total = pageCount * 10 - 4;
-    int x0 = (TFT_WIDTH - total) / 2;
-    for (uint8_t i = 0; i < pageCount; i++)
-      gfx->fillCircle(x0 + i * 10 + 2, 28, 2, i == pageIndex ? C_WHITE : C_DGRAY);
+  if (fullPage) {
+    gfx->fillScreen(C_BLACK);
+    // Header and page dots.
+    gfxDrawCentered("MARKETS", 5, 3, C_WHITE);
+    if (s.ticker.showPageDots && pageCount > 1) {
+      int total = pageCount * 10 - 4;
+      int x0 = (TFT_WIDTH - total) / 2;
+      for (uint8_t i = 0; i < pageCount; i++)
+        gfx->fillCircle(x0 + i * 10 + 2, 28, 2, i == pageIndex ? C_WHITE : C_DGRAY);
+    }
   }
 
   const uint8_t first = pageIndex * DASHBOARD_ROWS;
@@ -241,8 +247,10 @@ static void drawDashboard(const Settings& s, uint8_t pageIndex, uint8_t pageCoun
   const int rowH = 30;
 
   for (uint8_t i = first; i < last; i++) {
+    if (!fullPage && !(dirty & (1U << (i - first)))) continue;
     const StockData& d = stockAt(i);
     int y = rowY + (i - first) * rowH;
+    if (!fullPage) gfx->fillRect(0, y, TFT_WIDTH, rowH, C_BLACK);
 
     // Symbol/name: keep this column readable and prevent long names from
     // colliding with the price column.
@@ -261,7 +269,7 @@ static void drawDashboard(const Settings& s, uint8_t pageIndex, uint8_t pageCoun
     gfx->print(nm);
 
     if (!d.valid) {
-      const char* st = d.error ? "ERR" : "...";
+      const char* st = d.error ? (d.lowHeap ? "mem" : "ERR") : "...";
       gfx->setTextSize(1);
       gfx->setTextColor(d.error ? C_RED : C_GRAY);
       gfx->setCursor(TFT_WIDTH - gfxTextW(st, 1) - 4, y + 4);
@@ -308,16 +316,6 @@ static void drawDashboard(const Settings& s, uint8_t pageIndex, uint8_t pageCoun
     // Subtle row divider, except after the last visible row.
     if (i + 1 < last)
       gfx->drawFastHLine(4, y + 22, TFT_WIDTH - 8, C_DGRAY);
-  }
-
-  // Page indicator as text only when there is more than one page.
-  if (pageCount > 1) {
-    char pg[8];
-    snprintf(pg, sizeof(pg), "%u/%u", pageIndex + 1, pageCount);
-    gfx->setTextSize(1);
-    gfx->setTextColor(C_GRAY);
-    gfx->setCursor(TFT_WIDTH - gfxTextW(pg, 1) - 4, 225);
-    gfx->print(pg);
   }
 }
 
@@ -452,12 +450,12 @@ void TickerMode::invalidate(const Settings& s) {
   stocksInit(s);
   tryMs_ = millis();
   stocksForceRefresh();
-  curPage_ = 0;
   renderedLastOk_ = 0xFFFFFFFF;
   needRender_ = true;
 }
 
 void TickerMode::render(const Settings& s) {
+  dashboardVisible_ = false;
   uint8_t n = stocksCount();
   if (n == 0) {
     const char* why = stocksProblem();   // in use but no price block: "ticker: no memory"
@@ -477,8 +475,10 @@ void TickerMode::render(const Settings& s) {
   uint8_t pages = marketPages + (hasPortfolioPage(s) ? 1 : 0);
   if (curPage_ >= pages) curPage_ = 0;
   if (curPage_ >= marketPages) drawPortfolio(curPage_, pages, s);
-  else if (s.ticker.dashboard) drawDashboard(s, curPage_, marketPages);
-  else drawStock(stockAt(curPage_), curPage_, pages, s);
+  else if (s.ticker.dashboard) {
+    drawDashboard(s, curPage_, pages);
+    dashboardVisible_ = true;
+  } else drawStock(stockAt(curPage_), curPage_, pages, s);
 }
 
 void TickerMode::service(const Settings& s) {
@@ -493,11 +493,23 @@ void TickerMode::service(const Settings& s) {
     if (!stocksProblem()) needRender_ = true;
   }
 
-  stocksService(s);
+  const uint8_t n = stocksCount();
+  const uint8_t marketPages = s.ticker.dashboard ? dashboardPages(n) : n;
+  const uint8_t pages = marketPages + (hasPortfolioPage(s) ? 1 : 0);
 
-  uint8_t n = stocksCount();
-  uint8_t marketPages = s.ticker.dashboard ? dashboardPages(n) : n;
-  uint8_t pages = marketPages + (hasPortfolioPage(s) ? 1 : 0);
+  // Snapshot only the visible rows around the synchronous fetch. No second
+  // quote cache, and never paint over an error message or a different page.
+  const bool track = !needRender_ && dashboardVisible_ && curPage_ < marketPages;
+  const uint8_t first = curPage_ * DASHBOARD_ROWS;
+  const uint8_t end = track ? dashboardEnd(first, n) : first;
+  uint32_t before[DASHBOARD_ROWS];
+  uint8_t flags[DASHBOARD_ROWS];
+  for (uint8_t i = first; i < end; ++i) {
+    const StockData& d = stockAt(i);
+    before[i - first] = d.lastOkMs;
+    flags[i - first] = dashboardFlags(d);
+  }
+  stocksService(s);
 
   // Rotate to the next page (symbols, then the portfolio summary)
   if (pages > 1 && millis() - lastRotate_ >= (uint32_t)s.ticker.rotateSec * 1000UL) {
@@ -506,12 +518,21 @@ void TickerMode::service(const Settings& s) {
     needRender_ = true;
   }
 
-  // Watch only visible rows. The portfolio depends on the whole list.
-  if (n > 0) {
+  if (s.ticker.dashboard && curPage_ < marketPages) {
+    if (track && !needRender_) {
+      uint8_t dirty = 0;
+      for (uint8_t i = first; i < end; ++i) {
+        const StockData& d = stockAt(i);
+        if (before[i - first] != d.lastOkMs || flags[i - first] != dashboardFlags(d))
+          dirty |= uint8_t(1U << (i - first));
+      }
+      if (dirty) drawDashboard(s, curPage_, pages, false, dirty);
+    }
+  } else if (n > 0) {
+    // The portfolio depends on the whole list.
     const bool portfolio = curPage_ >= marketPages;
-    const uint8_t rows = s.ticker.dashboard ? DASHBOARD_ROWS : 1;
-    const uint8_t first = portfolio ? 0 : curPage_ * rows;
-    const uint8_t last = portfolio ? n : (s.ticker.dashboard ? dashboardEnd(first, n) : first + 1);
+    const uint8_t first = portfolio ? 0 : curPage_;
+    const uint8_t last = portfolio ? n : first + 1;
     uint32_t stamp = 0;
     uint8_t errors = 0;
     for (uint8_t i = first; i < last; ++i) {
