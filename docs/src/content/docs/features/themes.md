@@ -276,6 +276,9 @@ weather replies, but not a source with eight fields and long paths, or a field
 that names a long string or a list. The reply's root must be a JSON object or
 a list: anything else (`"x"`, `42`, an error page) is refused and the source
 keeps its old values. Firmware before v3.8.0 accepted such a reply, with every field showing `--`.
+On the ESP32 boards an HTTPS source needs about 58 KB of free heap and a
+17,000-byte block when its fetch starts, because the TLS library takes about
+50 KB during the fetch; below that the fetch is refused, not started.
 `/api/status` reports `fetchRefused` (fetches refused for memory since boot,
 on every board) and `fetchLast` (`ok`, `refused`, `failed`, `nolocation` or `noconsent`) once a fetch has
 ended.

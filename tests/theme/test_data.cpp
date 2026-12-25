@@ -1342,6 +1342,12 @@ static void testFetchWiring(const char* clientFile) {
   assert(esp32Start != std::string::npos);
   const std::string esp32 = code.substr(esp32Start);
   assert(esp32.find("if (ESP.getFreeHeap() < StackBytes + 18000) {\n    noteFetch(Outcome::Refused);\n    return false;\n  }") != std::string::npos);
+  // #264: an HTTPS source needs the measured heap and mbedTLS's receive block before the task starts,
+  // and the refusal is counted like the others.
+  const size_t httpsGate = esp32.find("if (request->source.url.rfind(\"https://\", 0) == 0 &&\n      (ESP.getFreeHeap() < HttpsFreeHeap || platformMaxFreeBlock() < HttpsLargestBlock)) {\n    noteFetch(Outcome::Refused);\n    return false;\n  }");
+  assert(httpsGate != std::string::npos && httpsGate < esp32.find("xTaskCreate("));
+  assert(code.find("constexpr uint32_t HttpsFreeHeap = 58000;") != std::string::npos);
+  assert(code.find("constexpr uint32_t HttpsLargestBlock = 17000;") != std::string::npos);
   // themeFetchRoom(extra) is the same gate with `extra` bytes taken, built from the same limits, on both chips:
   // ThemeMode asks it before the fill of a "location" URL, which the gate above would not see.
   assert(code.find("bool themeFetchRoom(uint32_t extra) {\n  return ESP.getFreeHeap() >= smalltv::FetchFreeHeap + extra && platformMaxFreeBlock() >= smalltv::FetchLargestBlock + extra;\n}") != std::string::npos);

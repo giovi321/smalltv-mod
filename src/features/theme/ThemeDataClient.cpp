@@ -194,12 +194,25 @@ bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
 }
 #else
 constexpr uint32_t StackBytes = 8192;   // the stack of the fetch task
+// An HTTPS fetch on an SDC2 (ESP32-C2) left 10,756 B of 61 KB free at its low
+// point, so it needs about 50 KB with the task's stack; one started with 51 KB
+// free restarted the board (#264). 50 KB plus 8 KB of margin, and one block
+// for mbedTLS's 16 KB receive buffer with its header.
+constexpr uint32_t HttpsFreeHeap = 58000;
+constexpr uint32_t HttpsLargestBlock = 17000;
 // The gate of startThemeDataFetch below, with `extra` more bytes taken.
 bool themeFetchRoom(uint32_t extra) { return ESP.getFreeHeap() >= StackBytes + 18000 + extra; }
 bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
   // Short of heap, or of what the task needs, the fetch is refused and
   // counted, like on the ESP8266 (fetchRefused in /api/status).
   if (ESP.getFreeHeap() < StackBytes + 18000) {
+    noteFetch(Outcome::Refused);
+    return false;
+  }
+  // HTTPS takes far more here (mbedTLS and its 16 KB receive buffer): refuse
+  // below what a working fetch was seen to need, rather than restart (#264).
+  if (request->source.url.rfind("https://", 0) == 0 &&
+      (ESP.getFreeHeap() < HttpsFreeHeap || platformMaxFreeBlock() < HttpsLargestBlock)) {
     noteFetch(Outcome::Refused);
     return false;
   }
