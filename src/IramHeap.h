@@ -9,14 +9,15 @@
 //
 // The core would make all of it a second heap at start, and its BearSSL
 // client puts every TLS record buffer there first (WiFiClientSecureCtx::
-// _alloc_iobuf). With those buffers there, two boards leaked data RAM and
-// ended with every cash.ch fetch failing (#280). So IramHeap.cpp replaces the
-// core's start: there is no second heap until haBoot() asks for one with
-// iramHeapBegin(), and then it is IRAM_HEAP_SIZE bytes, room for the Home
-// Assistant store and the MQTT client and nothing else. What is left free
-// after those two is too small for any record buffer, so BearSSL's attempt
-// there fails and its buffers stay in data RAM, as on the lean image. The rest
-// of the 20 KB stays unused; nothing else in the core asks for it.
+// _alloc_iobuf). With no Home Assistant store in it, the whole 20 KB is
+// BearSSL's, which is the layout two lean boards leaked data RAM with (#280).
+// So IramHeap.cpp replaces the core's start: there is no second heap until
+// haBoot() asks for one with iramHeapBegin(), and then it is all of it, the
+// store and the MQTT client first. What they leave (about 12 KB) takes
+// BearSSL's record buffers, which keeps them out of data RAM: that is the
+// layout of the 24 h run, where the largest data RAM block stayed near 23 KB
+// and cash.ch could fetch. Without Home Assistant there is none, as on lean.
+// IRAM_HEAP_SIZE below is the least the two need.
 //
 // malloc and new still take from data RAM. Only an allocation made inside an
 // iramFirst() call below goes to the second heap, and falls back to data RAM
@@ -32,7 +33,7 @@
 // to the Wi-Fi SDK, and no per-pixel or per-frame data.
 //
 // Without the build option (ESP32 images, host tests, the loader, lean)
-// iramFirst() is a plain call, iramHeapBegin() and iramHeapClose() do nothing
+// iramFirst() is a plain call, iramHeapBegin() does nothing
 // and the readings are 0. With it, the readings are 0 until iramHeapBegin().
 #pragma once
 #include <stdint.h>
@@ -58,19 +59,13 @@ constexpr size_t IRAM_SPARE_BLOCKS = IRAM_FIT_MARGIN / 8 + 8;
 constexpr size_t IRAM_HEAP_BLOCKS = 2 + iramBlocks(IRAM_HA_STORE_BYTES) +
                                     iramBlocks(IRAM_MQTT_BYTES) +
                                     iramBlocks(IRAM_MQTT_BUF_BYTES) + IRAM_SPARE_BLOCKS;
-constexpr size_t IRAM_HEAP_SIZE = IRAM_HEAP_BLOCKS * 8;   // 7,512 B
-
-// The smallest record buffer BearSSL ever asks for: setBufferSizes() raises
-// every size to at least 512 and adds 85 (send) or 325 (receive).
-constexpr size_t IRAM_TLS_MIN_BUF = 512 + 85;
+constexpr size_t IRAM_HEAP_SIZE = IRAM_HEAP_BLOCKS * 8;   // 7,512 B, the least the two need
 
 static_assert((IRAM_HEAP_BLOCKS - 2) * 8 >= IRAM_HA_STORE_BYTES + IRAM_FIT_MARGIN,
               "the second heap must take the Home Assistant store through iramFirst()");
 static_assert((IRAM_HEAP_BLOCKS - 2 - iramBlocks(IRAM_HA_STORE_BYTES)) * 8 >=
                   IRAM_MQTT_BYTES + IRAM_MQTT_BUF_BYTES + IRAM_FIT_MARGIN,
               "after the store, the second heap must take the MQTT client through iramFirst()");
-static_assert(IRAM_SPARE_BLOCKS < iramBlocks(IRAM_TLS_MIN_BUF),
-              "what is left must be too small for a BearSSL record buffer");
 
 #if defined(MMU_IRAM_HEAP) && !defined(SMALLTV_NO_IRAM_HEAP)
 #include <Arduino.h>
@@ -91,19 +86,14 @@ inline uint32_t iramMaxFreeBlock() {
   return ESP.getMaxFreeBlockSize();
 }
 
-// Makes the second heap, IRAM_HEAP_SIZE bytes (IramHeap.cpp). Once per boot,
-// before the first TLS connection; a second call does nothing.
+// Makes the second heap from all the free instruction RAM (IramHeap.cpp).
+// Once per boot, before the first TLS connection; a second call does nothing.
 void iramHeapBegin();
-// Takes whatever is still free in the second heap and large enough for a
-// BearSSL record buffer, for good: after a failed or partial allocation the
-// space would otherwise go to TLS. Nothing is taken when both objects are in.
-void iramHeapClose();
 #else
 #define SMALLTV_IRAM_HEAP 0
 inline uint32_t iramFreeHeap() { return 0; }
 inline uint32_t iramMaxFreeBlock() { return 0; }
 inline void iramHeapBegin() {}
-inline void iramHeapClose() {}
 #endif
 
 // Runs `make` (a callable that allocates with the nothrow forms and returns a

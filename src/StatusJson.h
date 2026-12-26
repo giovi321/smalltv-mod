@@ -285,8 +285,7 @@ template <class Out> void writeStatusLows(Out& out, uint16_t heap, uint16_t blk)
 
 // `,"iramHeap":N,"iramBlk":N`: the free bytes and the largest block of the
 // ESP8266's second heap (IramHeap.h). Left out on an image without one, and
-// when the boot made none because Home Assistant is off (`heap` 0: a second
-// heap that exists keeps its spare blocks free). `heap` and `maxblk` above stay the data
+// when the boot made none because Home Assistant is off (`heap` 0). `heap` and `maxblk` above stay the data
 // RAM heap, which is what the TLS gate counts.
 template <class Out> void writeStatusIram(Out& out, uint32_t heap, uint32_t blk) {
   if (!heap) return;
