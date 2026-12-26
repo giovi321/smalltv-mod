@@ -312,6 +312,11 @@ jobs:
       - name: Test touch button
         run: sh tests/button/run.sh
 
+      # The carousel: which page is shown, when it moves on, and what the button
+      # and a notification do to it. Needs ArduinoJson from .pio/libdeps.
+      - name: Test carousel
+        run: sh tests/carousel/run.sh
+
       # Long texts on the message screen are wrapped at spaces (20 characters
       # a line at text size 2), never cut off at the edge of the display.
       - name: Test wrapping of screen messages

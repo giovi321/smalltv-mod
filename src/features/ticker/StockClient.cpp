@@ -29,7 +29,7 @@ static uint8_t  g_fetchIdx = 0;
 // The ticker is in use when it is the mode, or ticked in the carousel. A saved
 // mode that is not compiled in counts too: main.cpp's activeMode() runs the
 // first compiled mode, the ticker, for it. So does a carousel with no page
-// ticked: carouselNext() then stays on the first page, the ticker, and
+// ticked: it then stays on the first page, the ticker, and
 // activeMode() returns it.
 static bool stocksWanted(const Settings& s) {
   if (s.mode == MODE_STOCKS) return true;

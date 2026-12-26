@@ -18,6 +18,7 @@
 #include "WebPortal.h"
 #include "OtaUpdate.h"
 #include "Mode.h"
+#include "Carousel.h"
 #include "Clock.h"
 #include "SunTimes.h"
 #include "WgClient.h"
@@ -83,62 +84,11 @@ static DisplayMode* kModes[] = {
 static const size_t kModeCount = sizeof(kModes) / sizeof(kModes[0]);
 
 // ---- carousel -------------------------------------------------------------
-// MODE_CAROUSEL rotates through the ticked features. Switches call wake() on
-// the incoming mode: repaint from cached data, no refetch.
-static size_t   g_carIdx = 0;
-static uint32_t g_carSwitch = 0;
-static bool     g_carPaused = false;   // button paused the auto-rotation (stays put)
-
-static bool carouselHas(const Settings& s, const DisplayMode* m) {
-  switch (m->modeConst()) {
-    case MODE_STOCKS: return s.carouselTicker;
-    case MODE_USAGE:  return s.carouselUsage;
-    case MODE_RADAR:  return s.carouselRadar;
-#if WITH_RAIN
-    case MODE_RAIN:   return s.carouselRain;
-#endif
-#if WITH_CALENDAR
-    case MODE_CALENDAR: return s.carouselCalendar;
-#endif
-#if WITH_HA
-    case MODE_HA:     return s.carouselHa;
-#endif
-#if WITH_THEME
-    case MODE_THEME:  return s.carouselTheme;
-#endif
-    default:          return true;
-  }
-}
-
-// Advance g_carIdx to the next ticked mode (stays put if none other is ticked).
-static void carouselNext(const Settings& s) {
-  for (size_t hop = 1; hop <= kModeCount; hop++) {
-    size_t cand = (g_carIdx + hop) % kModeCount;
-    if (!carouselHas(s, kModes[cand])) continue;
-    if (cand != g_carIdx) {
-      // The outgoing mode stops being serviced: let it give back what its
-      // next service() call can rebuild (the rain mode's city cache),
-      // so the incoming mode has the heap for its own fetch (TLS).
-      kModes[g_carIdx]->freeForRequest();
-      g_carIdx = cand;
-      kModes[cand]->wake(s);
-    }
-    return;
-  }
-}
+// MODE_CAROUSEL rotates through the ticked features. The rules are in Carousel.h.
+static smalltv::Carousel g_carousel(kModes, kModeCount);
 
 static DisplayMode* activeMode(const Settings& s) {
-  if (s.mode == MODE_CAROUSEL && kModeCount > 0) {
-    if (g_carSwitch == 0) g_carSwitch = millis();
-    if (!carouselHas(s, kModes[g_carIdx])) carouselNext(s);   // settings changed
-    bool dwellExpired = millis() - g_carSwitch >= (uint32_t)s.carouselSec * 1000UL;
-    if (g_carPaused) dwellExpired = false;   // button froze the rotation on the current page
-    if (dwellExpired) {
-      g_carSwitch = millis();
-      carouselNext(s);
-    }
-    return kModes[g_carIdx];
-  }
+  if (s.mode == MODE_CAROUSEL && kModeCount > 0) return g_carousel.service(s, millis());
   for (size_t i = 0; i < kModeCount; i++)
     if (kModes[i]->modeConst() == s.mode) return kModes[i];
   return kModeCount ? kModes[0] : nullptr;   // fall back to the first compiled mode
@@ -155,12 +105,12 @@ bool appModeCompiled(uint8_t mode) {
 }
 
 // True when at least one compiled-in mode is ticked in the carousel. When none
-// is, carouselNext() stays on the page it is on (the first one, the ticker, at
+// is, the carousel stays on the page it is on (the first one, the ticker, at
 // boot) and activeMode() returns it, so the ticker asks this to count that as
 // "in use" too (#216).
 bool appCarouselHasPage(const Settings& s) {
   for (size_t i = 0; i < kModeCount; i++)
-    if (carouselHas(s, kModes[i])) return true;
+    if (smalltv::carouselHas(s, kModes[i])) return true;
   return false;
 }
 
@@ -249,13 +199,9 @@ static void buttonAckNotify() {
 }
 
 static void buttonGoHome() {
-  g_carPaused = false;                 // resume normal rotation
+  g_carousel.resume();                 // back to the normal rotation
   if (g_settings.mode == MODE_CAROUSEL && kModeCount > 0) {
-    if (g_carIdx != 0) kModes[g_carIdx]->freeForRequest();   // outgoing page, as in carouselNext()
-    g_carIdx = 0;
-    g_carSwitch = millis();
-    if (!carouselHas(g_settings, kModes[0])) carouselNext(g_settings);  // 0 not ticked -> first ticked
-    else kModes[0]->wake(g_settings);
+    g_carousel.home(g_settings, millis());
   } else {
     DisplayMode* m = activeMode(g_settings);
     if (m) m->invalidate(g_settings);
@@ -268,9 +214,7 @@ static void buttonNext() {
   if (g_settings.mode == MODE_HA) { g_haMode.nextPage(); return; }
 #endif
   if (g_settings.mode != MODE_CAROUSEL || kModeCount == 0) return;
-  g_carPaused = true;                  // manual navigation stops the auto-rotation
-  g_carSwitch = millis();
-  carouselNext(g_settings);            // advance + wake the incoming mode
+  g_carousel.step(g_settings, millis());   // advance, and stop the auto-rotation
 }
 
 static void buttonAction(uint8_t act) {
@@ -580,7 +524,7 @@ void loop() {
     if (!wasNotifying) {
       // Read the current page without activeMode(), which may rotate the carousel.
       if (g_settings.mode == MODE_CAROUSEL) {
-        if (g_carIdx < kModeCount) kModes[g_carIdx]->freeForRequest();
+        g_carousel.release();
       } else {
         for (size_t i = 0; i < kModeCount; i++)
           if (kModes[i]->modeConst() == g_settings.mode) kModes[i]->freeForRequest();
@@ -594,7 +538,7 @@ void loop() {
   bool restore = wasNotifying;
   if (wasNotifying) {
     wasNotifying = false;
-    if (g_carSwitch) g_carSwitch += g_notifyMode.heldMs();
+    g_carousel.credit(g_notifyMode.heldMs());
   }
 #else
   const bool restore = false;

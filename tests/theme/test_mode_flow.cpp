@@ -506,7 +506,7 @@ static void carouselCycle() {
   frames(5000);                                   // the theme's page is on screen
   ESP.freeHeap = 6000;                            // the next page needs the heap
   ESP.maxBlock = 2000;
-  g_themeMode.freeForRequest();                   // main.cpp's carouselNext() on the outgoing page
+  g_themeMode.freeForRequest();                   // Carousel.h's next() on the outgoing page
 }
 static void testAShortCarouselDwellStillPasses() {
   reset(MODE_CAROUSEL, Heavy);
