@@ -4,9 +4,20 @@
 #include "Platform.h"
 #include "config.h"
 #include "CrashRecord.h"
+#include "LoopWatch.h"
+
+// ---- common: loop watch ----------------------------------------------------
+volatile uint8_t g_loopStage = LOOP_STAGE_NONE, g_loopStageMode = 0;
+static LoopWatch s_watch;
+static LowHeapWatch s_lowHeap;
+static bool (*s_watchBusy)() = nullptr;
+void platformLoopBeat() { s_watch.beat(millis()); }
+void platformLoopExtend(uint32_t ms) { s_watch.extend(millis(), ms); }
 
 #if defined(SMALLTV_FAMILY_ESP32)
 #include <esp_sntp.h>
+#include <esp_attr.h>
+#include <esp_timer.h>
 
 static void (*s_syncCb)() = nullptr;
 static void sntpSyncNotify(struct timeval*) { if (s_syncCb) s_syncCb(); }
@@ -16,11 +27,78 @@ void platformOnTimeSync(void (*cb)()) {
   sntp_set_time_sync_notification_cb(sntpSyncNotify);
 }
 
-// No crash record on the ESP32 targets (the core exposes no exception PC).
+// The ESP32 targets keep the crash records of the loop watch only: a stalled
+// loop and low memory (LoopWatch.h). The core exposes no exception PC, so the
+// other resets are told by the reset reason alone. The record is the ESP8266's layout, in .noinit memory: a software
+// restart leaves it, a power-on fills it with noise that fails the check.
+static __NOINIT_ATTR CrashRtc s_rec;
+static bool crashValid() { return s_rec.magic == CRASH_MAGIC && s_rec.check == crashCheck(s_rec); }
+
 void platformCrashRecordBegin() {}
 void platformCrashLowsReset() {}
-bool platformCrashRecordGet(PlatformCrashRecord&) { return false; }
-void platformCrashRecordClear() {}
+bool platformCrashRecordGet(PlatformCrashRecord& out) {
+  if (!crashValid()) return false;
+  memset(&out, 0, sizeof(out));
+  strlcpy(out.reason, crashReasonLabel(s_rec.rstReason), sizeof(out.reason));
+  crashCopyFw(out.fw, sizeof(out.fw), s_rec);
+  out.uptimeS     = s_rec.uptimeS;
+  out.uptimeKnown = s_rec.uptimeKnown != 0;
+  out.stage       = uint8_t(s_rec.where);
+  out.stageMode   = uint8_t(s_rec.where >> 8);
+  out.hasDetail   = (s_rec.flags & CRASH_DETAIL) != 0;
+  if (out.hasDetail) {
+    out.heap     = s_rec.heapBlock & 0xFFFF;
+    out.hasBlock = crashBlockKnown(s_rec.heapBlock >> 16);
+    out.maxBlock = s_rec.heapBlock >> 16;
+  }
+  out.more        = s_rec.more;
+  return true;
+}
+void platformCrashRecordClear() { memset(&s_rec, 0, sizeof(s_rec)); }
+
+// The esp_timer task runs the checks whatever the loop task is doing. No
+// registers or trace: the loop task's stack is not reachable from here. A
+// low-memory record also has the free heap and the largest block (both under
+// 64 KB then, as the record keeps them); there is no sampler of the lows here.
+static void watchTick(void*) {
+  const uint32_t now = millis();
+  const bool busy = s_watchBusy && s_watchBusy();
+  uint8_t reason;
+  if (s_watch.stalled(now, busy)) reason = CRASH_RST_LOOP_STALL;
+  else if (s_lowHeap.low(now, ESP.getFreeHeap(), s_watch.armed(), busy)) reason = CRASH_RST_LOW_MEMORY;
+  else return;
+  CrashRtc r;
+  memset(&r, 0, sizeof(r));
+  r.magic       = CRASH_MAGIC;
+  r.rstReason   = reason;
+  r.uptimeS     = now / 1000;
+  r.uptimeKnown = 1;
+  r.where       = crashWhere(g_loopStage, g_loopStageMode);
+  r.more        = crashMoreAfter(crashValid(), s_rec.more);
+  if (reason == CRASH_RST_LOW_MEMORY) {
+    r.flags     = CRASH_DETAIL;
+    r.heapBlock = crashClamp16(ESP.getFreeHeap()) | crashBlockField(crashClamp16(ESP.getMaxAllocHeap())) << 16;
+  }
+  strlcpy(r.fw, FW_VERSION, sizeof(r.fw));
+  r.check = crashCheck(r);
+  s_rec = r;
+  Serial.println(reason == CRASH_RST_LOW_MEMORY ? "[watch] low memory, restarting" : "[watch] loop stalled, restarting");
+  esp_restart();   // task context: allowed, and does not return
+}
+
+void platformLoopWatchBegin(bool (*busy)()) {
+  s_watchBusy = busy;
+  s_watch.start(millis());
+  static esp_timer_handle_t timer = nullptr;
+  if (timer) return;
+  esp_timer_create_args_t args = {};
+  args.callback = watchTick;
+  args.dispatch_method = ESP_TIMER_TASK;
+  args.name = "loopwatch";
+  args.skip_unhandled_events = true;
+  if (esp_timer_create(&args, &timer) == ESP_OK)
+    esp_timer_start_periodic(timer, uint64_t(LOOP_WATCH_TICK_MS) * 1000);
+}
 
 #else  // ESP8266
 #include <coredecls.h>
@@ -119,10 +197,69 @@ extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint3
   crashFillHead(r, ri->reason, ri->exccause, ri->epc1, ri->excvaddr, millis() / 1000, ESP.getFreeHeap(),
                 uint32_t(umm_last_fail_alloc_size), uint32_t(umm_last_fail_alloc_addr),
                 s_lows.any() ? s_lows.heap() : 0, s_lows.any() ? s_lows.block() : 0, more);
+  r.where = crashWhere(g_loopStage, g_loopStageMode);
   strlcpy(r.fw, FW_VERSION, sizeof(r.fw));
   crashStore(r);
   crashSealBlock(r, ESP.getMaxFreeBlockSize());
   ESP.rtcUserMemoryWrite(CRASH_RTC_WORD, reinterpret_cast<uint32_t*>(&r), sizeof(r));
+}
+
+// ---- loop watch --------------------------------------------------------------
+// An os_timer runs in the SDK's own context, which gets the CPU whenever the
+// loop yields: a loop stuck in a call that still yields (the case the two
+// watchdogs miss, as they are fed by the yields) still lets it run. A loop
+// that never yields is the software watchdog's.
+//
+// Restart from here: ESP.restart() is system_restart() and then esp_suspend(),
+// which does nothing outside the loop's context (cont_can_suspend() is false
+// while the loop is suspended), so system_restart() is called by itself. It
+// only asks the SDK to restart once this callback has returned. If the chip is
+// still running at the next tick, ESP.reset() restarts it at once.
+static os_timer_t s_watchTimer;
+static bool s_watchFired = false;
+
+// The record, as the callback's: everything known without a fault, for a
+// stalled loop and for low memory alike. The loop is suspended in a yield, so
+// its stack from the saved pointer up shows where it waits; when it was on the
+// BearSSL stack the pointer is not in the loop's stack and the trace stays empty.
+static void crashRecordWatch(uint8_t reason) {
+  CrashRtc r;
+  const bool have = crashLoad(r);
+  const uint32_t more = crashMoreAfter(have, r.more);
+  memset(&r, 0, sizeof(r));
+  const uintptr_t sp = uintptr_t(g_pcont->sp_suspend);
+  const uintptr_t words = loopTraceWords(sp, uintptr_t(g_pcont->stack), uintptr_t(g_pcont->stack_end));
+  if (words) crashCollectTrace(reinterpret_cast<const uint32_t*>(sp), unsigned(words), r.trace);
+  crashFillHead(r, reason, 0, 0, 0, millis() / 1000, ESP.getFreeHeap(),
+                uint32_t(umm_last_fail_alloc_size), uint32_t(umm_last_fail_alloc_addr),
+                s_lows.any() ? s_lows.heap() : 0, s_lows.any() ? s_lows.block() : 0, more);
+  r.where = crashWhere(g_loopStage, g_loopStageMode);
+  strlcpy(r.fw, FW_VERSION, sizeof(r.fw));
+  crashSealBlock(r, ESP.getMaxFreeBlockSize());
+  crashStore(r);
+}
+
+static void watchTick(void*) {
+  if (s_watchFired) { ESP.reset(); return; }   // system_restart() has not taken in a tick
+  const uint32_t now = millis();
+  const bool busy = s_watchBusy && s_watchBusy();
+  uint8_t reason;
+  if (s_watch.stalled(now, busy)) reason = CRASH_RST_LOOP_STALL;
+  else if (s_lowHeap.low(now, ESP.getFreeHeap(), s_watch.armed(), busy)) reason = CRASH_RST_LOW_MEMORY;
+  else return;
+  s_watchFired = true;
+  crashRecordWatch(reason);
+  system_restart();
+}
+
+void platformLoopWatchBegin(bool (*busy)()) {
+  s_watchBusy = busy;
+  s_watch.start(millis());
+  static bool armed = false;
+  if (armed) return;
+  armed = true;
+  os_timer_setfn(&s_watchTimer, watchTick, nullptr);
+  os_timer_arm(&s_watchTimer, LOOP_WATCH_TICK_MS, true);
 }
 
 void platformCrashRecordBegin() {
@@ -182,6 +319,8 @@ bool platformCrashRecordGet(PlatformCrashRecord& out) {
     out.lowBlk   = r.low >> 16;
     for (unsigned i = 0; i < CRASH_TRACE_WORDS; i++) out.trace[i] = r.trace[i];
   }
+  out.stage     = uint8_t(r.where);
+  out.stageMode = uint8_t(r.where >> 8);
   out.more = r.more;
   return true;
 }

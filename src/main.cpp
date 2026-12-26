@@ -23,6 +23,7 @@
 #include "SunTimes.h"
 #include "WgClient.h"
 #include "TcpOrphans.h"
+#include "LoopWatch.h"
 #ifdef BTN_PIN
 #include "ButtonDebounce.h"
 #endif
@@ -427,13 +428,24 @@ void setup() {
     gfxStaInfo(netSSID().c_str(), netIP().c_str(), g_settings.hostname.c_str());
     delay(3500);
   }
+
+  // From here on, a loop() that makes no pass for 60 s outside an update or
+  // an upload restarts the device with a "Loop stalled" record (LoopWatch.h).
+  // Not earlier: the Wi-Fi connect and the boot update above may take longer.
+  platformLoopWatchBegin(webPortalBusy);
 }
 
 void loop() {
+  // The heartbeat of the loop watch, and the stage marks below for the crash
+  // record: a store each.
+  platformLoopBeat();
+  platformLoopStage(LOOP_STAGE_NET);
   netLoop();
+  platformLoopStage(LOOP_STAGE_WEB);
   webPortalLoop();
 
 #ifdef BTN_PIN
+  platformLoopStage(LOOP_STAGE_BUTTON);
   buttonService();
   // The network-info screen (a long-press action) holds for BTN_INFO_MS, then
   // the current mode repaints over it. Handled here so it works in AP mode too.
@@ -456,6 +468,7 @@ void loop() {
   // Before the safe-mode return on purpose: if the crash had nothing to do with
   // the tunnel, remote access survives it, and if it did, the three-strikes hold
   // stops the retries by itself.
+  platformLoopStage(LOOP_STAGE_WG);
   wgService(g_settings);
 
   if (g_safeMode) {
@@ -467,11 +480,13 @@ void loop() {
   // After the safe-mode return on purpose: a fault in here (e.g. a malformed
   // retained screen that re-arrives on every connect) must not boot-loop the
   // device past its own recovery page. Self-gates on WiFi STA + broker config.
+  platformLoopStage(LOOP_STAGE_MQTT);
   mqttLoop();
 #endif
 
   // Closed connections that got no answer and that lwIP would retransmit for
   // about 38 minutes, 1 KB each (#254, TcpOrphans.h).
+  platformLoopStage(LOOP_STAGE_TCP);
   tcpOrphansService();
 
   if (netMode() == NET_AP) {
@@ -497,10 +512,12 @@ void loop() {
 
   // Night-mode state machine (NTP-trust gate), then apply the effective brightness
   // (night override / auto-brightness / manual level).
+  platformLoopStage(LOOP_STAGE_CLOCK);
   clockService(g_settings);
   appApplyBrightness();
 
 #if WITH_THEME
+  platformLoopStage(LOOP_STAGE_THEME_SAVE);
   // The settings saves that ThemeMode::service() only asks for, made here at
   // the top of the loop, not under service()'s frame (a save is deep: LittleFS).
   // Above the notification block on purpose: an overlay must not delay them.
@@ -531,6 +548,7 @@ void loop() {
       }
     }
     wasNotifying = true;
+    platformLoopStage(LOOP_STAGE_NOTIFY);
     g_notifyMode.service(g_settings);
     delay(5);
     return;
@@ -546,9 +564,11 @@ void loop() {
 
   DisplayMode* m = activeMode(g_settings);
   if (m) {
+    platformLoopStage(LOOP_STAGE_MODE, m->modeConst());
     if (restore) m->wake(g_settings);
     m->service(g_settings);
   }
 
+  platformLoopStage(LOOP_STAGE_IDLE);
   delay(5);
 }
