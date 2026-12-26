@@ -170,9 +170,17 @@ The 60 seconds are not counted while the device starts (the WiFi connection and 
 
 The record has no fault registers. Its `stage` names the part of the loop that was running: `net` (WiFi), `web` (a web request or the GitHub update), `button`, `wireguard`, `mqtt`, `tcp`, `clock`, `theme save`, `notify`, `mode` or `idle`. With `mode`, the key `mode` gives the screen whose fetch or drawing was running: 0 ticker, 1 usage, 2 radar, 5 Home Assistant, 6 theme, 7 rain, 8 calendar. On the ESP8266 the record also has the keys listed above, and its `trace` comes from the stack where the loop waited. The trace is empty when the loop waited inside the TLS code, which runs on a stack of its own.
 
-The ESP32 models keep only this kind of record, with `reason`, `fw`, `uptime`, `stage` and `more`. It survives a restart but not unplugging.
+The ESP32 models keep only this record and the one below, with `reason`, `fw`, `uptime`, `stage` and `more`. It survives a restart but not unplugging.
 
 After this restart the device starts normally, not on the CRASH screen. If the line comes back, open an issue and include it.
+
+## The Status tab shows "Low memory"
+
+From v3.26.0 the device also restarts when its free memory has stayed under 4,096 bytes for 120 seconds. Each check, every 5 seconds, must find it under that floor: one check at or over it starts the 120 seconds again. On the ESP8266 a device short of memory for that long refuses every HTTPS fetch, cannot open the web page, and in the end crashes inside the WiFi code, while it still answers ping. The restart frees the memory and writes a **Last crash** record with the reason `Low memory`.
+
+The check does not run while the device starts, while a firmware, theme or rain map upload runs, or while a GitHub update check or update runs, because those take memory for a while. The count starts again when they end.
+
+The record has no fault registers. It has `heap` and `maxBlock` at the restart, and `stage` and `mode` as described above. On the ESP8266 it also has `lowHeap`, `lowBlk`, `failSize` and `failAddr` and a `trace`; the ESP32 models keep no lows. A record that comes back after hours of uptime points at memory that is taken and never given back: open an issue with the line, the firmware image (standard or lean) and the screens in use.
 
 ## The screen flickers at low brightness
 

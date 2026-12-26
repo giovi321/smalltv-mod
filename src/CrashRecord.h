@@ -12,6 +12,7 @@ enum CrashReasonCode : uint8_t {
   CRASH_RST_WDT         = 1,    // hardware watchdog
   CRASH_RST_EXCEPTION   = 2,
   CRASH_RST_SOFT_WDT    = 3,
+  CRASH_RST_LOW_MEMORY  = 251,  // ours: free heap under LOW_HEAP_FLOOR for LOW_HEAP_MS (LoopWatch.h)
   CRASH_RST_LOOP_STALL  = 252,  // ours: loop() made no pass for LOOP_STALL_MS (LoopWatch.h)
   CRASH_RST_STACK_SMASH = 253,  // core: stack smashing detected
   CRASH_RST_SW_EXC      = 254,  // core: abort(), panic(), out of memory
@@ -220,16 +221,19 @@ static inline const char* crashReasonLabel(uint8_t reason) {
     case CRASH_RST_SW_EXC:      return "Abort/out of memory";
     case CRASH_RST_STACK_SMASH: return "Stack overflow";
     case CRASH_RST_LOOP_STALL:  return "Loop stalled";
+    case CRASH_RST_LOW_MEMORY:  return "Low memory";
     default:                    return "Unknown";
   }
 }
 
 // The core zeroes rst_info before it calls custom_crash_callback() for an
 // abort and for a stack smash, so there is no exccause, epc1 or excvaddr to
-// report for them: showing 0x0 would read as a real fault at address 0. A
-// stalled loop is no fault and has none either.
+// report for them: showing 0x0 would read as a real fault at address 0. The
+// two restarts of the loop watch (a stalled loop, low memory) are no fault
+// and have none either.
 static inline bool crashHasRegisters(uint8_t reason) {
-  return reason != CRASH_RST_SW_EXC && reason != CRASH_RST_STACK_SMASH && reason != CRASH_RST_LOOP_STALL;
+  return reason != CRASH_RST_SW_EXC && reason != CRASH_RST_STACK_SMASH && reason != CRASH_RST_LOOP_STALL &&
+         reason != CRASH_RST_LOW_MEMORY;
 }
 
 // What platformCrashRecordBegin() does with the record at boot.

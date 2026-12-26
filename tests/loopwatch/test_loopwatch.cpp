@@ -102,6 +102,47 @@ int main() {
     CHECK(!w.stalled(100000 + LOOP_STALL_MS - 1, false));
   }
 
+  // Low memory: under the floor at every tick for LOW_HEAP_MS.
+  CHECK(LOW_HEAP_FLOOR == 4096 && LOW_HEAP_MS == 120000);
+  {
+    LowHeapWatch h;
+    // never before the watch is armed (setup())
+    for (uint32_t t = 0; t <= 3 * LOW_HEAP_MS; t += LOOP_WATCH_TICK_MS) CHECK(!h.low(t, 100, false, false));
+    // the floor itself is not under it
+    for (uint32_t t = 0; t <= 3 * LOW_HEAP_MS; t += LOOP_WATCH_TICK_MS) CHECK(!h.low(t, LOW_HEAP_FLOOR, true, false));
+  }
+  {  // 120 s under the floor, counted from the first tick under it
+    LowHeapWatch h;
+    CHECK(!h.low(1000, 2000, true, false));
+    CHECK(!h.low(1000 + LOW_HEAP_MS - 1, 2000, true, false));
+    CHECK(h.low(1000 + LOW_HEAP_MS, 2000, true, false));
+  }
+  {  // one sample at or over the floor starts the count again
+    LowHeapWatch h;
+    uint32_t t = 0;
+    for (; t < LOW_HEAP_MS - LOOP_WATCH_TICK_MS; t += LOOP_WATCH_TICK_MS) CHECK(!h.low(t, 1976, true, false));
+    CHECK(!h.low(t, LOW_HEAP_FLOOR, true, false));   // one tick back at the floor
+    const uint32_t restart = t + LOOP_WATCH_TICK_MS;
+    for (t = restart; t < restart + LOW_HEAP_MS; t += LOOP_WATCH_TICK_MS) CHECK(!h.low(t, 1976, true, false));
+    CHECK(h.low(restart + LOW_HEAP_MS, 1976, true, false));
+  }
+  {  // busy (an upload, an update): not counted, and the count starts again after it
+    LowHeapWatch h;
+    CHECK(!h.low(0, 1000, true, false));
+    CHECK(!h.low(LOW_HEAP_MS - 5000, 1000, true, true));
+    CHECK(!h.low(LOW_HEAP_MS, 1000, true, false));             // a new run starts here
+    CHECK(!h.low(2 * LOW_HEAP_MS - 1, 1000, true, false));
+    CHECK(h.low(2 * LOW_HEAP_MS, 1000, true, false));
+  }
+  {  // across the millis() wrap
+    LowHeapWatch h;
+    const uint32_t start = 0xFFFFFFFFu - 50000;
+    CHECK(!h.low(start, 1000, true, false));
+    CHECK(!h.low(start + 60000, 1000, true, false));           // past the wrap
+    CHECK(!h.low(start + LOW_HEAP_MS - 1, 1000, true, false));
+    CHECK(h.low(start + LOW_HEAP_MS, 1000, true, false));
+  }
+
   // The trace span: from the saved stack pointer to the stack's end, in words;
   // nothing when the pointer is outside the loop's stack or not aligned.
   CHECK(loopTraceWords(0x3fffe000, 0x3fffe000, 0x3ffff000) == 0x1000 / 4);

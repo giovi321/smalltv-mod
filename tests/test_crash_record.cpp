@@ -212,6 +212,10 @@ int main() {
   assert(!strcmp(crashReasonLabel(CRASH_RST_LOOP_STALL), "Loop stalled"));
   assert(strlen(crashReasonLabel(CRASH_RST_LOOP_STALL)) < 24);
   assert(!crashHasRegisters(CRASH_RST_LOOP_STALL));
+  // Low memory (LoopWatch.h, LowHeapWatch): the same, with its own label.
+  assert(!strcmp(crashReasonLabel(CRASH_RST_LOW_MEMORY), "Low memory"));
+  assert(!crashHasRegisters(CRASH_RST_LOW_MEMORY));
+  assert(CRASH_RST_LOW_MEMORY != CRASH_RST_LOOP_STALL && CRASH_RST_LOW_MEMORY != CRASH_RST_STACK_SMASH);
   assert(crashHasRegisters(CRASH_RST_EXCEPTION) && crashHasRegisters(CRASH_RST_WDT));
   assert(crashBootAction(true, true, 4) == CRASH_ADOPT);
   assert(crashBootAction(false, false, 4) == CRASH_KEEP);

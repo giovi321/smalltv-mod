@@ -173,7 +173,7 @@ void platformOnTimeSync(void (*cb)());
 // survives a normal restart, and also a power-on reset as long as the RTC
 // contents are still valid (a brief dip in power). It is kept until
 // platformCrashRecordClear() or until power is really lost; no flash is
-// written. The ESP32 targets keep only the record of a stalled loop (below).
+// written. The ESP32 targets keep only the records of the loop watch (below).
 // The fields are described at CrashSnapshot (CrashRecord.h).
 typedef CrashSnapshot PlatformCrashRecord;
 // Call once at boot, before anything can reset the chip again. On the ESP8266
@@ -201,12 +201,13 @@ static inline void platformLoopStage(uint8_t stage, uint8_t mode = 0) {
   g_loopStageMode = mode;
 }
 // Arm the watch at the end of setup(): from then on, when loop() has made no
-// pass for LOOP_STALL_MS, a timer writes a crash record ("Loop stalled", with
-// the stage) and restarts. `busy` is asked from the timer, outside the loop
-// (on the ESP8266 while the loop yields, on the ESP32 from the esp_timer
+// pass for LOOP_STALL_MS, or the free heap has stayed under LOW_HEAP_FLOOR for
+// LOW_HEAP_MS, a timer writes a crash record ("Loop stalled" or "Low memory",
+// with the stage) and restarts. `busy` is asked from the timer, outside the
+// loop (on the ESP8266 while the loop yields, on the ESP32 from the esp_timer
 // task): it must only read flags. While it says true nothing is timed.
-// The ESP32 targets keep this one kind of record, in memory that a software
-// restart leaves alone, so platformCrashRecordGet() returns it there too.
+// The ESP32 targets keep these two kinds of record, in memory that a software
+// restart leaves alone, so platformCrashRecordGet() returns them there too.
 void platformLoopWatchBegin(bool (*busy)());
 // Once per loop() pass, at its top.
 void platformLoopBeat();

@@ -25,12 +25,21 @@
 //   20 s), the ticker fetches one symbol a pass, the calendar reads its feed
 //   in steps, a theme install validates a package of at most a few hundred KB.
 //
+// The same timer also restarts a device whose free heap has stayed under
+// LOW_HEAP_FLOOR for LOW_HEAP_MS (LowHeapWatch below). An ESP8266 that ran
+// out of memory over hours kept passing through loop(), so the stall check did
+// not fire, but every HTTPS fetch was refused for memory, the web server could
+// not accept, and the Wi-Fi SDK crashed at last with 2 KB free. The record's
+// reason is "Low memory". Not counted during setup() or while busy, as above.
+//
 // Pure: no Arduino types. Tested on the host (tests/loopwatch/test_loopwatch.cpp).
 #pragma once
 #include <stdint.h>
 
 static const uint32_t LOOP_STALL_MS      = 60000;   // no pass for this long: restart
 static const uint32_t LOOP_WATCH_TICK_MS = 5000;    // how often the timer looks
+static const uint32_t LOW_HEAP_FLOOR     = 4096;    // free heap under this ...
+static const uint32_t LOW_HEAP_MS        = 120000;  // ... at every tick for this long: restart
 
 // The coarse stage loop() is in, set at a few places in main.cpp, so a stall
 // (and any other crash) can say where the loop was. Kept in the crash record
@@ -82,6 +91,24 @@ class LoopWatch {
  private:
   volatile uint32_t beat_ = 0;
   volatile bool armed_ = false;
+};
+
+// Low memory: true once every timer tick for LOW_HEAP_MS has seen the free
+// heap under LOW_HEAP_FLOOR. The heap is sampled at the ticks only (every
+// LOOP_WATCH_TICK_MS), so one sample at or over the floor starts the count
+// again, and so do a tick before the watch is armed and a busy one (an upload
+// or an update takes heap of its own for a while). Signed difference: correct
+// across the millis() wrap.
+class LowHeapWatch {
+ public:
+  bool low(uint32_t now, uint32_t freeHeap, bool armed, bool busy) {
+    if (!armed || busy || freeHeap >= LOW_HEAP_FLOOR) { under_ = false; return false; }
+    if (!under_) { under_ = true; since_ = now; return false; }
+    return int32_t(now - since_) >= int32_t(LOW_HEAP_MS);
+  }
+ private:
+  uint32_t since_ = 0;   // the first tick of the run under the floor
+  bool under_ = false;
 };
 
 // How many words of the loop's stack to take the trace from: from the stack
