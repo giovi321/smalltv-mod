@@ -426,6 +426,13 @@ void haScreensReload() {
   g_dirty = true;
 }
 
+#if defined(SMALLTV_ESP8266)
+// The second heap is sized for this block (IramHeap.h): the store must not
+// outgrow it unnoticed. Fixed-width fields, so the host tests check it too.
+static_assert(sizeof(HaScreen) * HA_MAX_SCREENS == IRAM_HA_STORE_BYTES,
+              "update IRAM_HA_STORE_BYTES in IramHeap.h");
+#endif
+
 bool haScreensAlloc() {
   if (g_screens) return true;
   // The nothrow form: this core has no exceptions, and a plain `new` that

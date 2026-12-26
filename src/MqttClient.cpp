@@ -57,6 +57,11 @@ struct MqttHeap {
 
   MqttHeap() : mqtt(tcp) {}
 };
+#if SMALLTV_IRAM_HEAP
+// The second heap is sized for the client and its buffer (IramHeap.h).
+static_assert(sizeof(MqttHeap) == IRAM_MQTT_BYTES, "update IRAM_MQTT_BYTES in IramHeap.h");
+static_assert(MQTT_MAX_PACKET_SIZE == IRAM_MQTT_BUF_BYTES, "update IRAM_MQTT_BUF_BYTES in IramHeap.h");
+#endif
 static MqttHeap* H = nullptr;
 // &H->mqtt, or null: mqttLoop(), mqttConnected() and mqttPublish() check it.
 static PubSubClient* g_mqtt = nullptr;
