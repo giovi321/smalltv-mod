@@ -7,7 +7,33 @@
 
 namespace smalltv {
 constexpr size_t MaxDataBody = 2048;
+// The deadline of one data fetch: the whole request (connect, TLS handshake,
+// headers) and the read of the reply (BodyReader) together.
+//  - DataTimeoutMs, 3,000 ms: every fetch on the ESP8266, and plain HTTP
+//    everywhere. On the ESP8266 the fetch blocks the display loop, so the
+//    display waits for as long as the deadline allows.
+//  - DataTimeoutHttpsTaskMs, 10,000 ms: HTTPS on the ESP32 boards, where the
+//    fetch runs in its own task and the display does not wait for it. An
+//    ECDHE handshake on the single 120 MHz core of the C2 can take a good
+//    part of 3 s by itself (#264), so the old deadline could end the fetch
+//    as "failed". 10 s gives the request more than three times the old budget
+//    and stays under the 15 s the firmware's other HTTPS clients allow
+//    (TLS_HANDSHAKE_TIMEOUT_S). A source is scheduled from the end of its
+//    fetch, so a slow fetch moves the next one later and never overlaps it.
+// No theme can set it: a per-source timeout would be a manifest key that
+// older firmware refuses.
 constexpr uint32_t DataTimeoutMs = 3000;
+constexpr uint32_t DataTimeoutHttpsTaskMs = 10000;
+#if defined(ARDUINO) && !defined(SMALLTV_ESP8266)
+constexpr bool DataFetchInTask = true;
+#else
+constexpr bool DataFetchInTask = false;
+#endif
+// The deadline of a fetch, for an HTTPS URL or not, with the fetch in a task
+// of its own (the ESP32 boards) or not. The host tests model the ESP8266.
+constexpr uint32_t dataTimeoutMs(bool https, bool inTask = DataFetchInTask) {
+  return https && inTask ? DataTimeoutHttpsTaskMs : DataTimeoutMs;
+}
 
 // The most heap the parse of one reply may take (the filter, the document and
 // ArduinoJson's strings together, counted by the allocator; see
@@ -70,7 +96,8 @@ constexpr uint32_t UrlFillRoom = MaxDataUrl + 1 + 16;
 template <class Stream>
 class BodyReader : public DataReply {
  public:
-  BodyReader(Stream& stream, int length) : stream_(stream), length_(length), started_(stream.now()) {}
+  BodyReader(Stream& stream, int length, uint32_t timeoutMs = DataTimeoutMs)
+      : stream_(stream), length_(length), timeout_(timeoutMs), started_(stream.now()) {}
   int read() override {
     char c;
     return readBytes(&c, 1) ? static_cast<unsigned char>(c) : -1;
@@ -96,7 +123,7 @@ class BodyReader : public DataReply {
     at_ = have_ = 0;
     for (;;) {
       if (failed_ || ended_) return false;
-      if (stream_.cancelled() || uint32_t(stream_.now() - started_) >= DataTimeoutMs) {
+      if (stream_.cancelled() || uint32_t(stream_.now() - started_) >= timeout_) {
         failed_ = true;
         return false;
       }
@@ -131,6 +158,7 @@ class BodyReader : public DataReply {
   }
   Stream& stream_;
   const int length_;
+  const uint32_t timeout_;
   const uint32_t started_;
   uint8_t buffer_[32];
   size_t at_ = 0, have_ = 0, taken_ = 0;
@@ -138,11 +166,13 @@ class BodyReader : public DataReply {
 };
 
 // Reads one reply and appends the source's values (extractThemeValues): false,
-// with `values` unchanged, for anything but a whole, valid reply.
+// with `values` unchanged, for anything but a whole, valid reply. `timeoutMs`
+// is the fetch's deadline (dataTimeoutMs), counted from the start of the read.
 template <class Stream>
-bool readDataValues(Stream& stream, int length, const ThemeDataSource& source, std::vector<ThemeValue>& values, size_t budget = DataParseBudget) {
+bool readDataValues(Stream& stream, int length, const ThemeDataSource& source, std::vector<ThemeValue>& values,
+                    size_t budget = DataParseBudget, uint32_t timeoutMs = DataTimeoutMs) {
   if (length == 0 || length < -1 || length > static_cast<int>(MaxDataBody)) return false;
-  BodyReader<Stream> reader(stream, length);
+  BodyReader<Stream> reader(stream, length, timeoutMs);
   const size_t before = values.size();
   if (!extractThemeValues(reader, source, values, budget)) return false;
   if (reader.finish()) return true;

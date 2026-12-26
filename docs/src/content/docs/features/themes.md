@@ -248,13 +248,17 @@ limited to 2 KiB, and a source can declare at most eight fields. The minimum
 refresh interval is 10 seconds.
 
 One request is in flight at a time, and every request is bounded by a
-three-second deadline that header and body reads also check. On the ESP32 boards
+deadline that header and body reads also check: three seconds, or ten seconds
+for an `https://` source on the ESP32 boards. On the ESP32 boards
 the fetch runs in a background task, so a stalled or slowly trickling response
 cannot hold up the display loop; the task's 8 KiB stack exists only while
-fetching, and connect and TLS handshake timeouts are also three seconds. The
+fetching, and connect and TLS handshake timeouts are the same as the deadline.
+HTTPS gets the longer deadline there because a TLS handshake on the single
+120 MHz core of the ESP32-C2 boards can take a good part of three seconds by itself. The
 ESP8266 has no FreeRTOS, so there the fetch is one blocking call in the main
 loop, like the ticker and radar fetchers, and the display waits for it within
-the same deadline. An HTTPS fetch is skipped while free heap is below 18,000
+the same deadline, three seconds for HTTP and HTTPS alike. A theme cannot set
+its own deadline. An HTTPS fetch is skipped while free heap is below 18,000
 bytes and counts as a failed request. Switching themes cancels the old request
 and discards its result.
 Failed requests keep the last displayed values. A source that failed is tried
@@ -272,6 +276,9 @@ weather replies, but not a source with eight fields and long paths, or a field
 that names a long string or a list. The reply's root must be a JSON object or
 a list: anything else (`"x"`, `42`, an error page) is refused and the source
 keeps its old values. Firmware before v3.8.0 accepted such a reply, with every field showing `--`.
+On the ESP32 boards an HTTPS source needs about 58 KB of free heap and a
+17,000-byte block when its fetch starts, because the TLS library takes about
+50 KB during the fetch; below that the fetch is refused, not started.
 `/api/status` reports `fetchRefused` (fetches refused for memory since boot,
 on every board) and `fetchLast` (`ok`, `refused`, `failed`, `nolocation` or `noconsent`) once a fetch has
 ended.
@@ -426,7 +433,7 @@ Installing a theme installs its data sources too: the device will periodically
 poll every URL the manifest declares, including addresses on your LAN. Only
 install themes from sources you trust: a manifest's `data` block is not
 sandboxed beyond the request limits above (2 KiB response, one in-flight
-request, three-second deadline).
+request, three-second deadline, ten seconds for HTTPS on the ESP32 boards).
 
 Fetched values are scalars used as-is: to interpolate into text (above), or to
 drive a layer's position, size, color or animation frame through the bindings

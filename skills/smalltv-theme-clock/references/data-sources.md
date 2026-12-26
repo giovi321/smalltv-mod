@@ -17,7 +17,7 @@ Use only when the clock shows live values. The TV polls each URL itself.
   (the TV cannot verify certificates). HTTPS is skipped while free heap is < 18,000 bytes,
   which happens on the ESP8266 boards; prefer `http://` for LAN endpoints.
 - Plain GET only: no headers, no auth tokens, no POST. Response ≤ 2 KiB. One request at a
-  time, 3 s deadline. `interval` 10–86400 s.
+  time, 3 s deadline (10 s for HTTPS on the ESP32 boards; a theme cannot set it). `interval` 10–86400 s.
 - `path` is a dotted path through objects (`main.temp`, `current.weather_code`). In a spec 2
   theme a number picks a list element (`daily.temperature_2m_max.0`; 0 to 23, no leading
   zero; needs firmware 3.10.0 or later). A spec 1 theme cannot index lists. A list a path goes
