@@ -20,6 +20,7 @@
 // the ticker, writeStatusRadar() if it has the radar, and writeStatusEnd().
 #include "JsonStream.h"
 #include "CrashRecord.h"   // CrashSnapshot: the record of the last crash, written as it is
+#include "LoopWatch.h"    // LoopStage: where the loop was at the crash
 
 namespace smalltv {
 // The Wi-Fi tunnel (WgClient.cpp). Where it is not built only the first five
@@ -201,6 +202,25 @@ template <class Out> void writeStatusHead(Out& out, const StatusData& d) {
   jsonout::raw(out, PSTR("}"));
 }
 
+// The name of a loop stage (LoopWatch.h) as a JSON string, in flash.
+// nullptr: not known, and the key is left out.
+static inline const char* statusStageJson(uint8_t stage) {
+  switch (stage) {
+    case LOOP_STAGE_NET:        return PSTR("\"net\"");
+    case LOOP_STAGE_WEB:        return PSTR("\"web\"");
+    case LOOP_STAGE_BUTTON:     return PSTR("\"button\"");
+    case LOOP_STAGE_WG:         return PSTR("\"wireguard\"");
+    case LOOP_STAGE_MQTT:       return PSTR("\"mqtt\"");
+    case LOOP_STAGE_TCP:        return PSTR("\"tcp\"");
+    case LOOP_STAGE_CLOCK:      return PSTR("\"clock\"");
+    case LOOP_STAGE_THEME_SAVE: return PSTR("\"theme save\"");
+    case LOOP_STAGE_NOTIFY:     return PSTR("\"notify\"");
+    case LOOP_STAGE_MODE:       return PSTR("\"mode\"");
+    case LOOP_STAGE_IDLE:       return PSTR("\"idle\"");
+    default:                    return nullptr;
+  }
+}
+
 // `,"lastCrash":{...}`, added after the 3.2.1 keys: nothing that read the reply before reads it.
 // The record is read where it is, no copy of it is made: the registers are
 // written as hex digits here (the cause as `0x%x`, the addresses as `0x%08x`),
@@ -241,6 +261,13 @@ template <class Out> void writeStatusCrash(Out& out, const CrashSnapshot& k) {
       statusout::hex(out, t);
     }
     jsonout::raw(out, PSTR("]"));
+  }
+  // Added after 3.25.0, outside the detail block: the loop stage the crash
+  // happened in, and in a mode's service() the MODE_* of that mode.
+  if (const char* stage = statusStageJson(k.stage)) {
+    jsonout::raw(out, PSTR(",\"stage\":"));
+    jsonout::raw(out, stage);
+    if (k.stage == LOOP_STAGE_MODE) member(out, PSTR(",\"mode\":"), k.stageMode);
   }
   // Outside the detail block: a record made from the hardware watchdog has no
   // detail but still knows how many crashes came before it.

@@ -771,6 +771,10 @@ static bool fetchFrame(const Settings& s, const String& host, uint8_t i) {
   http.setUserAgent(F(RAIN_USER_AGENT));
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);   // as for the list
 
+  // The download and the decode below can each hold this pass longer than
+  // the loop watch's 60 s by themselves (LoopWatch.h): the GET (connect and
+  // headers, up to httpTimeout each), then the body (RAIN_TILE_DEADLINE_MS).
+  platformLoopExtend(2UL * s.httpTimeout + RAIN_TILE_DEADLINE_MS);
   S->heapPhase = 'D';
   rainHeapSample();
   int code = http.GET();
@@ -871,6 +875,7 @@ static bool fetchFrame(const Settings& s, const String& host, uint8_t i) {
       return false;
     }
     S->heapPhase = 'X';
+    platformLoopExtend(RAIN_DECODE_MAX_MS);   // the loop watch waits out the pass's budget
     S->passStartMs = millis();   // each pass has the whole budget
     if (small) {
       FsHistory hist;

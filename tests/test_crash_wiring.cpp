@@ -18,8 +18,8 @@ static std::string slurp(const char* path) {
   return ss.str();
 }
 // The text from the first `start` to the next "\n}\n" (the end of a function).
-static std::string body(const std::string& src, const std::string& start) {
-  size_t a = src.find(start);
+static std::string body(const std::string& src, const std::string& start, size_t from = 0) {
+  size_t a = src.find(start, from);
   if (a == std::string::npos) return "";
   size_t b = src.find("\n}\n", a);
   return src.substr(a, b == std::string::npos ? std::string::npos : b - a);
@@ -81,7 +81,8 @@ int main() {
   CHECK(at(plat, "void platformCrashLowsReset() {}") != std::string::npos);   // the ESP32 targets: a no-op
 
   // The reader passes every measured value on.
-  const std::string get = body(plat, "bool platformCrashRecordGet(PlatformCrashRecord& out) {\n");
+  // The ESP8266 one: the ESP32 targets have a reader of their own (the record of a stalled loop).
+  const std::string get = body(plat, "bool platformCrashRecordGet(PlatformCrashRecord& out) {\n", at(plat, "#else  // ESP8266"));
   const char* outs[] = {"out.hasDetail   = (r.flags & CRASH_DETAIL)", "out.heap     = r.heapBlock", "out.hasBlock = crashBlockKnown",
                         "out.maxBlock = r.heapBlock", "out.failSize = r.failSize", "out.failAddr = r.failAddr",
                         "out.hasLows  = r.low", "out.lowHeap  = r.low", "out.lowBlk   = r.low",

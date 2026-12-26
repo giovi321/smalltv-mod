@@ -173,8 +173,7 @@ void platformOnTimeSync(void (*cb)());
 // survives a normal restart, and also a power-on reset as long as the RTC
 // contents are still valid (a brief dip in power). It is kept until
 // platformCrashRecordClear() or until power is really lost; no flash is
-// written. The ESP32 targets keep no record: platformCrashRecordGet() returns
-// false.
+// written. The ESP32 targets keep only the record of a stalled loop (below).
 // The fields are described at CrashSnapshot (CrashRecord.h).
 typedef CrashSnapshot PlatformCrashRecord;
 // Call once at boot, before anything can reset the chip again. On the ESP8266
@@ -191,3 +190,26 @@ void platformLows(uint16_t& heap, uint16_t& blk);
 #endif
 bool platformCrashRecordGet(PlatformCrashRecord& out);
 void platformCrashRecordClear();
+
+// ---- common: loop watch (LoopWatch.h) -------------------------------------
+// The stage loop() is in (LoopStage) and, in LOOP_STAGE_MODE, the MODE_* of
+// the running mode. Set at a few places in main.cpp, read when a crash record
+// is written. Two plain bytes: a store each, nothing else.
+extern volatile uint8_t g_loopStage, g_loopStageMode;
+static inline void platformLoopStage(uint8_t stage, uint8_t mode = 0) {
+  g_loopStage = stage;
+  g_loopStageMode = mode;
+}
+// Arm the watch at the end of setup(): from then on, when loop() has made no
+// pass for LOOP_STALL_MS, a timer writes a crash record ("Loop stalled", with
+// the stage) and restarts. `busy` is asked from the timer, outside the loop
+// (on the ESP8266 while the loop yields, on the ESP32 from the esp_timer
+// task): it must only read flags. While it says true nothing is timed.
+// The ESP32 targets keep this one kind of record, in memory that a software
+// restart leaves alone, so platformCrashRecordGet() returns it there too.
+void platformLoopWatchBegin(bool (*busy)());
+// Once per loop() pass, at its top.
+void platformLoopBeat();
+// A step of this pass that is bounded but may take up to `ms` by itself (the
+// rain tile download and decode): the watch waits that long plus LOOP_STALL_MS.
+void platformLoopExtend(uint32_t ms);

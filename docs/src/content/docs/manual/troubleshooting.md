@@ -158,8 +158,21 @@ On the ESP8266 the record has more keys:
 - `lowHeap` and `lowBlk`: the lowest values seen since boot or since the last clear. The free heap is sampled every 100 ms and the largest block once a second, so a shorter dip of the block can be missed. A short dip right before the crash can therefore be missing from both, and `lowBlk` can be larger than `lowHeap` because the two lows come from different moments. `maxblk` is read while a `GET /api/status` reply is built, so `lowBlk` can be higher than `maxblk` in the same reply. `lowBlk` comes from the timer, which reads the block once a second between runs of the main loop, so a dip under a second, or one that exists only while the request is served, shows in `maxblk` only. The same two values are also in the top level of `GET /api/status` while the device runs, so a long run without a crash can be read too
 - `trace`: up to eight code addresses from the stack, to look up in the image's `.elf`. If the crash happened inside the TLS (BearSSL) code, the trace starts on the main stack and leaves out the BearSSL frames, because the core hands over the main stack's pointer and prints the BearSSL stack only on the serial port
 - `more`: how many older crashes were never cleared. A hardware-watchdog record has no other detail but still carries this key
+- `stage`, and `mode` when the stage is `mode` (from v3.26.0): the part of the main loop that was running. See [The Status tab shows "Loop stalled"](#the-status-tab-shows-loop-stalled). A hardware-watchdog record has no stage
 
 A key is left out when its value was not measured. Include the line when you report the crash.
+
+## The Status tab shows "Loop stalled"
+
+From v3.26.0 the device watches its own main loop, which runs the web server, the screen and every fetch. When the loop has not completed a pass for 60 seconds, the device writes a **Last crash** record with the reason `Loop stalled` and restarts within about 5 seconds. Older firmware could stay in this state for days: the device answered ping and mDNS, but served no web page and took no firmware upload until it was unplugged.
+
+The 60 seconds are not counted while the device starts (the WiFi connection and an update at boot), while a firmware, theme or rain map upload runs, or while a GitHub update check or update runs. The count starts again when the upload or update ends. A rain radar tile gets the time limit of its download and of its decode (60 seconds) on top of the 60 seconds, because one tile can take that long on the ESP8266.
+
+The record has no fault registers. Its `stage` names the part of the loop that was running: `net` (WiFi), `web` (a web request or the GitHub update), `button`, `wireguard`, `mqtt`, `tcp`, `clock`, `theme save`, `notify`, `mode` or `idle`. With `mode`, the key `mode` gives the screen whose fetch or drawing was running: 0 ticker, 1 usage, 2 radar, 5 Home Assistant, 6 theme, 7 rain, 8 calendar. On the ESP8266 the record also has the keys listed above, and its `trace` comes from the stack where the loop waited. The trace is empty when the loop waited inside the TLS code, which runs on a stack of its own.
+
+The ESP32 models keep only this kind of record, with `reason`, `fw`, `uptime`, `stage` and `more`. It survives a restart but not unplugging.
+
+After this restart the device starts normally, not on the CRASH screen. If the line comes back, open an issue and include it.
 
 ## The screen flickers at low brightness
 

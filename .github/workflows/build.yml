@@ -299,6 +299,13 @@ jobs:
           c++ -std=c++11 -Wall -Wextra -Werror -g tests/test_crash_wiring.cpp -o /tmp/smalltv-crash-wiring
           /tmp/smalltv-crash-wiring
 
+      # The loop watch (src/LoopWatch.h): the restart after 60 s without a
+      # loop() pass, never during setup(), an upload or an update, across the
+      # millis() wrap. Native, and a check of the wiring in main.cpp,
+      # WebPortal.cpp and Platform.cpp.
+      - name: Test loop watch
+        run: sh tests/loopwatch/run.sh
+
       # The ESP8266 backlight runs on the hardware sigma-delta generator, not
       # the core's software PWM. The plan (which level, which duty) is native
       # code; a second test reads Gfx.cpp and the other sources and checks

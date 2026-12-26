@@ -43,4 +43,9 @@ assert.ok(line({reason:'Exception',fw:'3.6.1',maxBlock:0}).includes('block 0'),'
 // 4. the trace is shown in order
 const tr=line({reason:'Exception',fw:'3.6.1',trace:['0x40000001','0x40000002','0x40000003']});
 assert.ok(tr.indexOf('0x40000001')<tr.indexOf('0x40000002')&&tr.indexOf('0x40000002')<tr.indexOf('0x40000003'),tr);
+// 5. the loop stage (after 3.25.0), with the mode only in a mode's service()
+assert.equal(line({reason:'Loop stalled',fw:'3.26.0',uptime:3600,stage:'mode',mode:0}),
+  'Loop stalled, fw 3.26.0, up 3600s, in mode (mode 0)');
+assert.equal(line({reason:'Loop stalled',fw:'3.26.0',stage:'web'}),'Loop stalled, fw 3.26.0, in web');
+assert.ok(!line({reason:'Exception',fw:'3.6.1'}).includes(' in '),'no stage, no "in"');
 console.log('web UI crash line tests passed');

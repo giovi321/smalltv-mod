@@ -206,6 +206,28 @@ int main() {
     assert(walks == (1000 - CRASH_QUIET_TICKS + CRASH_BLOCK_EVERY - 1) / CRASH_BLOCK_EVERY);   // 98
   }
 
+  // A stalled loop (LoopWatch.h): its own label, no registers, and a record
+  // the timer wrote is adopted at the next boot, which is a plain software
+  // restart (reason 4) that alone would keep the old record.
+  assert(!strcmp(crashReasonLabel(CRASH_RST_LOOP_STALL), "Loop stalled"));
+  assert(strlen(crashReasonLabel(CRASH_RST_LOOP_STALL)) < 24);
+  assert(!crashHasRegisters(CRASH_RST_LOOP_STALL));
+  assert(crashHasRegisters(CRASH_RST_EXCEPTION) && crashHasRegisters(CRASH_RST_WDT));
+  assert(crashBootAction(true, true, 4) == CRASH_ADOPT);
+  assert(crashBootAction(false, false, 4) == CRASH_KEEP);
+  {
+    CrashRtc r; memset(&r, 0, sizeof(r));
+    crashFillHead(r, CRASH_RST_LOOP_STALL, 0, 0, 0, 3600, 9000, 0, 0, 0, 0, 0);
+    assert(r.flags & CRASH_PENDING);
+    // where: the stage in the low byte, the mode in the high one; it is in the check
+    r.where = crashWhere(10, 3);
+    assert(r.where == 0x030A);
+    crashSealBlock(r, 4000);
+    CrashRtc o = r; o.where = crashWhere(2, 0);
+    assert(o.check != crashCheck(o));
+    assert(crashWhere(0, 0) == 0 && crashWhere(255, 255) == 0xFFFF);
+  }
+
   std::cout << "crash record tests passed\n";
   return 0;
 }
