@@ -58,4 +58,20 @@ for(const [name,t] of [['HaScreens.cpp',screens],['MqttClient.cpp',mqtt]]){
 }
 // A failed boot must not leave memory taken.
 assert.match(boot,/haScreensFree\(\)/,'the boot code gives the store back when the client fails');
+
+// The ESP8266's second heap (src/IramHeap.h): made in haBoot() only, after the
+// off and safe-mode returns and before the two allocations, so they are in it
+// ahead of any TLS record buffer, and there is none without Home Assistant.
+{
+ const body=boot.slice(at(boot,'HaState haBoot('),at(boot,'HaState haState()'));
+ const begin=at(body,'iramHeapBegin();');
+ assert.ok(at(body,'HA_STATE_SAFE_MODE')<begin,'no second heap when Home Assistant is off or in safe mode');
+ assert.ok(begin<at(body,'haScreensAlloc()'),'the second heap exists before the store is taken');
+ for(const [name,t] of [['main.cpp',main],['WebPortal.cpp',portal],['HaScreens.cpp',screens],['MqttClient.cpp',mqtt]])
+  assert.ok(!/iramHeapBegin\(/.test(t),name+' must not make the second heap');
+ const iram=strip(read('src/IramHeap.cpp'));
+ assert.match(iram,/extern "C" void umm_init_iram\(void\) \{\}/,'IramHeap.cpp replaces the core\'s start of the second heap with nothing');
+ assert.match(iram,/umm_init_iram_ex\(mmu_sec_heap\(\), size, true\)/,'iramHeapBegin() makes it at the core\'s address');
+ assert.ok(!/IRAM_HEAP_SIZE/.test(iram),'and from all the free instruction RAM, not a smaller part');
+}
 console.log('ha wiring tests passed');

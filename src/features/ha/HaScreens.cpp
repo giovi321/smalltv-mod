@@ -6,6 +6,7 @@
 #include <new>
 #include <pgmspace.h>
 #include "Utf8Font.h"
+#include "IramHeap.h"
 
 static const char* HA_PATH = "/ha_screens.json";
 
@@ -425,11 +426,23 @@ void haScreensReload() {
   g_dirty = true;
 }
 
+#if defined(SMALLTV_ESP8266)
+// The second heap is sized for this block (IramHeap.h): the store must not
+// outgrow it unnoticed. Fixed-width fields, so the host tests check it too.
+static_assert(sizeof(HaScreen) * HA_MAX_SCREENS == IRAM_HA_STORE_BYTES,
+              "update IRAM_HA_STORE_BYTES in IramHeap.h");
+#endif
+
 bool haScreensAlloc() {
   if (g_screens) return true;
   // The nothrow form: this core has no exceptions, and a plain `new` that
-  // fails panics. A failure comes back as null instead.
-  g_screens = new (std::nothrow) HaScreen[HA_MAX_SCREENS];
+  // fails panics. A failure comes back as null instead. On the ESP8266 the
+  // block goes to the second heap (IramHeap.h) when that has room: the store
+  // is written when a screen arrives and read when one is drawn, a few times
+  // a second at most, and its 5.8 KB then stay free in data RAM for a TLS
+  // handshake whether or not Home Assistant is on screen.
+  g_screens = iramFirst(sizeof(HaScreen) * HA_MAX_SCREENS,
+                        [] { return new (std::nothrow) HaScreen[HA_MAX_SCREENS]; });
   return g_screens != nullptr;
 }
 
