@@ -1,5 +1,9 @@
 // IramHeap.h — the ESP8266's second heap, in instruction RAM.
 //
+// Off in every release image since 3.26.1: its build option halves the flash
+// cache for the whole image, and theme clocks then draw at about half their
+// frame rate (#285). The code stays for a layout that wins that back.
+//
 // The ESP8266 has 80 KB of data RAM for statics and the heap, and next to it
 // 32 KB of instruction RAM plus 32 KB of flash cache. The standard image's
 // own instruction RAM code is about 28.7 KB. With the build option

@@ -50,6 +50,15 @@ class EnvTest(unittest.TestCase):
         self.assertIn("${env:smalltv.build_flags}", section)
         self.assertEqual(flags(section), {"FW_NO_GITHUB_UPDATE"})
 
+    def test_esp8266_images_keep_the_32_kb_flash_cache(self):
+        # A PIO_FRAMEWORK_ARDUINO_MMU_* option halves the flash cache for the
+        # whole image, and theme clocks then draw at about half their frame
+        # rate (#285). The second heap (src/IramHeap.h) stays off until that
+        # cost is won back.
+        for name, section in envs().items():
+            for flag in flags(section):
+                self.assertFalse(flag.startswith("PIO_FRAMEWORK_ARDUINO_MMU_"), "%s: %s" % (name, flag))
+
     def test_no_other_env_sets_a_fork_option(self):
         for name, section in envs().items():
             if name == "smalltv_noupdate":
