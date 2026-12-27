@@ -1143,6 +1143,7 @@ function crashLine(x){
  if(x.lowHeap!=null)t+=', low heap '+x.lowHeap;
  if(x.lowBlk!=null)t+=', low block '+x.lowBlk;
  if(x.trace&&x.trace.length)t+=', trace '+x.trace.join(' ');
+ if(x.stage)t+=', in '+x.stage+(x.mode!=null?' (mode '+x.mode+')':'');
  if(x.more)t+=', '+x.more+' earlier';
  return t}
 function clearCrash(){j('/api/crash/clear',{method:'POST'}).then(function(){toast('Crash record cleared');loadStatus()}).catch(function(e){toast(e.message)})}

@@ -433,6 +433,24 @@ int main() {
     { PieceWriter<128> out(s5); writeStatusCrash(out, h); out.flush(); }
     assert(s5.text == ",\"lastCrash\":{\"reason\":\"Hardware watchdog\",\"fw\":\"3.2.1\",\"exccause\":\"0x1c\","
                       "\"epc\":\"0x40201234\",\"addr\":\"0x00000000\",\"more\":2}");
+    {  // a stalled loop: no registers, the stage after the detail, the mode only in a mode's service()
+      CrashSnapshot w = {};
+      snap(w, "Loop stalled", "3.26.0");
+      w.uptimeKnown = true; w.uptimeS = 3600;
+      w.hasDetail = true; w.heap = 9000;
+      w.stage = LOOP_STAGE_MODE; w.stageMode = 7; w.more = 1;
+      StringSink sw;
+      { PieceWriter<5> out(sw); writeStatusCrash(out, w); out.flush(); }
+      assert(sw.text == ",\"lastCrash\":{\"reason\":\"Loop stalled\",\"fw\":\"3.26.0\",\"uptime\":3600,\"heap\":9000,"
+                        "\"trace\":[],\"stage\":\"mode\",\"mode\":7,\"more\":1}");
+      w.stage = LOOP_STAGE_WEB; w.hasDetail = false; w.more = 0;
+      StringSink sw2;
+      { PieceWriter<128> out(sw2); writeStatusCrash(out, w); out.flush(); }
+      assert(sw2.text == ",\"lastCrash\":{\"reason\":\"Loop stalled\",\"fw\":\"3.26.0\",\"uptime\":3600,\"stage\":\"web\"}");
+      // every stage has a name, an unknown one none (the key is left out)
+      for (uint8_t st = LOOP_STAGE_NET; st <= LOOP_STAGE_IDLE; st++) assert(statusStageJson(st) != nullptr);
+      assert(statusStageJson(LOOP_STAGE_NONE) == nullptr && statusStageJson(LOOP_STAGE_IDLE + 1) == nullptr);
+    }
     h.more = 1;   // the smallest non-zero count is written too
     StringSink s6;
     { PieceWriter<5> out(s6); writeStatusCrash(out, h); out.flush(); }

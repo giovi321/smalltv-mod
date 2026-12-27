@@ -57,7 +57,9 @@ for(const f of fs.readdirSync(root).filter(n=>/\.(cpp|h)$/.test(n)&&n!=='BuildIn
 // compares FW_VERSION, the crash record keeps it in its 16 byte field.
 assert.ok(/verNum\(FW_VERSION\)/.test(ota),'the update check compares the plain number');
 assert.ok(!/FW_VERSION_FULL|FW_VERSION_SUFFIX/.test(ota.replace(/^\/\/.*$/gm,'')),'OtaUpdate.cpp must not use the label');
-assert.equal((platform.match(/strlcpy\(r\.fw, FW_VERSION, sizeof\(r\.fw\)\)/g)||[]).length,2,'crash record keeps the plain number');
+// Four writers: the crash callback, the record from rst_info at boot, and the
+// loop watch's record on the ESP8266 and on the ESP32 targets.
+assert.equal((platform.match(/strlcpy\(r\.fw, FW_VERSION, sizeof\(r\.fw\)\)/g)||[]).length,4,'crash record keeps the plain number');
 assert.ok(!/FW_VERSION_FULL/.test(platform));
 assert.match(body(portal,'static void handleCheckUpdate()'),/o\["current"\]\s*=\s*FW_VERSION\s*;/);
 
