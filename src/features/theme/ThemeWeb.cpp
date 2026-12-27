@@ -808,7 +808,7 @@ void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool
   // the headers and the body, so an install frees the theme first. (The
   // ESP32 WebServer has no hooks, and has the heap.)
   web.addHook([](const String& method, const String& url, WiFiClient*, WebServerClass::ContentTypeFunction) {
-    if (method == "POST" && url == "/api/themes/install") g_themeMode.release(UINT32_MAX);
+    if (method == "POST" && (url == "/api/themes/install" || url == "/api/notify/install")) g_themeMode.release(UINT32_MAX);
     return WebServerClass::CLIENT_REQUEST_CAN_CONTINUE;
   });
 #endif

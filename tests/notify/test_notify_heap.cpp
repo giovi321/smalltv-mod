@@ -27,6 +27,18 @@
 #include <string.h>
 #include <Arduino_GFX_Library.h>
 #include "NotifyMode.h"
+#include "NotifyPack.h"
+#include "NotifyStream.h"
+#include "NotifyAnims.h"
+namespace notifyPack {
+Header installed = {};
+static unsigned draws, last;
+bool draw(unsigned frame, int, int, uint16_t) {
+  ++draws;
+  last = frame;
+  return true;
+}
+}
 #include "Gfx.h"
 
 // ---- stand-ins the real sources link against --------------------------------
@@ -332,6 +344,115 @@ int main() {
     CHECK(g_notifyMode.queued() == 0, "nothing left behind it");
     drain();
     CHECK(liveBlocks() == 0, "given back (%d)", liveBlocks());
+  }
+
+  {
+    using namespace notifyPack;
+    Header h = {{'S','A','N','2'}, "donut", 48, 18, {4,4}, {}};
+    const size_t bytes = sizeof(Header) + 3 * MaxFrames;
+    CHECK(h.valid(bytes, notifyAnimFind), "48 frames fit");
+    CHECK(!h.valid(bytes - 1, notifyAnimFind), "short header payload");
+    h.reserved[26] = 1;
+    CHECK(!h.valid(bytes, notifyAnimFind), "reserved bytes");
+    h.reserved[26] = 0;
+    for (auto name : {"done","waiting","jumping","waving","info","warn","bang","pulse","", "../test", "bad id"}) {
+      Header bad = h;
+      strcpy(bad.id, name);
+      CHECK(!bad.valid(bytes, notifyAnimFind), "reserved or invalid id %s", name);
+    }
+    for (int frames : {0, 49, 255}) {
+      Header bad = h;
+      bad.frames = frames;
+      CHECK(!bad.valid(MaxBytes, notifyAnimFind), "frame cap");
+    }
+    for (int ticks : {0, 9, 201}) {
+      Header bad = h;
+      bad.ticks = ticks;
+      CHECK(!bad.valid(bytes, notifyAnimFind), "timing cap");
+    }
+    Header bad = h;
+    bad.magic[3] = '1';
+    CHECK(!bad.valid(bytes, notifyAnimFind), "unknown version");
+    bad = h;
+    memset(bad.id, 'x', sizeof(bad.id));
+    CHECK(!bad.valid(bytes, notifyAnimFind), "unterminated name");
+    installed = h;
+    installed.frames = 2;
+    NotifyRequest custom;
+    custom.anim = "donut";
+    CHECK(g_notifyMode.request(custom) == NOTIFY_ACCEPTED, "installed animation");
+    tick();
+    advanceMs(89);
+    CHECK(draws == 1 && last == 0, "first frame");
+    advanceMs(1);
+    CHECK(draws == 2 && last == 1, "second frame");
+    advanceMs(90);
+    CHECK(draws == 3 && last == 0, "wrap");
+    drain();
+    installed = Header{};
+    CHECK(g_notifyMode.request(custom) == NOTIFY_REJECTED, "removed animation");
+  }
+
+  {
+    using namespace notifyPack;
+    struct File {
+      uint8_t bytes[128] = {};
+      size_t pos = 0, len = 0;
+      bool seek(size_t at) { pos = at; return at <= len; }
+      size_t size() const { return len; }
+      size_t read(uint8_t* out, size_t n) {
+        if (pos+n > len) return 0;
+        memcpy(out, bytes+pos, n);
+        pos += n;
+        return n;
+      }
+    } f;
+    Header h = {{'S','A','N','2'}, "orbit", 2, 17, {4,4}, {}};
+    uint8_t* data = f.bytes + sizeof(Header);
+    f.len = sizeof(Header)+7;
+    data[0] = 1; data[2] = 2;
+    data[4] = 15; data[5] = 0xff; data[6] = 0xff;
+    unsigned rows = 0, ink = 0;
+    auto emit = [&](unsigned y, uint16_t* row, unsigned w) {
+      CHECK(y == rows && w == 4, "scanline position");
+      ++rows;
+      for (unsigned j=0; j<w; ++j) ink += row[j] == 0x07e0;
+    };
+    auto valid = [&]() {
+      return h.valid(f.len, notifyAnimFind) && stream(f,h,-1,0,emit);
+    };
+    CHECK(valid() && !rows && h.hold()==85, "validate both runs without drawing");
+    CHECK(stream(f,h,1,0x07e0,emit) && ink==16 && rows==4, "accent and seek");
+    CHECK(!stream(f,h,2,0,emit), "frame out of bounds");
+    data[4] = 16;
+    CHECK(!valid(), "too many pixels");
+    data[4] = 14;
+    CHECK(!valid(), "too few pixels");
+    data[4] = 15; data[2] = 1;
+    CHECK(!valid(), "trailing bytes");
+    data[2] = 2;
+    g_failIn = 1;
+    CHECK(!valid() && !liveBlocks(), "scratch allocation failure");
+    h.frames = 49;
+    CHECK(!h.valid(f.len, notifyAnimFind), "extended frame cap");
+    h.frames = 1;
+    CHECK(!h.valid(MaxBytes+1, notifyAnimFind), "extended file cap");
+    h.geometry[2] = h.geometry[3] = 4;
+    h.geometry[4] = 1;
+    f.len = sizeof(Header)+10;
+    memset(data,0,10);
+    data[0]=16; data[1]=5; data[4]=8;
+    rows=ink=0;
+    CHECK(valid() && stream(f,h,0,0x07e0,emit) && rows==4 && ink==3, "glyph mask");
+    data[9]=1;
+    CHECK(!valid(), "missing glyph");
+    data[9]=0; data[0]=17;
+    CHECK(!valid(), "invalid brightness");
+    data[0]=16; h.geometry[2]=0;
+    CHECK(!valid(), "zero tile width");
+    h.geometry[2]=4; h.geometry[0]=5;
+    CHECK(!valid(), "fractional tile");
+    CHECK(liveBlocks()==0, "decoder releases scratch on every exit");
   }
 
   // ---- many runs, nothing leaks --------------------------------------------------

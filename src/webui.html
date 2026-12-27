@@ -481,6 +481,13 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
 
  <!-- UPDATE -->
  <section id="update" class="tab">
+  <div class="card" id="animCard" hidden><h2>Notification animation</h2>
+   <div>Installed: <b id="animId"></b></div>
+   <small class="hint">One .sanim file up to 192 KiB. Use its name as anim in POST /api/notify.</small>
+   <input id="animFile" type="file" accept=".sanim">
+   <button class="btn" type="button" onclick="changeAnim(true)">Install</button>
+   <button class="btn sec" type="button" onclick="changeAnim(false)">Remove</button>
+  </div>
   <div class="card"><h2>Update from GitHub</h2>
    <div class="muted">Installed: <b id="fwVer">-</b></div>
    <div style="margin-top:10px">
@@ -693,7 +700,17 @@ function setGain(id,lab,v){var n=(v!=null?v:100);sv(id,n);var e=$(lab);if(e)e.te
 // unit that needs them keeps needing them after the sliders are put back.
 function resetColors(){setGain('rGain','rgVal',100);setGain('gGain','ggVal',100);setGain('bGain','bgVal',100);
  toast('Gains reset — press Save settings to apply')}
+function changeAnim(add){
+ var body=new FormData();
+ if(add){var file=$('animFile').files[0];if(!file)return toast('Choose a .sanim file');body.append('file',file)}
+ else if(!confirm('Remove the installed notification animation?'))return;
+ fetch('/api/notify/'+(add?'install':'remove'),{method:'POST',body:add?body:null})
+ .then(async function(r){var msg=await r.text();if(!r.ok)throw Error(msg);
+ $('animId').textContent=add?msg:'None';$('animFile').value='';toast(add?'Installed':'Removed')})
+ .catch(function(e){toast(e.message)});
+}
 function loadConfig(){return j('/api/config').then(function(c){C=c;
+ if($('animCard')&&typeof c.notifyAnimation==='string'){$('animCard').hidden=false;$('animId').textContent=c.notifyAnimation||'None'}
  var f=c.features||{}; ['ticker','usage','radar','rain','calendar','ha'].forEach(function(k){if(f[k]===false)hideFeat(k)});
  // WireGuard is only built for the chips with room for it; drop the card otherwise
  if(f.theme!==true){hideFeat('theme');var tc=$('themeCard');if(tc)tc.remove()}else{
