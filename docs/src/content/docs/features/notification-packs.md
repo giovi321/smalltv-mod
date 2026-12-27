@@ -34,6 +34,8 @@ Each `.sanim` file contains a 54-byte header followed by either glyphs or pixel 
 | 26 | 1 | Glyph count, zero for pixel runs |
 | 27 | 27 | Reserved, all zero |
 
+Future revisions can use the reserved bytes without changing the signature because the current firmware rejects any file with a nonzero reserved byte.
+
 Each frame is centred at native resolution. Brightness levels 0–16 scale the RGB565 components of the accent from black to full intensity.
 
 For **glyphs**, use 1–40 entries and cells 4–8 pixels wide and high. The canvas must contain whole cells. Each entry holds one brightness byte and eight row masks, leftmost pixel in bit zero. Frame data follows the dictionary. Store indices low bits first using 2 bits for up to 4 entries, 4 bits for up to 16, otherwise 8 bits. Each cell row starts on a byte boundary. The sample generator shows how to store a rotating ASCII donut.
