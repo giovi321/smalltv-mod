@@ -38,8 +38,11 @@ class UploadBuffer(unittest.TestCase):
         self.ini = read("platformio.ini")
 
     def test_esp8266_images_use_a_1024_byte_buffer(self):
-        build_flags = flags(env_text(self.ini, "smalltv"), "build_flags")
-        self.assertRegex(build_flags, r"-D\s*HTTP_UPLOAD_BUFLEN=1024\b")
+        # The flags every ESP8266 image shares; the standard image's
+        # build_flags take them in.
+        section = env_text(self.ini, "smalltv")
+        self.assertRegex(flags(section, "custom_esp8266_flags"), r"-D\s*HTTP_UPLOAD_BUFLEN=1024\b")
+        self.assertIn("${env:smalltv.custom_esp8266_flags}", flags(section, "build_flags"))
 
     def test_the_define_reaches_the_library(self):
         # build_src_flags would leave the web server library at 2048 bytes
@@ -50,7 +53,7 @@ class UploadBuffer(unittest.TestCase):
 
     def test_lean_image_inherits_it(self):
         lean = flags(env_text(self.ini, "smalltv_lean"), "build_flags")
-        self.assertIn("${env:smalltv.build_flags}", lean)
+        self.assertIn("${env:smalltv.custom_esp8266_flags}", lean)
 
     def test_the_build_checks_the_size(self):
         source = read("src/features/theme/ThemeWeb.cpp")

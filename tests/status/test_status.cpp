@@ -516,6 +516,14 @@ int main() {
     { PieceWriter<128> out(zero); writeStatusLows(out, 0, 0); out.flush(); }
     assert(zero.text == ",\"lowHeap\":0,\"lowBlk\":0");
   }
+  {  // Second heap (ESP8266 instruction RAM): left out on an image without one
+    StringSink none;
+    { PieceWriter<128> out(none); writeStatusIram(out, 0, 0); out.flush(); }
+    assert(none.text.empty());
+    StringSink some;
+    { PieceWriter<5> out(some); writeStatusIram(out, 12480, 11904); out.flush(); }
+    assert(some.text == ",\"iramHeap\":12480,\"iramBlk\":11904");
+  }
   {  // Upload reading: the heap and block at the start of the install's validation
     StringSink none;   // heap 0 = no upload since boot
     { PieceWriter<128> out(none); writeStatusUpload(out, 0, 0); out.flush(); }

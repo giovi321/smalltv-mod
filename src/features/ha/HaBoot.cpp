@@ -3,6 +3,7 @@
 #if WITH_HA
 #include "HaScreens.h"
 #include "MqttClient.h"
+#include "IramHeap.h"
 
 static HaState g_state = HA_STATE_OFF;
 
@@ -13,13 +14,17 @@ HaState haBoot(bool wanted, bool safeMode) {
   // Safe mode takes nothing: the web UI there must keep every byte for an
   // update, and the loop that would use Home Assistant does not run.
   if (safeMode) return g_state = HA_STATE_SAFE_MODE;
+  // On the ESP8266 the second heap exists only from here (IramHeap.h): there
+  // is none before, so these two are in it ahead of any TLS buffer, whenever
+  // the first connection starts.
+  iramHeapBegin();
+  g_state = HA_STATE_NO_MEMORY;
   // The store first: it is the big block (about 5.8 KB on the ESP8266).
-  if (!haScreensAlloc()) return g_state = HA_STATE_NO_MEMORY;
-  if (!mqttAlloc()) {
-    haScreensFree();   // all or nothing: a store without a client is dead weight
-    return g_state = HA_STATE_NO_MEMORY;
+  if (haScreensAlloc()) {
+    if (mqttAlloc()) g_state = HA_STATE_READY;
+    else haScreensFree();   // all or nothing: a store without a client is dead weight
   }
-  return g_state = HA_STATE_READY;
+  return g_state;
 }
 
 HaState haState() { return g_state; }
