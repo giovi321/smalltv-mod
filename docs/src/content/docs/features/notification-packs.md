@@ -3,7 +3,7 @@ title: Install a notification animation
 description: Add a pixel or ASCII animation to SmallTV and select it with the notification API.
 ---
 
-The prototype stores one `.sanim` file in LittleFS. It survives a reboot. Installing a file leaves the built-in animations and preset defaults unchanged.
+SmallTV stores one `.sanim` file in LittleFS. It survives a reboot. Installing a file leaves the built-in animations and preset defaults unchanged.
 
 ## Try the ASCII donut
 
@@ -19,12 +19,25 @@ For scripts, send a multipart file field named `file` to `POST /api/notify/insta
 
 A malformed file returns HTTP 400. A file over the upload budget returns 413. If the device is short of memory (503) or storage (507), check the Status tab before retrying. The animation shares space with your themes and other files.
 
-## Experimental package layout
+## Proposed .sanim format
 
-Each file contains only data. The prototype caps the upload at 192 KiB and reserves space for settings. The 54-byte header starts with the four bytes `SAN2`, a zero-padded 16-byte name (1–15 lowercase ASCII letters, digits, hyphens or underscores), a frame count byte and a frame duration byte. The next five bytes store width, height, cell width, cell height and glyph count, followed by 27 zero bytes. Each frame is centred at native resolution, up to 224 × 176 pixels. Use 1–48 frames. Duration is in 5 ms units (10–200). Brightness levels 0–16 scale the RGB565 components of the notification accent.
+A file contains a 54-byte header followed by either glyphs or pixel runs. Both encodings use the notification accent. The entire file must fit within 192 KiB and leave the same storage reserve as a theme upload.
+
+| Byte offset | Size in bytes | Field |
+| --- | --- | --- |
+| 0 | 4 | ASCII signature `SAN2` |
+| 4 | 16 | Name, 1–15 lowercase ASCII letters, digits, hyphens or underscores, padded with zero bytes |
+| 20 | 1 | Frame count, 1–48 |
+| 21 | 1 | Frame duration in 5 ms units, 10–200 (50–1,000 ms) |
+| 22 | 2 | Width (1–224), then height (1–176), in pixels |
+| 24 | 2 | Cell width and height in pixels, both zero for pixel runs |
+| 26 | 1 | Glyph count, zero for pixel runs |
+| 27 | 27 | Reserved, all zero |
+
+Each frame is centred at native resolution. Brightness levels 0–16 scale the RGB565 components of the accent from black to full intensity.
 
 For **glyphs**, use 1–40 entries and cells 4–8 pixels wide and high. The canvas must contain whole cells. Each entry holds one brightness byte and eight row masks, leftmost pixel in bit zero. Frame data follows the dictionary. Store indices low bits first using 2 bits for up to 4 entries, 4 bits for up to 16, otherwise 8 bits. Each cell row starts on a byte boundary. The sample generator shows how to store a rotating ASCII donut.
 
 For **pixel runs**, set both cell dimensions and the glyph count to zero. Write the compressed byte length of each frame as a little-endian 16-bit integer, then concatenate the frames. A byte below 128 encodes a black run of length one plus that value. Otherwise bits 4–6 give the repeat count minus one and bits 0–3 give brightness minus one. Runs follow row order and can span rows. Each frame must cover exactly the canvas and use at most 6,144 bytes.
 
-The installer checks the complete payload before activating it. Only one package can be installed at a time.
+The installer checks every frame and rejects trailing bytes before activating the file. Playback opens the file and allocates a fixed 898-byte decoder workspace on the first frame. Subsequent frames reuse both until the notification ends, restarts or is replaced. Queued notifications and built-in presets do not allocate a player.

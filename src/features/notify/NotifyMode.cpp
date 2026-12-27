@@ -187,6 +187,7 @@ void NotifyMode::copyText(char* dst, size_t cap, const char* src) {
 void NotifyMode::startItem(const NotifyItem& it) {
   // Only ever called with the block in place: request() takes it before the first
   // item of a run, advance() is called from service() while armed_.
+  notifyPack::stop();  // also covers a refresh, preemption or queued successor
   items_[0] = it;
 
   // Decide once per item whether the label scrolls: it depends only on the text,
@@ -244,6 +245,19 @@ void NotifyMode::advance() {
   startItem(next);
 }
 
+bool NotifyMode::active() const {
+  if (owns()) return true;
+  // main skips service() once the TTL expires. Close the file before
+  // an upload or removal can see an idle panel.
+  if (armed_) notifyPack::stop();
+  return false;
+}
+
+void NotifyMode::dismiss() {
+  if (owns()) untilMs_ = millis();
+  notifyPack::stop();
+}
+
 bool NotifyMode::owns() const {
   return armed_ && (qCount_ > 0 || (int32_t)(millis() - untilMs_) < 0);
 }
@@ -261,6 +275,7 @@ uint32_t NotifyMode::heldMs() const {
 
 void NotifyMode::retire() {
   if (!armed_) return;
+  notifyPack::stop();
   lastHeldMs_ = heldMs();   // freeze before clearing armed_
   armed_ = false;
   // The run is over, and so is its queue: owns() is false only with qCount_ == 0,

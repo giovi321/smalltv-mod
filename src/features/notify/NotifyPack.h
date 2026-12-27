@@ -51,5 +51,8 @@ constexpr const char* Path = "/notify.sanim";
 constexpr const char* Stage = "/notify.tmp";
 extern Header installed;
 
+bool room();
+bool load(const char* path, Header& result);
+void stop();
 bool draw(unsigned frame, int x, int y, uint16_t accent);
 }

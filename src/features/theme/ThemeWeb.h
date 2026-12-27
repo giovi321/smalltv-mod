@@ -13,5 +13,7 @@ void themeUploadReading(uint16_t& heap, uint16_t& blk);
 void themeLocationConsentOff();
 // Closes the install's login latch; WebPortal calls it before every handleClient().
 void themeWebCloseLatch();
+// Another feature changed LittleFS usage. The next list or upload needs a fresh reading.
+void themeWebStorageChanged();
 void themeWebBegin(WebServerClass& server, Settings& settings, bool (*requireAuth)(), bool (*requestAllowed)(), bool (*loginValid)(), bool (*uploadInProgress)());
 #endif

@@ -28,7 +28,7 @@ c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g -fsanitize=address
   -DSMALLTV_ESP8266 -DSMALLTV_FAMILY_ESP8266 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 \
   -include tests/notify/shim/host_notify.h \
   -Itests/notify/shim -Itests/fuzz/shim -Isrc -Isrc/features/notify -I"$JSON_INCLUDE" \
-  tests/notify/test_notify_heap.cpp src/features/notify/NotifyMode.cpp src/features/notify/NotifyAnims.cpp \
+  tests/notify/test_notify_heap.cpp src/features/notify/NotifyMode.cpp src/features/notify/NotifyAnims.cpp src/features/notify/NotifyPack.cpp \
   -lm -o "$heapbin" || rc=1
 "$heapbin" || rc=1
 c++ -std=c++11 -Wall -Wextra -Werror -g tests/notify/test_wiring.cpp -o "$wiringbin" || rc=1

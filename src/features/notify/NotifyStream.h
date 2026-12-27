@@ -1,7 +1,5 @@
 #pragma once
 #include "NotifyPack.h"
-#include <new>
-#include <memory>
 #ifdef ARDUINO
 #include <Arduino.h>
 #endif
@@ -20,7 +18,7 @@ struct Scratch {
   uint16_t row[MaxWidth];
   uint16_t colors[17];
   union {
-    struct { uint8_t lengths[96], chunk[256]; } pixel;
+    struct { uint8_t lengths[2 * MaxFrames], chunk[256]; } pixel;
     struct { uint8_t glyph[MaxGlyphs][9], cells[MaxWidth/4]; } text;
   };
   void tint(uint16_t c) {
@@ -30,12 +28,9 @@ struct Scratch {
 };
 
 template<class Reader, class Output>
-bool stream(Reader& f, const Header& h, int selected, uint16_t accent, Output output) {
+bool stream(Reader& f, const Header& h, Scratch& s, int selected, uint16_t accent, Output output) {
   const size_t size = f.size();
   if (selected < -1 || selected >= h.frames || !f.seek(sizeof(Header))) return false;
-  std::unique_ptr<Scratch> mem(new (std::nothrow) Scratch);
-  if (!mem) return false;
-  Scratch& s = *mem;
   s.tint(accent);
   const bool checking = selected == -1;
   const unsigned w = h.width(), height = h.height();

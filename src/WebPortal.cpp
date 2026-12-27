@@ -34,9 +34,7 @@
 #endif
 #if WITH_NOTIFY
 #include "NotifyMode.h"
-#include "NotifyAnims.h"
 #include "NotifyPack.h"
-#include "NotifyStream.h"
 #endif
 #include "Clock.h"
 #include "WgClient.h"
@@ -953,7 +951,7 @@ static bool started, ended;
 static size_t received, budget;
 static int failure;
 
-static bool room() {
+bool room() {
 #if WITH_THEME
   return ESP.getFreeHeap() >= ThemeMode::ValidateFreeHeap &&
          platformMaxFreeBlock() >= ThemeMode::ValidateLargestBlock;
@@ -966,21 +964,17 @@ static size_t available() {
 #if defined(SMALLTV_FAMILY_ESP8266)
   FSInfo info;
   if (!LittleFS.info(info)) return 0;
+  if (info.usedBytes >= info.totalBytes) return 0;
   size_t free = info.totalBytes - info.usedBytes;
   const size_t block = info.blockSize ? info.blockSize : 8192;
 #else
-  size_t free = LittleFS.totalBytes() - LittleFS.usedBytes();
+  const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+  if (used >= total) return 0;
+  size_t free = total - used;
   const size_t block = 4096;
 #endif
   const size_t reserve = std::max<size_t>(16384, settingsStoredSize() + 4096);
   return free <= reserve ? 0 : std::min<size_t>(MaxBytes, (free - reserve) / block * block);
-}
-
-static bool load(const char* path, Header& result) {
-  File f = LittleFS.open(path, "r");
-  return f && f.read(reinterpret_cast<uint8_t*>(&result), sizeof(result)) == sizeof(result)
-         && result.valid(f.size(), notifyAnimFind) &&
-         stream(f, result, -1, 0, [](unsigned, uint16_t*, unsigned) {});
 }
 
 // A request can end without UPLOAD_FILE_ABORTED or the final handler.
@@ -1025,9 +1019,16 @@ static void upload() {
   } else failure = 400;
 }
 
+static void setInstalled(const Header& header) {
+  installed = header;
+#if WITH_THEME
+  themeWebStorageChanged();
+#endif
+}
+
 static void finish() {
   if (!latch.allows()) {
-    if (requireAuth()) server.send(400, "text/plain", "Expected multipart upload");
+    if (requireAuth()) server.send_P(400, "text/plain", PSTR("Expected multipart upload"));
     return;
   }
   staging.close();
@@ -1036,21 +1037,21 @@ static void finish() {
   if (!failure && !room()) failure = 503;
   if (!failure && !load(Stage, next)) failure = 400;
   if (!failure && !LittleFS.rename(Stage, Path)) failure = 507;
-  if (!failure) installed = next;
+  if (!failure) setInstalled(next);
   const int code = failure;
   resetUpload();
-  if (code) server.send(code, "text/plain", code == 409 ? "Busy or slot occupied" :
-      code == 503 ? "Low memory" : code == 507 ? "Storage full" :
-      code == 413 ? "File too large" : "Invalid animation");
+  if (code) server.send_P(code, "text/plain", code == 409 ? PSTR("Busy or slot occupied") :
+      code == 503 ? PSTR("Low memory") : code == 507 ? PSTR("Storage full") :
+      code == 413 ? PSTR("File too large") : PSTR("Invalid animation"));
   else server.send(201, "text/plain", installed.id);
 }
 
 static void removeInstalled() {
   if (!requireAuth()) return;
-  if (g_notifyMode.active()) { server.send(409, "text/plain", "Busy"); return; }
-  if (!LittleFS.remove(Path)) { server.send(404, "text/plain", "No animation"); return; }
-  installed = Header{};
-  server.send(200, "text/plain", "Removed");
+  if (g_notifyMode.active()) { server.send_P(409, "text/plain", PSTR("Busy")); return; }
+  if (!LittleFS.remove(Path)) { server.send_P(404, "text/plain", PSTR("No animation")); return; }
+  setInstalled(Header{});
+  server.send_P(200, "text/plain", PSTR("Removed"));
 }
 
 static void begin() {

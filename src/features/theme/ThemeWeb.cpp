@@ -778,6 +778,7 @@ void themeUploadReading(uint16_t& heap, uint16_t& blk) {
 // without the final handler, and an open latch would then let the next install
 // through without a login.
 void themeWebCloseLatch() { uploadLatch.abort(); }
+void themeWebStorageChanged() { forgetFreeBytes(); }
 // A factory reset: nothing keeps the old choices, so every consent for the device location goes
 // off, in RAM (the fetch asks it) and in the index (the next boot reads it). The reset reboots the
 // device soon after. The installed themes stay. If the index cannot be written, no index is left
