@@ -115,6 +115,36 @@ static void testALocationFetchRefusedByTheClientIsNotNoted() {
   WiFi.up = false;
 }
 
+// A source whose fetch the heap gate refuses (a theme that leaves less than the floor free, FetchFreeHeap) is a
+// failed fetch for the schedule (ThemeMode: request->finish(false)): the old values stay, and the source is asked
+// again after 1, 2 and 4 minutes, then every interval (300 s here), and never every few seconds. Not a change of
+// the floor: it is what the refusal does, measured over one hour of a theme that never gets the heap.
+static void testARefusedSourceIsAskedAgainOnTheBackoffNotInATightLoop() {
+  LittleFS.files["/themes/ref.stheme"] = makeDataPackage("ref", "http://a.test/f?x=1", false);
+  startOnline("ref", 0.0f, 0.0f, false);
+  clientTakesFetch = false;
+  frames(3600000);
+  std::string gaps;
+  uint32_t shortest = 0xffffffffu;
+  for (size_t i = 1; i < fetchedAt.size(); ++i) {
+    const uint32_t gap = fetchedAt[i] - fetchedAt[i - 1];
+    if (gap < shortest) shortest = gap;
+    gaps += std::to_string(gap / 1000) + " ";
+  }
+  std::printf("[refused source, one hour] %u requests, gaps in s: %s\n", unsigned(fetchedAt.size()), gaps.c_str());
+  CHECK(fetchedAt.size() == 14);   // the count, measured over one hour: at 0, then after 60, 120, 240 s, then every 300 s
+  CHECK(shortest >= 60000);        // never a gap under a minute
+  for (size_t i = 1; i < 5 && i < fetchedAt.size(); ++i) {
+    const uint32_t want = i == 1 ? 60000 : i == 2 ? 120000 : i == 3 ? 240000 : 300000;
+    const uint32_t gap = fetchedAt[i] - fetchedAt[i - 1];
+    if (!(gap >= want && gap <= want + 1000)) std::printf("gap %u is %u ms, expected %u ms\n", unsigned(i), unsigned(gap), unsigned(want));
+    CHECK(gap >= want && gap <= want + 1000);
+  }
+  CHECK(heldValue("w.temp").empty());
+  CHECK(g_themeMode.error().length() == 0);
+  WiFi.up = false;
+}
+
 // ---- the consent ----
 // The location goes into a URL only for a theme the user has switched it on for.
 // FetchStats outcome 4 is "noconsent" (/api/status: "fetchLast":"noconsent").

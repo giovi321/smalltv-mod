@@ -14,6 +14,7 @@
 #include "webui.h"
 #include "StatusJson.h"
 #include "TlsGate.h"
+#include "IramHeap.h"
 #include "Net.h"
 #include "Gfx.h"
 #include "OtaUpdate.h"
@@ -79,6 +80,10 @@ static Settings*        S = nullptr;
 static bool             g_reboot = false;
 static uint32_t         g_rebootAt = 0;
 static bool             g_selfUpdate = false;   // GitHub self-update requested
+// A GitHub check or update is running: up to two attempts of a TLS connect and
+// a download each, which can take longer than the loop watch's 60 s. Read by
+// webPortalBusy() from the watch's timer.
+static volatile bool    g_otaBusy = false;
 static String           g_updateMsg;            // last self-update status/error
 
 static void scheduleReboot(uint32_t inMs) {
@@ -415,6 +420,7 @@ __attribute__((noinline)) static void statusReadings(smalltv::PieceWriter<128>& 
   uint16_t heap, blk;
   platformLows(heap, blk);
   smalltv::writeStatusLows(out, heap, blk);
+  smalltv::writeStatusIram(out, iramFreeHeap(), iramMaxFreeBlock());
 #if WITH_THEME
   themeUploadReading(heap, blk);
   smalltv::writeStatusUpload(out, heap, blk);
@@ -885,7 +891,9 @@ static void handleHaClear() {
 static void handleCheckUpdate() {
   if (!requireAuth()) return;
   if (!FW_GITHUB_UPDATE) { server.send(200, "application/json", FW_UPDATE_OFF_CHECK_REPLY); return; }
+  g_otaBusy = true;
   OtaLatest r = otaCheckLatest(*S);
+  g_otaBusy = false;
   JsonDocument doc;
   JsonObject o = doc.to<JsonObject>();
   o["current"] = FW_VERSION;
@@ -1379,6 +1387,7 @@ void webPortalLoop() {
   // of this.
   if (g_selfUpdate) {
     g_selfUpdate = false;
+    g_otaBusy = true;
 #if defined(SMALLTV_FAMILY_ESP8266)
     // RAM-tight chip: verify there is something to install, then queue the
     // download for the next boot (otaBootUpdate in setup(), ~45 KB free) and
@@ -1398,8 +1407,16 @@ void webPortalLoop() {
     String err = otaUpdateFromGitHub(*S);
     g_updateMsg = err.length() ? err : "updating...";
 #endif
+    g_otaBusy = false;
   }
 #endif
+}
+
+// An upload (firmware, theme, rain map) from its first part until the client
+// is dropped, a firmware write, or a GitHub check or update. Reads flags only:
+// the loop watch asks it from its timer, outside the loop.
+bool webPortalBusy() {
+  return server.uploadInProgress() || Update.isRunning() || g_otaBusy;
 }
 
 bool webPortalRebootDue() {
