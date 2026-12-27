@@ -345,7 +345,7 @@ int main() {
 
   {
     using namespace notifyPack;
-    Header h = {{'S','A','N','2'}, "donut", 48, 18, {4,4}, {}};
+    Header h = {{'S','A','N',0}, "donut", 48, 18, {4,4}, {}};
     const size_t bytes = sizeof(Header) + 3 * MaxFrames;
     CHECK(h.valid(bytes, notifyAnimFind), "48 frames fit");
     CHECK(!h.valid(bytes - 1, notifyAnimFind), "short header payload");
@@ -368,8 +368,11 @@ int main() {
       CHECK(!bad.valid(bytes, notifyAnimFind), "timing cap");
     }
     Header bad = h;
-    bad.magic[3] = '1';
-    CHECK(!bad.valid(bytes, notifyAnimFind), "unknown version");
+    for (unsigned i = 0; i < sizeof(h.magic); ++i) {
+      bad = h;
+      bad.magic[i] = '2';
+      CHECK(!bad.valid(bytes, notifyAnimFind), "invalid signature byte %u", i);
+    }
     bad = h;
     memset(bad.id, 'x', sizeof(bad.id));
     CHECK(!bad.valid(bytes, notifyAnimFind), "unterminated name");
@@ -458,7 +461,7 @@ int main() {
         return n;
       }
     } f;
-    Header h = {{'S','A','N','2'}, "orbit", 2, 17, {4,4}, {}};
+    Header h = {{'S','A','N',0}, "orbit", 2, 17, {4,4}, {}};
     uint8_t* data = f.bytes + sizeof(Header);
     f.len = sizeof(Header)+7;
     data[0] = 1; data[2] = 2;

@@ -25,7 +25,7 @@ Each `.sanim` file contains a 54-byte header followed by either glyphs or pixel 
 
 | Byte offset | Size in bytes | Field |
 | --- | --- | --- |
-| 0 | 4 | ASCII signature `SAN2` |
+| 0 | 4 | ASCII `SAN` followed by a zero byte (`53 41 4E 00` in hex) |
 | 4 | 16 | Name, 1–15 lowercase ASCII letters, digits, hyphens or underscores, padded with zero bytes |
 | 20 | 1 | Frame count, 1–48 |
 | 21 | 1 | Frame duration in 5 ms units, 10–200 (50–1,000 ms) |

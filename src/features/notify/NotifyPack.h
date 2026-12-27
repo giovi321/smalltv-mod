@@ -28,7 +28,7 @@ struct Header {
 
   bool valid(size_t bytes, int (*builtIn)(const char*)) const {
     if (bytes > MaxBytes || !frames || hold() < 50 || hold() > 1000) return false;
-    if (memcmp(magic, "SAN2", 4) || frames > MaxFrames || !width() || !height() ||
+    if (memcmp(magic, "SAN", sizeof(magic)) || frames > MaxFrames || !width() || !height() ||
         width() > MaxWidth || height() > MaxHeight) return false;
     for (uint8_t byte : reserved) if (byte) return false;
     if (glyphs()) {
@@ -46,7 +46,7 @@ struct Header {
   }
   bool matches(const char* name) const { return id[0] && !strcasecmp(id, name); }
 };
-static_assert(sizeof(Header) == 54, "SAN2 layout");
+static_assert(sizeof(Header) == 54, "SAN header layout");
 constexpr const char* Path = "/notify.sanim";
 constexpr const char* Stage = "/notify.tmp";
 extern Header installed;

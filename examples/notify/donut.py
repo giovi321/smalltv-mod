@@ -52,7 +52,7 @@ def sample():
             rows = [int(f'{row:05b}'[::-1], 2) for row in GLYPHS[level]]
             glyph = bytes([6 + level if level else 0, *rows, 0])
             indices.append(dictionary.setdefault(glyph, len(dictionary)))
-    header = pack('<4s16s7B27x', b'SAN2', b'donut', 32, 18, 168, 160, 6, 8, len(dictionary))
+    header = pack('<4s16s7B27x', b'SAN\0', b'donut', 32, 18, 168, 160, 6, 8, len(dictionary))
     data = bytes(a | (b << 4) for a, b in zip(indices[::2], indices[1::2]))
     return header + b''.join(dictionary) + data
 
