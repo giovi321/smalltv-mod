@@ -8,7 +8,10 @@ and src/rainmap.js are the source of truth: edit them, then rerun:
 
     python tools/gzip_webui.py
 
-Python 3 stdlib only. Output is deterministic (gzip header mtime=0), so
+For smaller headers, install the optional zopfli package pinned in
+tools/requirements.txt with `python -m pip install -r tools/requirements.txt`.
+Without it the script uses standard-library gzip. --check needs only the
+standard library. With the same compressor, output is deterministic, so
 re-running without changes leaves the headers untouched on the same machine.
 Another zlib build (zlib-ng, say) can compress to other bytes, so CI runs
 `python tools/gzip_webui.py --check`, which compares what each header
@@ -64,9 +67,17 @@ def check() -> int:
 
 
 def main() -> None:
+    try:
+        from zopfli.gzip import compress
+    except ImportError:
+        print("zopfli not installed, using standard gzip (larger headers)", file=sys.stderr)
+
+        def compress(data: bytes) -> bytes:
+            return gzip.compress(data, compresslevel=9, mtime=0)
+
     for src, out, name, what in FILES:
         raw = source(src)
-        blob = gzip.compress(raw, compresslevel=9, mtime=0)
+        blob = compress(raw)
         lines = [HEADER.format(src=src, what=what, name=name)]
         for i in range(0, len(blob), 16):
             chunk = blob[i:i + 16]
