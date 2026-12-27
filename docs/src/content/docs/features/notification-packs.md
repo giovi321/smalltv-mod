@@ -3,7 +3,7 @@ title: Install a notification animation
 description: Add a pixel or ASCII animation to SmallTV and select it with the notification API.
 ---
 
-SmallTV stores one `.sanim` file in LittleFS. It survives a reboot. Installing a file leaves the built-in animations and preset defaults unchanged.
+Custom notification animations use the SAN format and the `.sanim` file extension. SmallTV stores one animation at a time in LittleFS. It survives a reboot. Installing a file leaves the built-in animations and preset defaults unchanged.
 
 ## Try the ASCII donut
 
@@ -19,9 +19,9 @@ For scripts, send a multipart file field named `file` to `POST /api/notify/insta
 
 A malformed file returns HTTP 400. A file over the upload budget returns 413. If the device is short of memory (503) or storage (507), check the Status tab before retrying. The animation shares space with your themes and other files.
 
-## Proposed .sanim format
+## SAN file format
 
-A file contains a 54-byte header followed by either glyphs or pixel runs. Both encodings use the notification accent. The entire file must fit within 192 KiB and leave the same storage reserve as a theme upload.
+Each `.sanim` file contains a 54-byte header followed by either glyphs or pixel runs. Both encodings use the notification accent. The entire file must fit within 192 KiB and leave the same storage reserve as a theme upload.
 
 | Byte offset | Size in bytes | Field |
 | --- | --- | --- |

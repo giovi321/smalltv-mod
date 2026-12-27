@@ -1,4 +1,4 @@
-"""Generate the ASCII donut in SAN2 format using only Python's standard library."""
+"""Generate donut.sanim in SAN format using only Python's standard library."""
 from math import cos, sin, tau
 from pathlib import Path
 from struct import pack
