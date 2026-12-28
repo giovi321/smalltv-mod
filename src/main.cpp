@@ -52,6 +52,7 @@
 #endif
 #if WITH_HA
 #include "HaBoot.h"
+#include "HaScreens.h"
 #include "HaMode.h"
 #include "MqttClient.h"
 #endif
@@ -121,6 +122,26 @@ bool appCarouselHasPage(const Settings& s) {
     if (smalltv::carouselHas(s, kModes[i])) return true;
   return false;
 }
+
+#if WITH_HA
+// True when Home Assistant is, or can become, the mode on screen: the mode
+// itself, a page of the carousel, or the first compiled mode where
+// activeMode() falls back to it (as appModeCompiled and appCarouselHasPage
+// say for the ticker). The screen store is held only then (HaBoot.h, #254).
+bool appHaShown(const Settings& s) {
+  if (s.mode == MODE_HA) return true;
+  const bool first = kModeCount && kModes[0]->modeConst() == MODE_HA;
+  if (s.mode == MODE_CAROUSEL) return s.carouselHa || (first && !appCarouselHasPage(s));
+  return first && !appModeCompiled(s.mode);
+}
+
+// The mode loop() last put on screen. An HTTPS fetch that is short of heap
+// can take the screen store back while another page is shown (appReleaseForTls);
+// it is taken again when the Home Assistant page comes back (#254).
+static uint8_t g_onScreenMode = 0xFF;
+static bool g_haTlsReleased = false;
+static bool haStoreShown(const Settings& s) { return appHaShown(s) && !g_haTlsReleased; }
+#endif
 
 static Settings g_settings;
 static String   g_resetReason;        // why the chip last reset (diagnostics)
@@ -300,9 +321,18 @@ void appRelease() {
 void appReleaseForTls(uint32_t needFree, uint32_t needBlock) {
 #if WITH_THEME
   g_themeMode.release(needFree, needBlock);
-#else
-  (void)needFree; (void)needBlock;
 #endif
+#if WITH_HA && defined(SMALLTV_FAMILY_ESP8266)
+  // Still short: the Home Assistant screen store (5,792 B), unless its page is
+  // on screen. The screens are in /ha_screens.json and retained on the broker,
+  // and come back when the page is shown again, as after a boot (#254).
+  if ((ESP.getFreeHeap() < needFree || platformMaxFreeBlock() < needBlock) &&
+      g_onScreenMode != MODE_HA && haScreensHeld()) {
+    g_haTlsReleased = true;
+    haStoreSync(false);
+  }
+#endif
+  (void)needFree; (void)needBlock;
 }
 
 #if WITH_THEME && defined(SMALLTV_FAMILY_ESP8266)
@@ -378,6 +408,9 @@ void setup() {
   // and only when a broker host is set. If the heap says no, or this is safe
   // mode, Home Assistant stays off and /api/status says why.
   haBoot(haWanted(g_settings), g_safeMode);
+  // The screen store goes back at once when Home Assistant is not shown, so
+  // what is taken next does not sit above a hole (#254).
+  haStoreSync(appHaShown(g_settings));
 #endif
 
   Serial.println("[boot] display");
@@ -492,6 +525,10 @@ void loop() {
   // device past its own recovery page. Self-gates on WiFi STA + broker config.
   platformLoopStage(LOOP_STAGE_MQTT);
   mqttLoop();
+  // The screen store follows the settings: given back when Home Assistant is
+  // taken off, or for an HTTPS fetch while another page is on screen (HaBoot.h,
+  // #254). It is taken again below, when the Home Assistant page is next shown.
+  haStoreSync(haStoreShown(g_settings));
 #endif
 
   // Closed connections that got no answer and that lwIP would retransmit for
@@ -573,6 +610,14 @@ void loop() {
 #endif
 
   DisplayMode* m = activeMode(g_settings);
+#if WITH_HA
+  // Before the page draws, so the Home Assistant page finds its store.
+  g_onScreenMode = m ? m->modeConst() : 0xFF;
+  if (g_onScreenMode == MODE_HA && g_haTlsReleased) {
+    g_haTlsReleased = false;
+    haStoreSync(haStoreShown(g_settings));
+  }
+#endif
   if (m) {
     platformLoopStage(LOOP_STAGE_MODE, m->modeConst());
     if (restore) m->wake(g_settings);
