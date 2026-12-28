@@ -17,6 +17,7 @@ A device must serve
 an unauthenticated HTTP GET at /api/system/info on port 80 with a numeric
 `hashRate_10m` in GH/s. The JSON body must fit in 6 KiB.
 Missing optional metrics show as dashes.
+A poll is skipped, with `Low heap`, when the free heap is under 16,000 bytes.
 
 ## Set up
 
@@ -40,6 +41,6 @@ your pool before assuming a reward.
 
 With **Show new block alerts** enabled, the Miner page shows a Bitcoin
 coin, looping fireworks and a moving highlight over **BLOCK FOUND**.
-The warning stays visible during the animation. Use the notification
-acknowledgement button action or disable alerts to clear it. The carousel
+The warning stays visible during the animation. On boards with a touch button, the notification
+acknowledgement button action clears it. On any board, disabling alerts and saving clears it. The carousel
 continues to rotate. The alert is held in RAM and does not survive a reboot.

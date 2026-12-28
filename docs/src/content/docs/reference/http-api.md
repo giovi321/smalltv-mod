@@ -16,7 +16,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | Method and route | What it does |
 |---|---|
 | `GET /` | The settings page |
-| `GET /api/config` | The settings as JSON, without passwords or the WireGuard private key, plus `features` (which of `ticker`, `usage`, `radar`, `rain`, `calendar`, `ha`, `theme`, `wireguard` and `button` the build has) and `chip` (`esp8266`, `esp32c2` or `esp32`). `503` with `not enough memory` when the device cannot build the whole reply; try again |
+| `GET /api/config` | The settings as JSON, without passwords or the WireGuard private key, plus `features` (which of `ticker`, `usage`, `radar`, `rain`, `miner`, `calendar`, `ha`, `theme`, `wireguard`, `warm` (the warm night tint) and `button` the build has), `chip` (`esp8266`, `esp32c2` or `esp32`) and, in builds with notifications, `notifyAnimation` (the name of the installed animation, empty when there is none). `503` with `not enough memory` when the device cannot build the whole reply; try again |
 | `POST /api/config` | Applies the settings in the JSON body and saves them. Answers `{"ok":true,"reboot":<bool>}`; `reboot` is true when the WiFi list or the hostname changed, and the device then restarts. An `ha` member says that Home Assistant needs a restart. `400` for a body that is not JSON, `503` with `not enough memory` when the device has no heap for the save, which keeps the old settings |
 | `GET /api/status` | Live device state, see [below](#the-status-reply) |
 | `GET /api/scan` | A WiFi scan: a list of up to 25 `{"ssid","rssi","enc"}` |
@@ -28,7 +28,7 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `GET /rainmap.js` | The page's map builder (`src/rainmap.js`), gzipped. Only on a board with the map, as are `POST` and `DELETE /api/rain/map` |
 | `POST /api/factory` | Erases every setting, switches off every theme's permission to send the device location (the installed themes stay), and restarts in SETUP MODE |
 | `POST /api/crash/clear` | Clears the last-crash record (v3.5.0 or later) |
-| `GET /api/export` | Downloads the settings as `smalltv-config.json`. With a web password set: the saved `config.json`, with the WiFi passwords, the WireGuard private key and the other secrets in clear text. Without one (v3.22.0 or later): the settings as `GET /api/config` gives them, without the secrets or `features` and `chip`; `503` with `not enough memory` as for `GET /api/config` |
+| `GET /api/export` | Downloads the settings as `smalltv-config.json`. With a web password set: the saved `config.json`, with the WiFi passwords, the WireGuard private key and the other secrets in clear text. Without one (v3.22.0 or later): the settings as `GET /api/config` gives them, without the secrets, `features`, `chip` or `notifyAnimation`; `503` with `not enough memory` as for `GET /api/config` |
 | `POST /api/import` | Applies a `config.json` from the body, saves it and restarts. A secret missing or blank in the file keeps the saved one |
 | `GET /api/checkupdate` | Compares the running version with the newest GitHub release: `current`, `ok`, `latest`, `newer`, and `error` when the check failed |
 | `POST /api/selfupdate` | Starts the GitHub self-update |
@@ -36,6 +36,8 @@ The settings page talks to the device through a small JSON API over plain HTTP, 
 | `POST /api/usage` | The usage daemon's push: `{"s":29,"sr":142,"w":4,"wr":9876,"st":"normal","ok":true}`, session and weekly percent and minutes to each reset. See [Claude usage meter](/smalltv-mod/features/usage/) |
 | `POST /api/activity?state=running\|done\|idle` | The Claude Code prompt state on the usage screen (v3.4.0 or later) |
 | `POST /api/notify` | A notification overlay, see [Notifications](/smalltv-mod/features/notify/). Answers 400 for a bad request, 429 for a full queue, and 503 (`notify: no memory`) when the device had no heap for the overlay: send it again |
+| `POST /api/notify/install` | Installs a custom notification animation (v3.27.0 or later): one multipart `.sanim` file in the field `file`. `201` with the name, `400` for an invalid file, `409` when an animation is already installed or a notification is on screen, `413` over the size budget, `503` for low memory, `507` for full storage. See [Install a notification animation](/smalltv-mod/features/notification-packs/) |
+| `POST /api/notify/remove` | Removes the installed animation. `404` when there is none, `409` while a notification is on screen |
 | `POST /api/ha/clear` | Wipes every Home Assistant screen from the device and deletes the broker's retained copies: `{"ok":true,"cleared":N,"broker":<bool>}` |
 | `GET /api/themes`, `POST /api/themes/install`, `/select`, `/delete`, `/location` | Theme packages, see [Theme clocks](/smalltv-mod/features/themes/#http-api) |
 
@@ -73,6 +75,8 @@ leave the settings unchanged. The same validation applies to imports.
 | `night`, `nightHeld` | Night mode dims the screen now; the night window is active but waits for a fresh NTP sync |
 | `sun`, `bl` | Today's sunrise and sunset when the sun schedule runs, and the backlight level 0 to 255. See [Sunrise and sunset brightness](/smalltv-mod/features/sun/#seeing-what-it-does) |
 | `ha` | When set: why Home Assistant is not running as set, `memory`, `safe` or `reboot`. See [Home Assistant screens](/smalltv-mod/features/ha/#switching-it-on-and-off-needs-a-restart) |
+| `themeError` | When set: a theme was refused for lack of memory, or the save of a picked theme failed |
+| `miner` | Builds with the AxeOS page, after the first poll: `attempts`, `successes`, the last `http` code, `bytes`, `ms`, `heapBefore`, `ageSec` since the last good poll (when there was one) and `error`. See [AxeOS miner](/smalltv-mod/features/miner/) |
 | `tickerError` | When set: `ticker: no memory`. The ticker is in use but the block that holds its prices could not be taken from the heap. It tries again on every tick, and the member goes away once the block is taken or the ticker is switched off. See [Timing and data](/smalltv-mod/features/ticker/#timing-and-data) |
 | `wg` | The tunnel: `compiledIn`, `enabled`, `up`, `held`, `badConfig`, and in a build with the client `stage`, `attempts`, `endpointIp` and `lastHandshake` (Unix time) |
 | `lastCrash` | When a record exists (ESP8266, v3.5.0 or later): `reason`, `fw`, the registers `exccause`, `epc` and `addr` when the chip recorded them, and `uptime` in seconds. From v3.13.0 also `heap`, `maxBlock`, `failSize`, `failAddr`, `lowHeap`, `lowBlk`, `trace` and `more`, each left out when not measured. From v3.26.0 also `stage`, the part of the main loop that was running, and `mode` when `stage` is `mode`; the reason `Loop stalled` means the main loop made no pass for 60 seconds, and `Low memory` that the free heap stayed under 4,096 bytes for 120 seconds. The ESP32 models report these two records too. See [Troubleshooting](/smalltv-mod/manual/troubleshooting/#the-screen-shows-crash) |

@@ -3,7 +3,7 @@ title: Hardware and variants
 description: The supported boards (ESP8266, the two ESP32-C2 boards, the classic-ESP32 NM-TV-154, and the SmallTV Pro), how to tell them apart, and the pin map for each.
 ---
 
-Four boards share the same cube. Confirm which one you have before you flash it, because they use different chips and flash differently. All of them have the same 1.54" 240×240 ST7789 IPS panel.
+Five boards share the same cube. Confirm which one you have before you flash it, because they differ in chip or wiring and flash differently. All of them have the same 1.54" 240×240 ST7789 IPS panel.
 
 The GeekMagic SmallTV is a 45 × 35 × 40 mm cube with a 28 × 28 mm colour screen and a USB-C port for power. It sells for about 6 to 8 EUR on AliExpress. A second version, sold under the same "smart weather clock" listing, has an ESP32-C2 instead of the ESP8266 in the same case with the same screen. The NMMiner NM-TV-154 BTC lottery miner uses the same cube and screen with a classic ESP32 inside. GeekMagic's higher-end model, the SmallTV Pro, has a classic ESP32 with 8 MB of flash.
 
@@ -46,7 +46,7 @@ The product photos show each unit's stock firmware, and the screen style varies 
 | WireGuard VPN | not available on this chip |
 | Build env | `smalltv`, or `smalltv_lean` |
 
-Two images are published for this board. `smalltv-mod-firmware.bin` has every feature. `smalltv-mod-firmware-lean.bin` is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 7 KB more heap (7,660 bytes less static RAM, measured on 3.15.3). This matters only on this board: the ESP8266 shares one 80 KB arena between static allocations and the heap, and the radar and cash.ch fetches both refuse to start a TLS handshake when the heap runs short. [Which release file to download](/smalltv-mod/reference/release-assets/) covers when to pick which.
+Two images are published for this board. `smalltv-mod-firmware.bin` has every feature. `smalltv-mod-firmware-lean.bin` is the same code with Home Assistant screens, the usage meter and theme clocks compiled out, which leaves about 7 KB more heap (7,660 bytes less static RAM, measured on 3.15.3). The lean image also has the [AxeOS miner](/smalltv-mod/features/miner/) page, which the standard image leaves out. This matters only on this board: the ESP8266 shares one 80 KB arena between static allocations and the heap, and the radar and cash.ch fetches both refuse to start a TLS handshake when the heap runs short. [Which release file to download](/smalltv-mod/reference/release-assets/) covers when to pick which.
 
 ### Pin map
 

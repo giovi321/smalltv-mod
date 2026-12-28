@@ -3,7 +3,7 @@ title: Settings explained
 description: Every tab in the settings page, and every option in it, in plain language.
 ---
 
-The settings page is a single page with tabs across the top: Status, WiFi, Display, Ticker, Clawdmeter, Radar, Rain, Home Assistant, System. Not every device has all of them: the lean ESP8266 image has no Clawdmeter or Home Assistant tab, and the NM-TV-154's `-esp32-wg` image has no Rain tab. This page goes through each tab. For the technical reference (data source details, exact request formats) see [Data sources](/smalltv-mod/reference/data-sources/) and each mode's own page.
+The settings page is a single page with tabs across the top: Status, WiFi, Display, Ticker, AxeOS, Clawdmeter, Radar, Rain, Calendar, Home Assistant, System. Not every device has all of them: the standard ESP8266 image has no AxeOS tab, the lean ESP8266 image has no Clawdmeter or Home Assistant tab, and the NM-TV-154's `-esp32-wg` image has no Rain tab. This page goes through each tab. For the technical reference (data source details, exact request formats) see [Data sources](/smalltv-mod/reference/data-sources/) and each mode's own page.
 
 One button applies everything: **Save settings**, at the bottom of the page, under every tab. Nothing you type takes effect until you press it. If a save fails, a message on the page says why, and the device keeps its previous settings.
 
@@ -29,7 +29,7 @@ Networks must be 2.4 GHz. If your network is not in the scan, see [Troubleshooti
 
 ## Display
 
-**Mode**: which feature is on screen (Ticker, Clawdmeter, Radar, Rain, Home Assistant or Theme clock), named after the tab that configures it. Or pick **Carousel** to rotate between the modes you tick below it, staying on each for the number of seconds you set (30 by default). **Theme clock** and **Rain** start unticked in the carousel. Tick Theme clock once a theme is installed. Each mode has its own tab whether or not it is active, so you can set up the ticker and the radar first and switch to Carousel once both are ready.
+**Mode**: which feature is on screen (Ticker, AxeOS, Clawdmeter, Radar, Rain, Calendar, Home Assistant or Theme clock), named after the tab that configures it. Or pick **Carousel** to rotate between the modes you tick below it, staying on each for the number of seconds you set (30 by default). **Theme clock**, **Rain**, **Calendar** and **AxeOS** start unticked in the carousel. Tick Theme clock once a theme is installed. Each mode has its own tab whether or not it is active, so you can set up the ticker and the radar first and switch to Carousel once both are ready.
 
 **Theme clocks**: pick an installed clock face and press **Use theme**, remove one with **Remove**, or choose a `.stheme` file and press **Install .stheme** to add one. Themes are made in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/), and the format is in [Theme clocks](/smalltv-mod/features/themes/). The lean ESP8266 image leaves this card out.
 
@@ -56,11 +56,15 @@ Enable **Rotate clock themes** to [cycle through selected faces](/smalltv-mod/fe
 
 **Color scheme**: swap which colour means up and which means down, for people used to the reverse convention.
 
-**What to show**: tick or untick each of the name, price, change line, chart, timeframe label, "updated N seconds ago" line, rotation dots and portfolio page.
+**What to show**: tick or untick each of the name, price, change line, chart, timeframe label, "updated N seconds ago" line, rotation dots and portfolio page. **Multi-ticker dashboard** (off by default) shows up to six symbols on one screen instead of one at a time, see [Multi-ticker dashboard](/smalltv-mod/features/ticker/#multi-ticker-dashboard).
 
 **Tickers**: up to eight rows, each with a symbol, an optional display name, a data source, and an optional quantity and cost that turn it into a position (see [Everyday use](/smalltv-mod/manual/everyday/#the-portfolio-page)). Yahoo Finance is the default source and needs no other setup. [Data sources](/smalltv-mod/reference/data-sources/) covers the other sources and what their symbol field expects.
 
 **cash.ch symbol finder**: paste a link from cash.ch, an ISIN or an instrument name, press Find, and click a result to add it as a ticker. The search runs from your browser, not from the device.
+
+## AxeOS
+
+The IPv4 address of an AxeOS-compatible miner on your network, the minimum refresh interval (10 to 300 seconds, 15 by default) and **Show new block alerts** (on by default). The tab is in the lean ESP8266 image and every ESP32 image, not in the standard ESP8266 image. [AxeOS miner](/smalltv-mod/features/miner/) has the details.
 
 ## Clawdmeter
 
@@ -70,11 +74,11 @@ Two fields: the address of the daemon on your PC (the small program that reads y
 
 ## Radar
 
-**Home location**: your latitude and longitude in decimal degrees, the point the radar is centred on. Until these are set, the radar screen shows "Set home location" instead of a scope.
+**Home location**: "Use the device location" (on by default) centres the radar on the location set in the Display tab's Clock & night mode card. Untick it to enter a latitude and longitude in decimal degrees for the radar only. Until a location is set, the radar screen shows "Set home location" instead of a scope.
 
 **Range & data**: how far the scope reaches, in kilometres or miles, how often it refreshes, and the aircraft data source: the free adsb.lol or adsb.fi services (no setup needed) or your own webhook. [Plane radar](/smalltv-mod/features/radar/) explains all three sources. On the ESP8266 the two free services no longer work directly, so it needs the webhook and a [relay](/smalltv-mod/features/radar-relay/). On the ESP8266, 3.14.0 sends no radar request at all, the webhook's included, so every poll ends in `connect failed` with `http` -2. The fix ([#161](https://github.com/giovi321/smalltv-mod/pull/161)) is in 3.14.1. Firmware up to 3.13.1 is not affected.
 
-**What to show**: the size of the markers and labels, a minimum altitude below which aircraft are hidden (to filter out ground traffic at a nearby airport), separate toggles for callsign/altitude labels, speed vectors and the rim dots for traffic beyond the outer ring, and on the SmallTV Pro the map under the scope (downloaded in the Rain tab).
+**What to show**: the size of the markers and labels, the colours of the aircraft markers, radar lines, radar text and airports, a minimum altitude below which aircraft are hidden (to filter out ground traffic at a nearby airport), separate toggles for callsign/altitude labels, speed vectors and the rim dots for traffic beyond the outer ring, and on the SmallTV Pro the map under the scope (downloaded in the Rain tab).
 
 **Airports**: up to six, each an ICAO code (for example `LSZH` for Zurich) with its own latitude and longitude, drawn as small markers on the scope.
 
@@ -88,11 +92,19 @@ The rain radar: the last 2 hours of rain around a point, from RainViewer, looped
 
 **What to show**: the size of the texts and city markers (Small, Medium or Large), the nearby cities as reference markers, and the wind arrow (off, at cloud level or at the ground) with its speed unit. The wind arrow makes one more request per refresh, to Open-Meteo. On the SmallTV Pro, **Download map for the radar location** puts land, sea, coastlines and borders under the rain and the plane radar. See [Map under the radar](/smalltv-mod/features/rain/#map-under-the-radar).
 
+## Calendar
+
+**Calendar feed**: the source (an iCalendar `.ics` link or a JSON webhook) and its address. The stored address is never shown again; leave the field blank to keep it, or tick "Clear the stored address".
+
+**What to show**: how many days to look ahead, how often to refresh, all-day events and the location of the next event. [Calendar](/smalltv-mod/features/calendar/) has the details.
+
 ## Home Assistant
 
 **MQTT**: the address and port of your MQTT broker (1883 by default), an optional username and password, and how many seconds each screen stays up (15 by default). Leave the address blank to switch the feature off. Switching it on or off takes effect after a restart (System tab, **Reboot**). Changing from one broker to another takes effect at once. **Clear screens** removes every screen from the device and from the broker. What to publish is in [Home Assistant screens](/smalltv-mod/features/ha/).
 
 ## System
+
+**Notification animation**: install or remove the one custom `.sanim` animation a notification can play, see [Install a notification animation](/smalltv-mod/features/notification-packs/).
 
 **Update from GitHub**: shows the installed version, and "Check for latest" compares it with the newest release. If a newer one exists, "Update now" downloads and installs it, restarting the device once or twice depending on the model.
 

@@ -7,7 +7,7 @@ Once the device is on your WiFi it needs no attention. It fetches its data, redr
 
 ## Reading the ticker screen
 
-The screen shows one symbol at a time and moves to the next every ten seconds by default.
+The screen shows one symbol at a time and moves to the next every ten seconds by default. The optional [multi-ticker dashboard](/smalltv-mod/features/ticker/#multi-ticker-dashboard) shows up to six symbols at once instead.
 
 - The large number is the current price, with its currency in front. Non-dollar currencies appear as a three-letter code (`CHF 79.73`, `EUR 12.40`) because the built-in font has no euro or franc sign
 - Below it are the price change and the percentage change, with an arrow. Up is green and down is red by default, and you can swap the colours

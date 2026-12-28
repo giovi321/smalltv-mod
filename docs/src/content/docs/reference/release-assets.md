@@ -12,7 +12,7 @@ Get them from the [Releases page](https://github.com/giovi321/smalltv-mod/releas
 | File | Board | Use it for |
 |------|-------|-----------|
 | `smalltv-mod-firmware.bin` | SmallTV, SmallTV-ultra and SDPro (ESP8266) | The normal install and every later update |
-| `smalltv-mod-firmware-lean.bin` | Same ESP8266 boards | The same device when it needs more heap. Home Assistant screens, the usage meter and theme clocks are compiled out |
+| `smalltv-mod-firmware-lean.bin` | Same ESP8266 boards | The same device when it needs more heap. Home Assistant screens, the usage meter and theme clocks are compiled out, and the AxeOS miner page is in |
 | `smalltv-mod-loader.bin` | SmallTV-ultra and SDPro (ESP8266) | One-time first install when the stock updater rejects the full image |
 | `smalltv-mod-firmware-c2.bin` | SmallTV (ESP32-C2 / ESP8684) | Updates, once this firmware is already running |
 | `smalltv-mod-firmware-c2.factory.bin` | SmallTV (ESP32-C2 / ESP8684) | The first install, over USB-C |
@@ -41,13 +41,15 @@ The `<target>` suffix names the board. No suffix means the original ESP8266:
 
 | Suffix | Board |
 |--------|-------|
-| none | SmallTV, SmallTV-ultra and SDPro (ESP8266), all features |
-| `-lean` | The same ESP8266 boards, without Home Assistant screens, the usage meter or theme clocks |
+| none | SmallTV, SmallTV-ultra and SDPro (ESP8266), every feature except the AxeOS miner page |
+| `-lean` | The same ESP8266 boards, without Home Assistant screens, the usage meter or theme clocks, with the AxeOS miner page |
 | `-c2` | SmallTV with the ESP32-C2 / ESP8684 chip and a CH340C USB-serial chip |
 | `-c2-sdc2` | The other ESP8684 SmallTV, the SDC2 board, with no USB-serial chip and the display on other pins |
 | `-esp32` | NM-TV-154, classic ESP32, 4 MB flash |
 | `-esp32-wg` | The same NM-TV-154, with the WireGuard client compiled in |
 | `-esp32-pro` | SmallTV Pro, classic ESP32, 8 MB flash |
+
+The [AxeOS miner](/smalltv-mod/features/miner/) page is in the lean ESP8266 image and in every ESP32 image (`-c2`, `-c2-sdc2`, `-esp32`, `-esp32-wg`, `-esp32-pro`), not in the standard ESP8266 image.
 
 `.factory` marks a merged image. It contains the bootloader, the partition table and the app, and is written to flash offset `0x0` over a cable. A name without `.factory` is an app image: only the application, sized for an OTA slot. The ESP32 boards need the factory image for their first install and the app image for later updates. The ESP8266 needs no factory variant, because its single image already has everything.
 
@@ -67,7 +69,7 @@ Switching variants is a manual upload, never a self-update. Download the other `
 
 Settings are kept. Both images in a pair read the same `config.json` from the same LittleFS partition, and neither changes the layout. A WireGuard configuration survives a round trip: the settings store keeps the `wg` block whether or not the running image has the client, so a device moved from `esp32-wg` to `esp32` and back finds the tunnel set up as it was. From 3.5.0 the same holds for saves made on the lean image. A save there leaves the carousel slots of the features lean lacks, and a stored mode it cannot show, as they were, so they are still set when the device goes back to the standard image.
 
-One thing is lost, on the ESP8266 pair only. The lean image has no Home Assistant module, so screens already pushed to the device are dropped and their MQTT topics are no longer subscribed. Your retained messages on the broker stay, so going back to the standard image and letting it resubscribe brings the screens back.
+Two things are lost, on the ESP8266 pair only. The lean image has no Home Assistant module, so screens already pushed to the device are dropped and their MQTT topics are no longer subscribed. Your retained messages on the broker stay, so going back to the standard image and letting it resubscribe brings the screens back. The standard image has no AxeOS page, so the first save on it drops the miner settings.
 
 After the switch the System tab reports the new variant, and self-update follows the new one.
 
@@ -75,7 +77,7 @@ After the switch the System tab reports the new variant, and self-update follows
 
 The ESP8266 shares a single 80 KB DRAM arena between static allocations and the heap, so every compiled-in feature costs heap that TLS then cannot use. The HTTPS fetches refuse to start a handshake when memory runs short: the plane radar and a cash.ch quote each need a 16,000-byte contiguous block, and from v3.13.0 a Yahoo quote needs free heap for its receive buffer plus 17,000 bytes for the handshake and 5,120 bytes kept for the WiFi SDK, and a 6,900-byte block. Below that the affected screen goes quiet, and since 2.12.1 the Status tab's Radar line says so.
 
-The lean image gives that memory back. On 3.15.3, with the ticker, radar, MQTT, usage and notification buffers on the heap, static RAM is 46,404 bytes for the standard image and 38,744 for lean, so the heap starts 7,660 bytes larger. Lean compiles out Home Assistant, the usage meter and theme clocks.
+The lean image gives that memory back. On 3.15.3, with the ticker, radar, MQTT, usage and notification buffers on the heap, static RAM is 46,404 bytes for the standard image and 38,744 for lean, so the heap starts 7,660 bytes larger. Lean compiles out Home Assistant, the usage meter and theme clocks. It compiles in the AxeOS miner page, which the standard image leaves out to save flash.
 
 Since 3.5.0 the standard image also leaves out the largest part of Home Assistant when it is not used: the four-screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer come from the heap at boot, and only when a broker host is set. On a standard ESP8266 running the Pixel Room theme, free heap is about 14.4 KB with the broker host blank and about 7.3 KB with Home Assistant on. So a device that does not use Home Assistant needs the lean image only when it also does not use theme clocks and still runs short.
 

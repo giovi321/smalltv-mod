@@ -19,11 +19,11 @@ pio device monitor -e smalltv_c2   # serial logs @ 115200
 pio run -e smalltv_loader          # ESP8266 loader for the SmallTV-ultra
 ```
 
-There are eight envs: six published images, the loader, and `smalltv_noupdate`, which CI builds but does not publish (see [Build options for forks](#build-options-for-forks)). Two boards get two images each: the ESP8266 (`smalltv` and `smalltv_lean`) and the NM-TV-154 (`smalltv_esp32` and `smalltv_esp32_wg`). Which file each env becomes is in [Which release file to download](/smalltv-mod/reference/release-assets/).
+There are nine envs: seven published images, the loader, and `smalltv_noupdate`, which CI builds but does not publish (see [Build options for forks](#build-options-for-forks)). Two boards get two images each: the ESP8266 (`smalltv` and `smalltv_lean`) and the NM-TV-154 (`smalltv_esp32` and `smalltv_esp32_wg`). Which file each env becomes is in [Which release file to download](/smalltv-mod/reference/release-assets/).
 
 ## The smalltv_lean env
 
-`smalltv_lean` builds the same ESP8266 code as `smalltv` with Home Assistant screens, the Claude usage meter and theme clocks compiled out, to gain heap. It is published as `smalltv-mod-firmware-lean.bin`.
+`smalltv_lean` builds the same ESP8266 code as `smalltv` with Home Assistant screens, the Claude usage meter and theme clocks compiled out, to gain heap, and with the AxeOS miner page compiled in. It is published as `smalltv-mod-firmware-lean.bin`.
 
 ```bash
 pio run -e smalltv_lean
@@ -38,7 +38,7 @@ The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap,
 
 CI fails when the static RAM of an ESP8266 image leaves less than 34,304 bytes of that arena (`python3 tools/ci_checks.py ram`, which also runs after a local build of the three ESP8266 images).
 
-Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image. On the ESP8266 the screen store is given back while Home Assistant is neither the display mode nor ticked in the carousel, and taken again when it is (`haStoreSync()`); the MQTT client stays.
+Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image. On the ESP8266 the screen store is given back while Home Assistant is neither the display mode nor ticked in the carousel, and taken again when it is (`haStoreSync()`); the MQTT client stays. From v3.27.1 an HTTPS fetch that is still short of memory after the theme is released also takes the store back, unless the Home Assistant page is on screen.
 
 Five more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
 
@@ -56,11 +56,11 @@ A TLS connect that gets no answer after TCP connected (a route that drops the ha
 
 Read the current figures from `/api/status`: `heap` is free bytes and `maxblk` is the largest contiguous block.
 
-The env inherits `smalltv` through `extends` and interpolates its `build_flags` (`${env:smalltv.build_flags}`) before adding its own, so the board, flash layout, libraries and shared flags stay identical. It adds four flags: `-D WITH_HA=0`, `-D WITH_USAGE=0` and `-D WITH_THEME=0` drop the features, and `-D SMALLTV_LEAN` selects the matching `UPDATE_ASSET` in `src/config.h` so a lean device self-updates to the lean image.
+The env inherits `smalltv` through `extends` and interpolates its ESP8266 flags (`${env:smalltv.custom_esp8266_flags}`) before adding its own, so the board, flash layout, libraries and shared flags stay identical. It adds four flags: `-D WITH_HA=0`, `-D WITH_USAGE=0` and `-D WITH_THEME=0` drop the features, and `-D SMALLTV_LEAN` selects the matching `UPDATE_ASSET` in `src/config.h` so a lean device self-updates to the lean image.
 
 ### Your own combination
 
-The seven `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0 in any env, or passed through `PLATFORMIO_BUILD_FLAGS`:
+The nine `WITH_*` flags in `src/config.h` can be set to 0 or 1 in any env, or passed through `PLATFORMIO_BUILD_FLAGS`. Each defaults to 1 except `WITH_MINER`, which defaults to 1 in the lean ESP8266 image and the ESP32 images and to 0 in the other ESP8266 builds:
 
 | Flag | Drops | Static RAM saved on the ESP8266 |
 |------|-------|--------------------------------|
@@ -72,6 +72,7 @@ The seven `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0
 | `WITH_NOTIFY=0` | Notification overlays | 824 B |
 | `WITH_RAIN=0` | The rain radar | not measured |
 | `WITH_CALENDAR=0` | The calendar screen | not measured |
+| `WITH_MINER=0` | The AxeOS miner page | not measured |
 
 Each figure is one flag measured on its own against the standard build of its time. The `WITH_TICKER=0` and `WITH_NOTIFY=0` figures were measured again on 3.15.3 with the ticker's prices and the notification items on the heap (46,404 B standard build against 45,756 B and 45,576 B). `WITH_TICKER=0` was 3,360 B with the prices still static (49,344 B against 45,984 B), and `WITH_NOTIFY=0` was 1,044 B with the items still static (49,344 B against 48,300 B). The other figures date from 3.12.0 (48,288 B standard build) and were not measured again. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: on 3.12.0 the three flags of the lean image saved 7,232 B one by one, and lean saved 7,240 B (on 3.15.3 lean saves 7,660 B). The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
 
@@ -166,6 +167,9 @@ src/                    shared core (device, net, web, settings)
     radar/              RadarMode + RadarClient
     notify/             NotifyMode + its overlay frames (armed over HTTP, never persisted)
     ha/                 Home Assistant screens over MQTT
+    rain/               RainMode + RainClient, the map file and its web handlers
+    calendar/           the calendar screen, iCalendar and webhook readers
+    miner/              MinerMode, the AxeOS miner page
     theme/              the .stheme clock-face engine and its web API
 lib/ESP8266mDNS/        the ESP8266 core 3.1.2 mDNS library with two memory fixes (see below)
 partitions/             ESP32 flash layouts (4 MB shared by C2 + NM-TV-154, 8 MB for the Pro)

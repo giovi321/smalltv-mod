@@ -7,7 +7,7 @@ The settings page speaks plain HTTP, and its password is optional and off by def
 
 ## Which devices have it
 
-The client is compiled into three images: `smalltv-mod-firmware-c2.bin` (ESP32-C2), `smalltv-mod-firmware-esp32-pro.bin` (SmallTV Pro) and `smalltv-mod-firmware-esp32-wg.bin` (NM-TV-154), and their `.factory.bin` versions. The NM-TV-154's default image, `smalltv-mod-firmware-esp32.bin`, does not have it, and no ESP8266 image has it. On the ESP32 boards, flash space decides how it ships.
+The client is compiled into four images: `smalltv-mod-firmware-c2.bin` (ESP32-C2), `smalltv-mod-firmware-c2-sdc2.bin` (the SDC2 board), `smalltv-mod-firmware-esp32-pro.bin` (SmallTV Pro) and `smalltv-mod-firmware-esp32-wg.bin` (NM-TV-154), and their `.factory.bin` versions. The NM-TV-154's default image, `smalltv-mod-firmware-esp32.bin`, does not have it, and no ESP8266 image has it. On the ESP32 boards, flash space decides how it ships.
 
 | Board | WireGuard | Why |
 |---|---|---|
