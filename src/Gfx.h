@@ -35,6 +35,9 @@ void         gfxSetRotation(uint8_t r);
 // the inversion bit, and the per-channel gain gfxTint() applies. Callers repaint
 // afterwards — already-drawn pixels keep the previous correction.
 void         gfxApplyColors(const Settings& s);
+// Warm night tint in the panel's digital gamma (WarmGamma.h). Writes only when
+// `on` changes; gfxBegin() switches it off. A no-op where HAS_WARM_GAMMA is 0.
+void         gfxSetWarm(bool on);
 Arduino_GFX* gfxDev();                 // shared draw target for feature renderers
 
 // Streamed full-window blit (rain frames): one address window, then row

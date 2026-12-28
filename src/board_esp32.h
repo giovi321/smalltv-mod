@@ -36,3 +36,7 @@
 // No ambient-light sensor documented on this board -> auto-brightness compiled out.
 #define HAS_LDR     0
 #define ADC_MAX  4095   // classic ESP32 ADC is 12-bit (unused while HAS_LDR == 0)
+
+// Warm night tint in the ST7789's digital gamma (WarmGamma.h): compiled out
+// until it has run on this board's panel.
+#define HAS_WARM_GAMMA 0

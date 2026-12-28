@@ -28,5 +28,9 @@
 #define HAS_LDR     0
 #define ADC_MAX  4095   // classic ESP32 ADC is 12-bit (unused while HAS_LDR == 0)
 
+// Warm night tint in the ST7789's digital gamma (WarmGamma.h): compiled out
+// until it has run on this board's panel.
+#define HAS_WARM_GAMMA 0
+
 #define BTN_PIN         32
 #define BTN_TOUCH_RATIO 85   // pressed when touchRead < baseline * ratio/100

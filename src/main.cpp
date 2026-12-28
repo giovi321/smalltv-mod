@@ -21,6 +21,7 @@
 #include "Carousel.h"
 #include "Clock.h"
 #include "SunTimes.h"
+#include "WarmGamma.h"
 #include "WgClient.h"
 #include "TcpOrphans.h"
 #include "LoopWatch.h"
@@ -504,6 +505,9 @@ void loop() {
 #endif
 
   if (webPortalRebootDue()) {
+    // A restart does not pulse the panel's reset line, and the loader or
+    // another firmware never writes the digital gamma: switch the tint off.
+    gfxSetWarm(false);
     delay(120);
     ESP.restart();
   }
@@ -562,6 +566,9 @@ void loop() {
   platformLoopStage(LOOP_STAGE_CLOCK);
   clockService(g_settings);
   appApplyBrightness();
+  // Warm tint while night mode is active, if the setting is on (WarmGamma.h).
+  // Written only when it changes.
+  gfxSetWarm(smalltv::warmWanted(g_settings.clock.nightWarm, clockNightActive()));
 
 #if WITH_THEME
   platformLoopStage(LOOP_STAGE_THEME_SAVE);
