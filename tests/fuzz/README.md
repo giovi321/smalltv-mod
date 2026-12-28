@@ -8,10 +8,10 @@ undefined behaviour aborts the run.
 
 | Target | Entry point | Seeds |
 |---|---|---|
-| `package` | `Package::load()`, `row()`, `resolve()` (STH1 container, STI1 and STI2 images), then the engine and `render()` on whatever loads; `inspectInstalledTheme()` | `examples/themes/*.stheme`, a small built-in package, each STI2 file in `tests/theme/sti/` in a spec 2 package |
+| `package` | `Package::load()`, `row()`, `resolve()` (STH1 container, STI1 and STI2 images), then the engine and `render()` on whatever loads; `inspectInstalledTheme()`, and `grantVerdict()` of the consent for the device location, whose verdict must follow from the inspection | `examples/themes/*.stheme`, a small built-in package, each STI2 file in `tests/theme/sti/` in a spec 2 package |
 | `manifest` | `parseTheme()` on a string and through the streaming `ManifestSource`, then the engine | `examples/themes/*/theme.json`, `corpus/manifest/` (`.json` files) |
 | `meta` | `ThemeIndexReader` (the theme index, `/themes/.index`), then `copyThemeIndex()` as an install or delete runs it, whose output must read back as usable lines | `corpus/meta/` |
-| `font` | the `package` entry points, on spec 2 packages with a package font (STF) and text layers that use it: anchors, scrolling, fetched values, the clock; mutants change the font's header and glyph records in place | `examples/themes/bebas-clock.stheme`, random fonts that pass the load checks |
+| `font` | the `package` entry points, on spec 2 packages with a package font (STF) and text layers that use it: anchors, scrolling, fetched values, the clock; mutants change the font's header and glyph records in place | `examples/themes/bebas-clock.stheme`, `corpus/font/stf2.stheme`, random fonts that pass the load checks |
 | `import` | `deserializeJson()` + `settingsApplyJson()` as in `handleImport()`, then `settingsToJson()` and a second apply | `corpus/import/`, the device's own default export |
 | `data` | `readDataValues()`: a theme data source's JSON reply (read in pieces through the device's reader, filter and parse budget; over 2,048 bytes is refused like the device) read through eight paths, half the cases with list indexes (a spec 2 source); a refused reply must add nothing | `corpus/data/` |
 | `rain` | `rainDecodeToFs()`, the rain radar's PNG decoder (`fuzz_rain.cpp`, its own binary): every crop size, each input decoded twice over differently filled LZ windows, which must agree; a decode that succeeds must give 57,600 palette indices | `corpus/rain/`, synthetic tiles written by `make_rain_seeds.py` |

@@ -18,6 +18,13 @@
 #define strlen_P strlen
 #define memcpy_P memcpy
 #endif
+// writeFlash() reads flash with memcpy_P. On the ESP8266 that is a function
+// (newlib's sys/string.h); a macro of that name is a native fallback from a
+// header included earlier, and the plain memcpy faults on the first PSTR key
+// (RouteTable.h, #267).
+#if defined(ARDUINO_ARCH_ESP8266) && defined(memcpy_P)
+#error "memcpy_P is a macro on the ESP8266: a fallback meant for native code redefined it"
+#endif
 
 namespace smalltv {
 class Sink {

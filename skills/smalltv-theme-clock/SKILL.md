@@ -139,4 +139,6 @@ sources: the TV will poll those URLs, so only install themes the user trusts.
 240×240 canvas · 40 layers (3.16.0 and before: 32) · manifest 16 KiB · package 3 MiB and 256 entries · 16 installed
 themes · text 1–128 printable ASCII bytes · up to 4 data sources × 8 fields, response
 ≤ 2 KiB, interval ≥ 10 s · animation 1–240 frames, 1–15 FPS · up to 8 bindings per layer ·
-colors exactly `#RRGGBB`. No expressions, conditions, arrays, history or custom fonts.
+colors exactly `#RRGGBB`. No expressions, conditions, arrays or history.
+The standalone `stheme.py` uses built-in fonts only. For Russian dates use
+the repository tools and [STF2 instructions](references/format.md#russian-dates).

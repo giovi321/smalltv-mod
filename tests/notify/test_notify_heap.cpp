@@ -27,6 +27,15 @@
 #include <string.h>
 #include <Arduino_GFX_Library.h>
 #include "NotifyMode.h"
+#include "NotifyPack.h"
+#include "NotifyStream.h"
+#include "NotifyAnims.h"
+#include <LittleFS.h>
+TestFS LittleFS;
+namespace notifyPack {
+static bool enough = true;
+bool room() { return enough; }
+}
 #include "Gfx.h"
 
 // ---- stand-ins the real sources link against --------------------------------
@@ -332,6 +341,171 @@ int main() {
     CHECK(g_notifyMode.queued() == 0, "nothing left behind it");
     drain();
     CHECK(liveBlocks() == 0, "given back (%d)", liveBlocks());
+  }
+
+  {
+    using namespace notifyPack;
+    Header h = {{'S','A','N',0}, "donut", 48, 18, {4,4}, {}};
+    const size_t bytes = sizeof(Header) + 3 * MaxFrames;
+    CHECK(h.valid(bytes, notifyAnimFind), "48 frames fit");
+    CHECK(!h.valid(bytes - 1, notifyAnimFind), "short header payload");
+    h.reserved[26] = 1;
+    CHECK(!h.valid(bytes, notifyAnimFind), "reserved bytes");
+    h.reserved[26] = 0;
+    for (auto name : {"done","waiting","jumping","waving","info","warn","bang","pulse","", "../test", "bad id"}) {
+      Header bad = h;
+      strcpy(bad.id, name);
+      CHECK(!bad.valid(bytes, notifyAnimFind), "reserved or invalid id %s", name);
+    }
+    for (int frames : {0, 49, 255}) {
+      Header bad = h;
+      bad.frames = frames;
+      CHECK(!bad.valid(MaxBytes, notifyAnimFind), "frame cap");
+    }
+    for (int ticks : {0, 9, 201}) {
+      Header bad = h;
+      bad.ticks = ticks;
+      CHECK(!bad.valid(bytes, notifyAnimFind), "timing cap");
+    }
+    Header bad = h;
+    for (unsigned i = 0; i < sizeof(h.magic); ++i) {
+      bad = h;
+      bad.magic[i] = '2';
+      CHECK(!bad.valid(bytes, notifyAnimFind), "invalid signature byte %u", i);
+    }
+    bad = h;
+    memset(bad.id, 'x', sizeof(bad.id));
+    CHECK(!bad.valid(bytes, notifyAnimFind), "unterminated name");
+    h.frames = 2;
+    memcpy(LittleFS.bytes, &h, sizeof(h));
+    const uint8_t runs[] = {1,0,2,0,15,0xff,0xff};
+    memcpy(LittleFS.bytes + sizeof(h), runs, sizeof(runs));
+    LittleFS.len = sizeof(h) + sizeof(runs);
+    g_failIn = 1;
+    CHECK(!load(Path, installed) && !liveBlocks(), "validation allocation failure");
+    CHECK(load(Path, installed) && !liveBlocks() && LittleFS.closed == 1, "validation closes file");
+    NotifyRequest custom;
+    custom.anim = "donut";
+    CHECK(g_notifyMode.request(custom) == NOTIFY_ACCEPTED, "installed animation");
+    g_gfx.rows = 0;
+    tick();
+    const int allocations = g_seen;
+    advanceMs(89);
+    CHECK(g_gfx.rows == 4 && liveBlocks() == 2, "one player and one queue");
+    advanceMs(1);
+    CHECK(g_gfx.rows == 8, "second frame");
+    advanceMs(90);
+    CHECK(g_gfx.rows == 12 && g_seen == allocations && LittleFS.opened == 2, "wrap without reopening or allocating");
+    // main checks active() before service(), even on the first expired tick.
+    g_now += 125000;
+    CHECK(!g_notifyMode.active() && LittleFS.closed == 2 && liveBlocks() == 1, "expiry without service");
+    tick();
+    CHECK(!liveBlocks(), "retire after expiry");
+
+    CHECK(g_notifyMode.request(custom) == NOTIFY_ACCEPTED, "custom playback");
+    tick();
+    CHECK(ask("info", "queued", 0) == R_ACCEPTED && g_notifyMode.queued() == 1, "queue builtin");
+    CHECK(LittleFS.opened == LittleFS.closed + 1, "queueing keeps current file");
+    g_notifyMode.dismiss();
+    CHECK(LittleFS.opened == LittleFS.closed && liveBlocks() == 1, "dismiss releases player immediately");
+    tick();
+    CHECK(liveBlocks() == 1, "builtin successor needs no player");
+    drain();
+
+    CHECK(g_notifyMode.request(custom) == NOTIFY_ACCEPTED, "restart custom");
+    tick();
+    CHECK(g_notifyMode.request(custom) == NOTIFY_ACCEPTED && liveBlocks() == 1, "refresh releases old player");
+    tick();
+    CHECK(ask("alert", "urgent") == R_ACCEPTED && LittleFS.opened == LittleFS.closed, "preemption closes file");
+    drain();
+    CHECK(ask("info", "builtin", 0) == R_ACCEPTED, "start builtin");
+    tick();
+    custom.prio = NOTIFY_PRIO_MAX;
+    CHECK(g_notifyMode.request(custom) == NOTIFY_ACCEPTED && liveBlocks() == 1, "custom preempts builtin lazily");
+    tick();
+    CHECK(liveBlocks() == 2, "custom acquired player");
+    CHECK(ask("info", "next", 0) == R_ACCEPTED, "queue successor");
+    advanceMs(125000);
+    CHECK(liveBlocks() == 1 && LittleFS.opened == LittleFS.closed, "expiry with queued successor");
+    drain();
+
+    for (int failure = 0; failure < 4; ++failure) {
+      CHECK(g_notifyMode.request(custom) == NOTIFY_ACCEPTED, "arm before failure");
+      enough = failure != 0;
+      if (failure == 1) g_failIn = 1;
+      LittleFS.failOpen = failure == 2;
+      if (failure == 3) tick();
+      LittleFS.failRead = failure == 3;
+      advanceMs(90);
+      CHECK(!g_notifyMode.active() && LittleFS.opened == LittleFS.closed, "stop on failure %d", failure);
+      tick();
+      CHECK(!liveBlocks(), "no leak on failure %d", failure);
+      enough = true;
+      LittleFS.failOpen = LittleFS.failRead = false;
+    }
+    installed = Header{};
+    CHECK(g_notifyMode.request(custom) == NOTIFY_REJECTED, "removed animation");
+  }
+
+  {
+    using namespace notifyPack;
+    struct File {
+      uint8_t bytes[128] = {};
+      size_t pos = 0, len = 0;
+      bool seek(size_t at) { pos = at; return at <= len; }
+      size_t size() const { return len; }
+      size_t read(uint8_t* out, size_t n) {
+        if (pos+n > len) return 0;
+        memcpy(out, bytes+pos, n);
+        pos += n;
+        return n;
+      }
+    } f;
+    Header h = {{'S','A','N',0}, "orbit", 2, 17, {4,4}, {}};
+    uint8_t* data = f.bytes + sizeof(Header);
+    f.len = sizeof(Header)+7;
+    data[0] = 1; data[2] = 2;
+    data[4] = 15; data[5] = 0xff; data[6] = 0xff;
+    unsigned rows = 0, ink = 0;
+    auto emit = [&](unsigned y, uint16_t* row, unsigned w) {
+      CHECK(y == rows && w == 4, "scanline position");
+      ++rows;
+      for (unsigned j=0; j<w; ++j) ink += row[j] == 0x07e0;
+    };
+    Scratch scratch;
+    auto valid = [&]() {
+      return h.valid(f.len, notifyAnimFind) && stream(f,h,scratch,-1,0,emit);
+    };
+    CHECK(valid() && !rows && h.hold()==85, "validate both runs without drawing");
+    CHECK(stream(f,h,scratch,1,0x07e0,emit) && ink==16 && rows==4, "accent and seek");
+    CHECK(!stream(f,h,scratch,2,0,emit), "frame out of bounds");
+    data[4] = 16;
+    CHECK(!valid(), "too many pixels");
+    data[4] = 14;
+    CHECK(!valid(), "too few pixels");
+    data[4] = 15; data[2] = 1;
+    CHECK(!valid(), "trailing bytes");
+    data[2] = 2;
+    h.frames = 49;
+    CHECK(!h.valid(f.len, notifyAnimFind), "extended frame cap");
+    h.frames = 1;
+    CHECK(!h.valid(MaxBytes+1, notifyAnimFind), "extended file cap");
+    h.geometry[2] = h.geometry[3] = 4;
+    h.geometry[4] = 1;
+    f.len = sizeof(Header)+10;
+    memset(data,0,10);
+    data[0]=16; data[1]=5; data[4]=8;
+    rows=ink=0;
+    CHECK(valid() && stream(f,h,scratch,0,0x07e0,emit) && rows==4 && ink==3, "glyph mask");
+    data[9]=1;
+    CHECK(!valid(), "missing glyph");
+    data[9]=0; data[0]=17;
+    CHECK(!valid(), "invalid brightness");
+    data[0]=16; h.geometry[2]=0;
+    CHECK(!valid(), "zero tile width");
+    h.geometry[2]=4; h.geometry[0]=5;
+    CHECK(!valid(), "fractional tile");
+    CHECK(liveBlocks()==0, "decoder does not allocate");
   }
 
   // ---- many runs, nothing leaks --------------------------------------------------

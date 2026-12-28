@@ -300,7 +300,7 @@ def grained(level, grain, code, x, y):
 
 
 def compile_font(data, size, glyphs, fallback=None, grain=None):
-    """STF bytes for the characters in `glyphs` (printable ASCII) of the
+    """STF bytes for the characters in `glyphs` (printable ASCII and optional BMP glyphs) of the
     TrueType font `data`, at `size` pixels per em. With `grain` (see
     check_grain) some pixels lose coverage, like chalk on a board; the ink
     box, the advances and the header stay those of the plain font."""
@@ -309,15 +309,18 @@ def compile_font(data, size, glyphs, fallback=None, grain=None):
     font = TrueType(data)
     if type(size) is not int or not 4 <= size <= 200:
         raise ValueError('size: expected an integer from 4 to 200 pixels per em')
-    if not isinstance(glyphs, str) or not glyphs or any(not 32 <= ord(c) <= 126 for c in glyphs):
-        raise ValueError('glyphs: expected printable ASCII characters')
+    if not isinstance(glyphs, str) or not glyphs or any(ord(c) < 32 or ord(c) == 127 or 0xd800 <= ord(c) <= 0xdfff or ord(c) > 65535 for c in glyphs):
+        raise ValueError('glyphs: expected printable ASCII or non-ASCII BMP characters')
     # The firmware draws '--' for a value it does not have yet, such as
     # {HH}:{MM} before the clock is set, so every font keeps '-', and it is
     # the fallback unless '?' is kept: a digit there would show a time.
     codes = sorted(set(map(ord, glyphs + '-')))
+    sparse = [code for code in codes if code >= 128]
+    if len(sparse) > 128:
+        raise ValueError('STF2 supports up to 128 sparse glyphs')
     if fallback is None:
         fallback = '?' if '?' in glyphs else '-'
-    if not isinstance(fallback, str) or len(fallback) != 1 or ord(fallback) not in codes:
+    if not isinstance(fallback, str) or len(fallback) != 1 or ord(fallback) not in codes or ord(fallback) > 126:
         raise ValueError('fallback: expected one of the glyphs')
     scale = size / font.units
     outlines = {}
@@ -352,7 +355,10 @@ def compile_font(data, size, glyphs, fallback=None, grain=None):
     if not 6 <= height <= MAX_HEIGHT:
         raise ValueError(f'line height {height} px is outside 6-{MAX_HEIGHT}; change the size')
     records, bitmaps = [], bytearray()
-    for code in range(codes[0], codes[-1] + 1):
+    dense = range(32, 127) if sparse else range(codes[0], codes[-1] + 1)
+    for code in [*dense, *sparse]:
+        if code >= 128:
+            records.append(struct.pack('<H', code))
         if code not in outlines:
             records.append(bytes(8))
             continue
@@ -394,7 +400,8 @@ def compile_font(data, size, glyphs, fallback=None, grain=None):
             bitmaps.extend(row[k] << 4 | row[k + 1] for k in range(0, len(row) - 1, 2))
         if len(bitmaps) > MAX_BITMAPS:
             raise ValueError(f'glyph bitmaps exceed {MAX_BITMAPS} bytes; use fewer glyphs or a smaller size')
-    header = b'STF1' + bytes([height, ascent, codes[0], len(records), ord(fallback), 0, 0, 0])
+    magic = b'STF2' if sparse else b'STF1'
+    header = magic + bytes([height, ascent, dense.start, len(dense), ord(fallback), len(sparse), 0, 0])
     return header + b''.join(records) + bytes(bitmaps)
 
 
@@ -403,7 +410,7 @@ def main():
     parser.add_argument('font', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--size', type=int, required=True, help='pixels per em, 4-200')
-    parser.add_argument('--glyphs', required=True, help="the characters to include, printable ASCII; '-' is always included")
+    parser.add_argument('--glyphs', required=True, help="the characters to include, ASCII and optional BMP glyphs; '-' is always included")
     parser.add_argument('--fallback', help="drawn for a character the font lacks (default: '?' when included, else '-')")
     args = parser.parse_args()
     try:

@@ -427,7 +427,110 @@ static void testFontRange() {
     assert(!loads(f,error));
   }
 }
+// Dense advances and one 4-bit pixel per sparse record. Include the
+// Cyrillic range used by the date names, then keys up to the last available slot.
+static std::string sparseFont(unsigned count) {
+  std::string f="STF2";
+  f+=char(8); f+=char(6); f+=' '; f+=char(95); f+='?'; f+=char(count); f.append(2,0);
+  for(unsigned i=0;i<95;++i) record(f,0,2,0,0,0,0);
+  for(unsigned i=0;i<count;++i) {
+    u16(f,i==127 ? 0x4e00 : 0x410+i);
+    record(f,i,3,1,1,1,1);
+  }
+  f.append(count,char(0xf0));
+  return f;
+}
+
+static void rejectedByBoth(const std::string& f) {
+  std::string error;
+  assert(!loads(f,error));
+  Memory source; source.data=package(manifest(2,textLayer),"fonts/test.stf",f);
+  Package p(source); ThemeSummary summary;
+  assert(!p.validate(summary,error));
+}
+
+static void testSparseFont() {
+  std::string error;
+  const auto f=sparseFont(128);
+  assert(loads(sparseFont(1),error));
+  rejectedByBoth(sparseFont(0));
+  rejectedByBoth(sparseFont(129));
+  for (auto cut : {3,11,12,771,772,773,774,781,2051,2052,2179})
+    rejectedByBoth(f.substr(0,cut));
+  for (auto change : {std::make_pair(3,'1'), {6,33}, {7,94}, {10,1}, {11,1},
+                      {772,17}, {772,18}, {773,0}, {773,0xd8}, {774,1},
+                      {776,0}, {781,1}, {2052,1}}) {
+    auto bad=f; bad[change.first]=char(change.second);
+    rejectedByBoth(bad);
+  }
+  auto wide=f;
+  wide[2042+4]=8; wide[2042+7]=4; // last glyph would need two bytes
+  rejectedByBoth(wide);
+  Memory source; source.data=package(manifest(2,textLayer),"fonts/test.stf",f);
+  Package p(source); Theme t;
+  assert(p.load(t,error));
+  const ThemeFont& font=t.fonts[0];
+  assert(font.sparseGlyph(0x410)==127 && font.sparseGlyph(0x4e00)==254);
+  assert(!font.sparseGlyph(0x40f) && !font.sparseGlyph(0x4dff) && !font.sparseGlyph(0xffff));
+  assert(font.advance(254)==3 && font.glyph(255)=='?');
+  uint8_t coverage[120]; int left,width;
+  assert(p.glyphRow(p.resolve("fonts/test.stf"),254,1,coverage,left,width));
+  assert(left==1 && width==1 && coverage[0]==255);
+}
+
+static void testRussianDates() {
+  const std::string layer=R"({"id":"t","type":"text","x":0,"y":0,"value":"{WEEKDAY} {WD} {DD} {MONTH} {MON}","font":"test","color":"#ffffff"})";
+  const std::string month=R"({"id":"m","type":"text","x":0,"y":20,"value":"{MONTH}","font":"test","color":"#ffffff"})";
+  const std::string reversed=R"({"id":"r","type":"text","x":0,"y":40,"value":"{MONTH} {DD}","font":"test","color":"#ffffff"})";
+  for(unsigned n : {0, 40, 64}) {
+    Memory source;
+    source.data=package(manifest(2,layer+","+month+","+reversed),"fonts/test.stf",n ? sparseFont(n) : font());
+    Package p(source); Theme theme; std::string error;
+    assert(p.load(theme,error));
+    Engine e; e.setTheme(theme,0);
+    tm date{}; date.tm_mday=18; date.tm_mon=11; date.tm_wday=5;
+    e.setLanguage(languageFromCode("ru"));
+    e.update(0,&date);
+    // Decode the synthetic contiguous slots independently of the lookup.
+    auto read=[&](size_t index) {
+      std::u32string text;
+      for(unsigned char c : e.states()[index].text) text+=c<127 ? c : 0x410+c-127;
+      return text;
+    };
+    if(n==64) {
+      assert(read(0)==U"Пятница Пт 18 декабря Дек");
+      const char32_t* standalone[]={U"Январь",U"Февраль",U"Март",U"Апрель",U"Май",U"Июнь",
+          U"Июль",U"Август",U"Сентябрь",U"Октябрь",U"Ноябрь",U"Декабрь"};
+      const char32_t* inDate[]={U"января",U"февраля",U"марта",U"апреля",U"мая",U"июня",
+          U"июля",U"августа",U"сентября",U"октября",U"ноября",U"декабря"};
+      const char32_t* weekdays[]={U"Воскресенье",U"Понедельник",U"Вторник",U"Среда",
+          U"Четверг",U"Пятница",U"Суббота"};
+      const char32_t* shortDays[]={U"Вс",U"Пн",U"Вт",U"Ср",U"Чт",U"Пт",U"Сб"};
+      const char32_t* shortMonths[]={U"Янв",U"Фев",U"Мар",U"Апр",U"Май",U"Июн",
+          U"Июл",U"Авг",U"Сен",U"Окт",U"Ноя",U"Дек"};
+      for(int m=0;m<12;++m) {
+        date.tm_mon=m; date.tm_wday=m%7;
+        e.update(1+m,&date);
+        assert(read(0)==std::u32string(weekdays[date.tm_wday])+U" "+shortDays[date.tm_wday]+
+                        U" 18 "+inDate[m]+U" "+shortMonths[m]);
+        assert(read(1)==standalone[m]);
+        assert(read(2)==std::u32string(inDate[m])+U" 18");
+      }
+      date.tm_wday=5;
+    } else {
+      assert(read(0)==U"Friday Fri 18 December Dec");
+      assert(read(1)==U"December");
+    }
+    e.setLanguage(0); e.update(100,&date);
+    assert(read(0)==U"Friday Fri 18 December Dec");
+    e.setLanguage(kRussian); e.update(200,nullptr);
+    assert(read(0)==U"-- -- -- -- --");
+  }
+}
+
 int main() {
+  testSparseFont();
+  testRussianDates();
   testFontsAmongFrames();
   testFontRange();
   testWideGlyphIsRefused();

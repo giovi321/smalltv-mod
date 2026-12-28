@@ -20,6 +20,7 @@
 // the ticker, writeStatusRadar() if it has the radar, and writeStatusEnd().
 #include "JsonStream.h"
 #include "CrashRecord.h"   // CrashSnapshot: the record of the last crash, written as it is
+#include "LoopWatch.h"    // LoopStage: where the loop was at the crash
 
 namespace smalltv {
 // The Wi-Fi tunnel (WgClient.cpp). Where it is not built only the first five
@@ -102,6 +103,19 @@ struct StatusRain {
   uint32_t windOkAgo = 0;
   int16_t windDir = -1;               // the arrow on screen: wind FROM, degrees; left out (with
   uint16_t windKmh = 0;               // its speed) when no arrow is shown
+};
+
+struct StatusCalendar {
+  const char* stage = "";
+  bool error = false;
+  uint8_t shown = 0;            // events kept for the screen
+  int http = 0;                 // left out when 0
+  uint32_t bytes = 0;           // body bytes of the last fetch, left out when 0
+  uint32_t fetchMs = 0;         // left out when 0
+  uint16_t events = 0;          // VEVENTs read, left out when 0
+  uint16_t unsupported = 0;     // RRULEs outside the supported set, left out when 0
+  bool hasTried = false, hasOk = false;
+  uint32_t triedAgo = 0, okAgo = 0;
 };
 
 namespace statusout {
@@ -188,6 +202,25 @@ template <class Out> void writeStatusHead(Out& out, const StatusData& d) {
   jsonout::raw(out, PSTR("}"));
 }
 
+// The name of a loop stage (LoopWatch.h) as a JSON string, in flash.
+// nullptr: not known, and the key is left out.
+static inline const char* statusStageJson(uint8_t stage) {
+  switch (stage) {
+    case LOOP_STAGE_NET:        return PSTR("\"net\"");
+    case LOOP_STAGE_WEB:        return PSTR("\"web\"");
+    case LOOP_STAGE_BUTTON:     return PSTR("\"button\"");
+    case LOOP_STAGE_WG:         return PSTR("\"wireguard\"");
+    case LOOP_STAGE_MQTT:       return PSTR("\"mqtt\"");
+    case LOOP_STAGE_TCP:        return PSTR("\"tcp\"");
+    case LOOP_STAGE_CLOCK:      return PSTR("\"clock\"");
+    case LOOP_STAGE_THEME_SAVE: return PSTR("\"theme save\"");
+    case LOOP_STAGE_NOTIFY:     return PSTR("\"notify\"");
+    case LOOP_STAGE_MODE:       return PSTR("\"mode\"");
+    case LOOP_STAGE_IDLE:       return PSTR("\"idle\"");
+    default:                    return nullptr;
+  }
+}
+
 // `,"lastCrash":{...}`, added after the 3.2.1 keys: nothing that read the reply before reads it.
 // The record is read where it is, no copy of it is made: the registers are
 // written as hex digits here (the cause as `0x%x`, the addresses as `0x%08x`),
@@ -229,6 +262,13 @@ template <class Out> void writeStatusCrash(Out& out, const CrashSnapshot& k) {
     }
     jsonout::raw(out, PSTR("]"));
   }
+  // Added after 3.25.0, outside the detail block: the loop stage the crash
+  // happened in, and in a mode's service() the MODE_* of that mode.
+  if (const char* stage = statusStageJson(k.stage)) {
+    jsonout::raw(out, PSTR(",\"stage\":"));
+    jsonout::raw(out, stage);
+    if (k.stage == LOOP_STAGE_MODE) member(out, PSTR(",\"mode\":"), k.stageMode);
+  }
   // Outside the detail block: a record made from the hardware watchdog has no
   // detail but still knows how many crashes came before it.
   if (k.more) member(out, PSTR(",\"more\":"), k.more);
@@ -238,11 +278,13 @@ template <class Out> void writeStatusCrash(Out& out, const CrashSnapshot& k) {
 // `,"fetchRefused":N,"fetchLast":"ok|refused|failed"`: how the theme data
 // fetches ended since boot (ThemeData.h, FetchStats). `last` is 0 until the
 // first fetch has ended, and then nothing is written; else 1 ok, 2 refused for
-// memory, 3 failed. Added after the 3.2.1 keys.
+// memory, 3 failed, 4 no location (a "location" source and no device location),
+// 5 no consent (a "location" source of a theme the user has not allowed to send
+// the location). Added after the 3.2.1 keys.
 template <class Out> void writeStatusFetch(Out& out, uint16_t refused, uint8_t last) {
   if (!last) return;
   statusout::member(out, PSTR(",\"fetchRefused\":"), refused);
-  jsonout::raw(out, last == 1 ? PSTR(",\"fetchLast\":\"ok\"") : last == 2 ? PSTR(",\"fetchLast\":\"refused\"") : PSTR(",\"fetchLast\":\"failed\""));
+  jsonout::raw(out, last == 1 ? PSTR(",\"fetchLast\":\"ok\"") : last == 2 ? PSTR(",\"fetchLast\":\"refused\"") : last == 3 ? PSTR(",\"fetchLast\":\"failed\"") : last == 4 ? PSTR(",\"fetchLast\":\"nolocation\"") : PSTR(",\"fetchLast\":\"noconsent\""));
 }
 
 // `,"tlsGate":{"free":N,"block":N,"skipped":N}`: what the TLS heap check
@@ -266,6 +308,16 @@ template <class Out> void writeStatusTls(Out& out, uint32_t free, uint32_t block
 template <class Out> void writeStatusLows(Out& out, uint16_t heap, uint16_t blk) {
   if (heap != 0xFFFF) statusout::member(out, PSTR(",\"lowHeap\":"), heap);
   if (blk != 0xFFFF) statusout::member(out, PSTR(",\"lowBlk\":"), blk);
+}
+
+// `,"iramHeap":N,"iramBlk":N`: the free bytes and the largest block of the
+// ESP8266's second heap (IramHeap.h). Left out on an image without one, and
+// when the boot made none because Home Assistant is off (`heap` 0). `heap` and `maxblk` above stay the data
+// RAM heap, which is what the TLS gate counts.
+template <class Out> void writeStatusIram(Out& out, uint32_t heap, uint32_t blk) {
+  if (!heap) return;
+  statusout::member(out, PSTR(",\"iramHeap\":"), heap);
+  statusout::member(out, PSTR(",\"iramBlk\":"), blk);
 }
 
 // `,"uploadHeap":N,"uploadBlk":N`: the free heap and the largest block at the
@@ -351,6 +403,22 @@ template <class Out> void writeStatusRain(Out& out, const StatusRain& r) {
     }
     jsonout::raw(out, PSTR("}"));
   }
+  jsonout::raw(out, PSTR("}"));
+}
+
+// `,"calendar":{...}`. The feed address is a secret: never written here.
+template <class Out> void writeStatusCalendar(Out& out, const StatusCalendar& c) {
+  using statusout::member;
+  member(out, PSTR(",\"calendar\":{\"stage\":"), c.stage);
+  member(out, PSTR(",\"error\":"), c.error);
+  member(out, PSTR(",\"shown\":"), c.shown);
+  if (c.http) member(out, PSTR(",\"http\":"), c.http);
+  if (c.bytes) member(out, PSTR(",\"bytes\":"), c.bytes);
+  if (c.fetchMs) member(out, PSTR(",\"fetchMs\":"), c.fetchMs);
+  if (c.events) member(out, PSTR(",\"events\":"), c.events);
+  if (c.unsupported) member(out, PSTR(",\"unsupported\":"), c.unsupported);
+  if (c.hasTried) member(out, PSTR(",\"triedAgo\":"), c.triedAgo);
+  if (c.hasOk) member(out, PSTR(",\"okAgo\":"), c.okAgo);
   jsonout::raw(out, PSTR("}"));
 }
 

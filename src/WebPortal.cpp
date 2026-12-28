@@ -4,6 +4,7 @@
 #include "DigestAuth.h"
 #include "UploadLatch.h"
 #include "UpdateBuffer.h"
+#include "RouteTable.h"
 #if defined(SMALLTV_FAMILY_ESP8266)
 #include <MD5Builder.h>
 #include <bearssl/bearssl_hash.h>   // br_sha256_*: BearSSL's hash, already linked for TLS
@@ -13,6 +14,10 @@
 #include "webui.h"
 #include "StatusJson.h"
 #include "TlsGate.h"
+#include "IramHeap.h"
+#if WITH_MINER
+#include "features/miner/MinerMode.h"
+#endif
 #include "Net.h"
 #include "Gfx.h"
 #include "OtaUpdate.h"
@@ -22,6 +27,9 @@
 #if WITH_RADAR
 #include "RadarClient.h"
 #endif
+#if WITH_CALENDAR
+#include "CalClient.h"
+#endif
 #if WITH_RAIN
 #include "RainClient.h"
 #include "RainMode.h"
@@ -30,6 +38,7 @@
 #endif
 #if WITH_NOTIFY
 #include "NotifyMode.h"
+#include "NotifyPack.h"
 #endif
 #include "Clock.h"
 #include "WgClient.h"
@@ -74,6 +83,10 @@ static Settings*        S = nullptr;
 static bool             g_reboot = false;
 static uint32_t         g_rebootAt = 0;
 static bool             g_selfUpdate = false;   // GitHub self-update requested
+// A GitHub check or update is running: up to two attempts of a TLS connect and
+// a download each, which can take longer than the loop watch's 60 s. Read by
+// webPortalBusy() from the watch's timer.
+static volatile bool    g_otaBusy = false;
 static String           g_updateMsg;            // last self-update status/error
 
 static void scheduleReboot(uint32_t inMs) {
@@ -303,8 +316,13 @@ static void handleGetConfig() {
   feat["usage"]  = (bool)WITH_USAGE;
   feat["radar"]  = (bool)WITH_RADAR;
   feat["rain"]   = (bool)WITH_RAIN;
+  feat["miner"] = (bool)WITH_MINER;
+  feat["calendar"] = (bool)WITH_CALENDAR;
   feat["ha"]     = (bool)WITH_HA;
   feat["theme"]  = (bool)WITH_THEME;
+#if WITH_NOTIFY
+  root["notifyAnimation"] = notifyPack::installed.id;
+#endif
   // WireGuard is a per-chip decision rather than a per-feature one: it is
   // compiled only where the image has room for it (the ESP32-C2 build).
 #if defined(SMALLTV_WIREGUARD)
@@ -396,6 +414,23 @@ __attribute__((noinline)) static void statusFetch(smalltv::PieceWriter<128>& out
   smalltv::writeStatusFetch(out, stats.refused, stats.last);
 }
 #endif
+#if WITH_MINER
+__attribute__((noinline)) static void statusMiner(smalltv::PieceWriter<128>& out) {
+  const auto& m = g_minerMode.stats();
+  if (m.attempts) {
+    using smalltv::statusout::member;
+    member(out, PSTR(",\"miner\":{\"attempts\":"), m.attempts);
+    member(out, PSTR(",\"successes\":"), m.successes);
+    member(out, PSTR(",\"http\":"), m.http);
+    member(out, PSTR(",\"bytes\":"), m.bytes);
+    member(out, PSTR(",\"ms\":"), m.elapsed);
+    member(out, PSTR(",\"heapBefore\":"), m.heap);
+    if (m.successes) member(out, PSTR(",\"ageSec\":"), (millis()-m.lastGood)/1000UL);
+    member(out, PSTR(",\"error\":"), g_minerMode.error());
+    smalltv::jsonout::raw(out, PSTR("}"));
+  }
+}
+#endif
 // The TLS gate keys (TlsGate.h); a sibling for the same reason as statusFetch.
 __attribute__((noinline)) static void statusTls(smalltv::PieceWriter<128>& out) {
   const TlsGateStats& g = tlsGateStats();
@@ -408,6 +443,7 @@ __attribute__((noinline)) static void statusReadings(smalltv::PieceWriter<128>& 
   uint16_t heap, blk;
   platformLows(heap, blk);
   smalltv::writeStatusLows(out, heap, blk);
+  smalltv::writeStatusIram(out, iramFreeHeap(), iramMaxFreeBlock());
 #if WITH_THEME
   themeUploadReading(heap, blk);
   smalltv::writeStatusUpload(out, heap, blk);
@@ -485,6 +521,9 @@ static void handleStatus() {
   statusFetch(out);
 #endif
   statusTls(out);
+#if WITH_MINER
+  statusMiner(out);
+#endif
 #if defined(SMALLTV_ESP8266)
   statusReadings(out);
 #endif
@@ -540,6 +579,26 @@ static void handleStatus() {
   }
   smalltv::writeStatusRain(out, rn);
 #endif
+#if WITH_CALENDAR
+  {
+    smalltv::StatusCalendar cs;
+    const CalState& c = calState();
+    char calStage[48];
+    strncpy_P(calStage, calStageName(c.stage), sizeof calStage - 1);
+    calStage[sizeof calStage - 1] = 0;
+    cs.stage = calStage;
+    cs.error = c.error;
+    calEvents(cs.shown);
+    cs.http = c.http;
+    cs.bytes = c.bytes;
+    cs.fetchMs = c.fetchMs;
+    cs.events = c.events;
+    cs.unsupported = c.unsupported;
+    if (c.lastTryMs) { cs.hasTried = true; cs.triedAgo = (millis() - c.lastTryMs) / 1000; }
+    if (c.lastOkMs)  { cs.hasOk = true;    cs.okAgo    = (millis() - c.lastOkMs) / 1000; }
+    smalltv::writeStatusCalendar(out, cs);
+  }
+#endif
   smalltv::writeStatusEnd(out);
   // A piece the client did not take ended the reply and gave the connection
   // up; otherwise the web server writes the last chunk (a chunked reply only:
@@ -590,6 +649,38 @@ static void sendParseError(DeserializationError err) {
     server.send(400, "application/json", String("{\"ok\":false,\"error\":\"bad json (") + err.c_str() + ")\"}");
 }
 
+static bool checkRotation(JsonDocument& doc) {
+#if WITH_THEME
+  JsonVariantConst value = doc[F("themeRotation")];
+  if (value.isUnbound()) return true;
+  using Error = ThemeRotation::Error;
+  const auto o = value.as<JsonObjectConst>();
+  String reason;
+  switch (S->themeRotation.validate(o)) {
+    case Error::None:
+      // Reserve before mutating any settings so allocation failure cannot
+      // silently turn a valid update into a partial one.
+      if (o["ids"].isUnbound() || S->themeRotation.ids.reserve(o["ids"].as<JsonString>().size()))
+        return true;
+      sendParseError(DeserializationError::NoMemory);
+      return false;
+    case Error::Object: reason = F("themeRotation must be an object"); break;
+    case Error::Ids: reason = F("Expected up to 16 unique, valid theme IDs separated by commas"); break;
+    case Error::Flags: reason = F("enabled and sync must be booleans"); break;
+    case Error::Seconds: reason = F("seconds must be an integer from 10 to 3600"); break;
+    case Error::TooFew: reason = F("Select at least two themes to enable rotation"); break;
+  }
+  doc.clear();
+  doc["ok"] = false;
+  doc["error"] = reason;
+  sendJson(doc, 400);
+  return false;
+#else
+  (void)doc;
+  return true;
+#endif
+}
+
 static void handlePostConfig() {
   if (!requireAuth()) return;
   if (!server.hasArg("plain")) { server.send(400, "text/plain", "no body"); return; }
@@ -603,6 +694,7 @@ static void handlePostConfig() {
     sendParseError(err);
     return;
   }
+  if (!checkRotation(doc)) return;
 
   String oldNet = netFingerprint(*S);
   String oldWg = wgFingerprint(*S);
@@ -721,6 +813,9 @@ static void handleCrashClear() {
 static void handleFactory() {
   if (!requireAuth()) return;
   factoryReset(*S);
+#if WITH_THEME
+  themeLocationConsentOff();   // nothing keeps the old choices: no theme may send the device location until it is allowed again
+#endif
   saveSettings(*S);
   server.send(200, "application/json", "{\"ok\":true}");
   scheduleReboot(400);
@@ -728,8 +823,22 @@ static void handleFactory() {
 
 // Full settings backup: stream the persisted config.json verbatim. It includes
 // the WiFi passwords — same trust domain as typing them into this page.
+// With a web password set, only a logged-in browser gets here, and the export
+// is the saved config.json with every secret in it. Without one anyone on the
+// network could read it (#257), so the reply is the settings as
+// /api/config gives them: no WiFi, AP or broker password, no WireGuard key,
+// no calendar address. Importing such a file keeps the device's own secrets
+// (a blank or missing secret keeps the stored one, Settings.cpp).
 static void handleExport() {
   if (!requireAuth()) return;
+  if (!S->auth.pass.length()) {
+    appRelease();   // as in handleGetConfig(): the whole settings need ~4 KB
+    JsonDocument doc;
+    settingsToJson(*S, doc.to<JsonObject>(), /*includeSecrets=*/false);
+    server.sendHeader("Content-Disposition", "attachment; filename=smalltv-config.json");
+    sendJson(doc);
+    return;
+  }
   File f = LittleFS.open("/config.json", "r");
   if (!f) { server.send(404, "text/plain", "no config saved yet"); return; }
   server.sendHeader("Content-Disposition", "attachment; filename=smalltv-config.json");
@@ -747,6 +856,7 @@ static void handleImport() {
     sendParseError(err);
     return;
   }
+  if (!checkRotation(doc)) return;
   if (!applyAndSaveSettings(*S,
         [&](Settings& settings) { settingsApplyJson(settings, doc.as<JsonObjectConst>()); doc.clear(); },
         [](const Settings& settings) { return saveSettings(settings); })) {
@@ -764,6 +874,9 @@ static void handleRefresh() {
 #endif
 #if WITH_RAIN
   rainForceRefresh();
+#endif
+#if WITH_CALENDAR
+  calForceRefresh();
 #endif
   server.send(200, "application/json", "{\"ok\":true}");
 }
@@ -804,7 +917,9 @@ static void handleHaClear() {
 static void handleCheckUpdate() {
   if (!requireAuth()) return;
   if (!FW_GITHUB_UPDATE) { server.send(200, "application/json", FW_UPDATE_OFF_CHECK_REPLY); return; }
+  g_otaBusy = true;
   OtaLatest r = otaCheckLatest(*S);
+  g_otaBusy = false;
   JsonDocument doc;
   JsonObject o = doc.to<JsonObject>();
   o["current"] = FW_VERSION;
@@ -862,6 +977,125 @@ static void handleActivity() {
 // daemon's usage push, whatever fires these is a script of your own and can
 // send credentials, and taking over the whole screen is not something to leave
 // open on a device you deliberately locked.
+#if WITH_NOTIFY
+namespace notifyPack {
+static UploadLatch latch;
+static File staging;
+static bool started, ended;
+static size_t received, budget;
+static int failure;
+
+bool room() {
+#if WITH_THEME
+  return ESP.getFreeHeap() >= ThemeMode::ValidateFreeHeap &&
+         platformMaxFreeBlock() >= ThemeMode::ValidateLargestBlock;
+#else
+  return ESP.getFreeHeap() >= 5120 && platformMaxFreeBlock() >= 1536;
+#endif
+}
+
+static size_t available() {
+#if defined(SMALLTV_FAMILY_ESP8266)
+  FSInfo info;
+  if (!LittleFS.info(info)) return 0;
+  if (info.usedBytes >= info.totalBytes) return 0;
+  size_t free = info.totalBytes - info.usedBytes;
+  const size_t block = info.blockSize ? info.blockSize : 8192;
+#else
+  const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+  if (used >= total) return 0;
+  size_t free = total - used;
+  const size_t block = 4096;
+#endif
+  const size_t reserve = std::max<size_t>(16384, settingsStoredSize() + 4096);
+  return free <= reserve ? 0 : std::min<size_t>(MaxBytes, (free - reserve) / block * block);
+}
+
+// A request can end without UPLOAD_FILE_ABORTED or the final handler.
+static void resetUpload() {
+  if (started) {
+    staging.close();
+    if (latch.allows()) LittleFS.remove(Stage);
+  }
+  latch.abort();
+  started = ended = false;
+  received = budget = failure = 0;
+}
+
+static void upload() {
+  if (!server.uploadInProgress()) return;
+  HTTPUpload& part = server.upload();
+  if (part.status == UPLOAD_FILE_START) {
+    if (started) { failure = 400; return; }
+    started = true;
+    latch.start(guardAllowed() && (!S->auth.pass.length() || loginOk()));
+    if (!latch.allows()) return;
+    if (g_notifyMode.active() || LittleFS.exists(Path)) { failure = 409; return; }
+#if WITH_THEME
+    g_themeMode.release(UINT32_MAX);
+#endif
+    if (!room()) { failure = 503; return; }
+    budget = available();
+    if (budget < sizeof(Header) + 3) { failure = 507; return; }
+    staging = LittleFS.open(Stage, "w");
+    if (!staging) failure = 507;
+    return;
+  }
+  if (!latch.allows() || failure) return;
+  if (part.status == UPLOAD_FILE_WRITE && !ended) {
+    if (part.currentSize > budget - received) { failure = 413; return; }
+    if (staging.write(part.buf, part.currentSize) != part.currentSize) { failure = 507; return; }
+    received += part.currentSize;
+  } else if (part.status == UPLOAD_FILE_END && !ended) {
+    staging.close();
+    ended = true;
+    if (received != part.totalSize) failure = 400;
+  } else failure = 400;
+}
+
+static void setInstalled(const Header& header) {
+  installed = header;
+#if WITH_THEME
+  themeWebStorageChanged();
+#endif
+}
+
+static void finish() {
+  if (!latch.allows()) {
+    if (requireAuth()) server.send_P(400, "text/plain", PSTR("Expected multipart upload"));
+    return;
+  }
+  staging.close();
+  Header next;
+  if (!failure && !ended) failure = 400;
+  if (!failure && !room()) failure = 503;
+  if (!failure && !load(Stage, next)) failure = 400;
+  if (!failure && !LittleFS.rename(Stage, Path)) failure = 507;
+  if (!failure) setInstalled(next);
+  const int code = failure;
+  resetUpload();
+  if (code) server.send_P(code, "text/plain", code == 409 ? PSTR("Busy or slot occupied") :
+      code == 503 ? PSTR("Low memory") : code == 507 ? PSTR("Storage full") :
+      code == 413 ? PSTR("File too large") : PSTR("Invalid animation"));
+  else server.send(201, "text/plain", installed.id);
+}
+
+static void removeInstalled() {
+  if (!requireAuth()) return;
+  if (g_notifyMode.active()) { server.send_P(409, "text/plain", PSTR("Busy")); return; }
+  if (!LittleFS.remove(Path)) { server.send_P(404, "text/plain", PSTR("No animation")); return; }
+  setInstalled(Header{});
+  server.send_P(200, "text/plain", PSTR("Removed"));
+}
+
+static void begin() {
+  LittleFS.remove(Stage);
+  Header h;
+  if (LittleFS.exists(Path) && load(Path, h)) installed = h;
+}
+}
+#endif
+
 #if WITH_NOTIFY
 static void handleNotify() {
   if (!requireAuth()) return;
@@ -1032,9 +1266,82 @@ static void handleNotFound() {
   }
 }
 
+// ---- routes ----------------------------------------------------------------
+// One table in flash, not a handler on the heap for each route (RouteTable.h,
+// #254). The first row that fits a request takes it, as the first handler did.
+// The theme routes are ThemeWeb.cpp's own.
+static const smalltv::Route<HTTPMethod> kRoutes[] PROGMEM = {
+  {"/", HTTP_GET, handleRoot, nullptr},
+  {"/api/config", HTTP_GET, handleGetConfig, nullptr},
+  {"/api/config", HTTP_POST, handlePostConfig, nullptr},
+  {"/api/status", HTTP_GET, handleStatus, nullptr},
+  {"/api/scan", HTTP_GET, handleScan, nullptr},
+  {"/api/reboot", HTTP_POST, handleReboot, nullptr},
+#if WITH_RAIN && RAIN_MAP_SUPPORTED
+  {"/rainmap.js", HTTP_GET, rainMapWebScript, nullptr},
+  {"/api/rain/map", HTTP_GET, rainMapWebGet, nullptr},
+  {"/api/rain/map", HTTP_POST, rainMapWebPost, handleRainMapUpload},
+  {"/api/rain/map", HTTP_DELETE, rainMapWebDelete, nullptr},
+#elif WITH_RAIN
+  {"/api/rain/map", HTTP_GET, handleRainMapNone, nullptr},
+#endif
+  {"/api/factory", HTTP_POST, handleFactory, nullptr},
+  {"/api/crash/clear", HTTP_POST, handleCrashClear, nullptr},
+  {"/api/refresh", HTTP_POST, handleRefresh, nullptr},
+  {"/api/export", HTTP_GET, handleExport, nullptr},
+  {"/api/import", HTTP_POST, handleImport, nullptr},
+  {"/api/checkupdate", HTTP_GET, handleCheckUpdate, nullptr},
+  {"/api/selfupdate", HTTP_POST, handleSelfUpdate, nullptr},
+  {"/api/usage", HTTP_POST, handleUsagePush, nullptr},   // daemon pushes usage here
+  {"/api/activity", HTTP_POST, handleActivity, nullptr}, // Claude Code hooks
+#if WITH_HA
+  {"/api/ha/clear", HTTP_POST, handleHaClear, nullptr},  // purge HA screens (device + broker retained)
+#endif
+#if WITH_NOTIFY
+  {"/api/notify/install", HTTP_POST, notifyPack::finish, notifyPack::upload},
+  {"/api/notify/remove", HTTP_POST, notifyPack::removeInstalled, nullptr},
+  {"/api/notify", HTTP_POST, handleNotify, nullptr},     // full-screen attention overlay
+#endif
+  {"/update", HTTP_POST, handleUpdateDone, handleUpdateUpload},
+  // Common captive-portal probe endpoints
+  {"/generate_204", HTTP_ANY, handleNotFound, nullptr},
+  {"/gen_204", HTTP_ANY, handleNotFound, nullptr},
+  {"/hotspot-detect.html", HTTP_ANY, handleNotFound, nullptr},
+  {"/connecttest.txt", HTTP_ANY, handleNotFound, nullptr},
+};
+static const size_t kRouteCount = sizeof kRoutes / sizeof kRoutes[0];
+
+#if defined(SMALLTV_FAMILY_ESP8266)
+// The one handler the server asks for every route of the table.
+class RouteTableHandler : public esp8266webserver::RequestHandler<WiFiServer> {
+ public:
+  bool canHandle(HTTPMethod method, const String& uri) override {
+    smalltv::Route<HTTPMethod> r;
+    return smalltv::routeFind(kRoutes, kRouteCount, HTTP_ANY, method, uri.c_str(), r);
+  }
+  bool canUpload(const String& uri) override {
+    smalltv::Route<HTTPMethod> r;
+    return smalltv::routeFindUpload(kRoutes, kRouteCount, HTTP_ANY, HTTP_POST, uri.c_str(), r);
+  }
+  bool handle(ESP8266WebServer&, HTTPMethod method, const String& uri) override {
+    smalltv::Route<HTTPMethod> r;
+    if (!smalltv::routeFind(kRoutes, kRouteCount, HTTP_ANY, method, uri.c_str(), r)) return false;
+    r.fn();
+    return true;
+  }
+  void upload(ESP8266WebServer&, const String& uri, HTTPUpload&) override {
+    smalltv::Route<HTTPMethod> r;
+    if (smalltv::routeFindUpload(kRoutes, kRouteCount, HTTP_ANY, HTTP_POST, uri.c_str(), r)) r.ufn();
+  }
+};
+#endif
+
 // ---------------------------------------------------------------------------
 void webPortalBegin(Settings& settings) {
   S = &settings;
+#if WITH_NOTIFY
+  notifyPack::begin();
+#endif
 #if defined(SMALLTV_FAMILY_ESP8266)
   // The Digest nonce key: fresh at every boot (and at every millis() wrap, in
   // webPortalLoop), kept in RAM only.
@@ -1048,43 +1355,19 @@ void webPortalBegin(Settings& settings) {
 #if WITH_THEME
   themeWebBegin(server, settings, requireAuth, guardAllowed, loginOk, uploadInProgress);
 #endif
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/config", HTTP_GET, handleGetConfig);
-  server.on("/api/config", HTTP_POST, handlePostConfig);
-  server.on("/api/status", HTTP_GET, handleStatus);
-  server.on("/api/scan", HTTP_GET, handleScan);
-  server.on("/api/reboot", HTTP_POST, handleReboot);
 #if WITH_RAIN && RAIN_MAP_SUPPORTED
   rainMapWebBegin(settings, {rainMapUploadAllowed, requireAuth, rainMapSendJson, rainMapSendGzip});
-  server.on("/rainmap.js", HTTP_GET, rainMapWebScript);
-  server.on("/api/rain/map", HTTP_GET, rainMapWebGet);
-  server.on("/api/rain/map", HTTP_POST, rainMapWebPost, handleRainMapUpload);
-  server.on("/api/rain/map", HTTP_DELETE, rainMapWebDelete);
-#elif WITH_RAIN
-  server.on("/api/rain/map", HTTP_GET, handleRainMapNone);
 #endif
-  server.on("/api/factory", HTTP_POST, handleFactory);
-  server.on("/api/crash/clear", HTTP_POST, handleCrashClear);
-  server.on("/api/refresh", HTTP_POST, handleRefresh);
-  server.on("/api/export", HTTP_GET, handleExport);
-  server.on("/api/import", HTTP_POST, handleImport);
-  server.on("/api/checkupdate", HTTP_GET, handleCheckUpdate);
-  server.on("/api/selfupdate", HTTP_POST, handleSelfUpdate);
-  server.on("/api/usage", HTTP_POST, handleUsagePush);   // daemon pushes usage here
-  server.on("/api/activity", HTTP_POST, handleActivity); // Claude Code hooks
-#if WITH_HA
-  server.on("/api/ha/clear", HTTP_POST, handleHaClear);  // purge HA screens (device + broker retained)
+#if defined(SMALLTV_FAMILY_ESP8266)
+  server.addHandler(new RouteTableHandler());
+#else
+  // The ESP32 has the heap for a handler a route, and its server another
+  // handler interface: the same table, registered row by row.
+  for (size_t i = 0; i < kRouteCount; i++) {
+    if (kRoutes[i].ufn) server.on(kRoutes[i].uri, kRoutes[i].method, kRoutes[i].fn, kRoutes[i].ufn);
+    else                server.on(kRoutes[i].uri, kRoutes[i].method, kRoutes[i].fn);
+  }
 #endif
-#if WITH_NOTIFY
-  server.on("/api/notify", HTTP_POST, handleNotify);     // full-screen attention overlay
-#endif
-  server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
-
-  // Common captive-portal probe endpoints
-  server.on("/generate_204", handleNotFound);
-  server.on("/gen_204", handleNotFound);
-  server.on("/hotspot-detect.html", handleNotFound);
-  server.on("/connecttest.txt", handleNotFound);
   server.onNotFound(handleNotFound);
 
   // Headers the guard reads; the server drops all others.
@@ -1120,6 +1403,9 @@ void webPortalLoop() {
 #endif
   g_updateLatch.abort();
   server.handleClient();
+#if WITH_NOTIFY
+  notifyPack::resetUpload();
+#endif
 
 #if FW_GITHUB_UPDATE
   // Run the GitHub self-update outside the request handler so the browser gets its
@@ -1127,6 +1413,7 @@ void webPortalLoop() {
   // of this.
   if (g_selfUpdate) {
     g_selfUpdate = false;
+    g_otaBusy = true;
 #if defined(SMALLTV_FAMILY_ESP8266)
     // RAM-tight chip: verify there is something to install, then queue the
     // download for the next boot (otaBootUpdate in setup(), ~45 KB free) and
@@ -1146,8 +1433,16 @@ void webPortalLoop() {
     String err = otaUpdateFromGitHub(*S);
     g_updateMsg = err.length() ? err : "updating...";
 #endif
+    g_otaBusy = false;
   }
 #endif
+}
+
+// An upload (firmware, theme, rain map) from its first part until the client
+// is dropped, a firmware write, or a GitHub check or update. Reads flags only:
+// the loop watch asks it from its timer, outside the loop.
+bool webPortalBusy() {
+  return server.uploadInProgress() || Update.isRunning() || g_otaBusy;
 }
 
 bool webPortalRebootDue() {

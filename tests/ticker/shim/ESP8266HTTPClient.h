@@ -3,6 +3,7 @@
 #pragma once
 #include "ESP8266WiFi.h"
 #define HTTP_CODE_OK 200
+#define HTTPC_ERROR_CONNECTION_FAILED (-1)
 #define HTTPC_STRICT_FOLLOW_REDIRECTS 1
 inline int& httpStatus() { static int status = 200; return status; }
 inline unsigned& httpRequests() { static unsigned n = 0; return n; }

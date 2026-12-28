@@ -35,6 +35,16 @@ button.btn{background:var(--acc);color:#04130a;border:0;padding:10px 16px;border
 button.btn.sec{background:#222b36;color:var(--fg)}
 button.btn.danger{background:var(--red);color:#1a0606}
 button.btn:disabled{opacity:.5}
+#themeOrder .chk{border-bottom:1px solid var(--bd);padding:5px 0;margin:0}
+#themeOrder label{flex:1;overflow-wrap:anywhere;cursor:pointer}
+#themeOrder button{padding:7px 12px}
+#themeOrder input{flex:none;accent-color:var(--acc)}
+#themeRotationPanel{margin-bottom:16px}
+#themeCard input[type=checkbox]{accent-color:var(--acc)}
+#themeCard .hint{display:block;margin:7px 0 12px;line-height:1.45}
+#themeOrderNote{color:var(--fg)}
+#themeUploadBtn{margin-top:10px}
+#themeRotationPanel[hidden]{display:none}
 .muted{color:var(--mut);font-size:13px}
 table{width:100%;border-collapse:collapse}
 td{padding:6px 4px}
@@ -56,19 +66,21 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
 <body>
 <header><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="var(--acc)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="13" width="50" height="38" rx="6"/><polyline points="15,38 23,30 30,34 37,22 44,28 50,20"/><path d="M24 51v6M40 51v6M20 57h8M36 57h8"/></g></svg><span id="dot" class="dot"></span><h1>SmallTV</h1><span id="chip" class="chip" style="display:none"></span><span id="hi" class="muted"></span></header>
 <nav>
- <button data-t="status" class="active">Status</button>
+ <button data-t="status">Status</button>
  <button data-t="wifi">WiFi</button>
- <button data-t="display">Display</button>
+ <button data-t="display" class="active">Display</button>
  <button data-t="ticker">Ticker</button>
+ <button data-t="miner">AxeOS</button>
  <button data-t="usage">Clawdmeter</button>
  <button data-t="radar">Radar</button>
  <button data-t="rain">Rain</button>
+ <button data-t="calendar">Calendar</button>
  <button data-t="ha">Home Assistant</button>
  <button data-t="update">System</button>
 </nav>
 <main>
  <!-- STATUS -->
- <section id="status" class="tab active">
+ <section id="status" class="tab">
   <div class="card"><h2>Device</h2><div id="statusBox" class="muted">Loading...</div></div>
  </section>
 
@@ -115,14 +127,16 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
  </section>
 
  <!-- DISPLAY (shared) -->
- <section id="display" class="tab">
+ <section id="display" class="tab active">
   <div class="card"><h2>Mode</h2>
    <label>What this device shows</label>
    <select id="mode" onchange="modeChanged()">
     <option value="stocks">Ticker</option>
+    <option value="miner">AxeOS</option>
     <option value="usage">Clawdmeter</option>
     <option value="radar">Radar</option>
     <option value="rain">Rain</option>
+    <option value="calendar">Calendar</option>
     <option value="ha">Home Assistant</option>
     <option value="theme">Theme clock</option>
     <option value="carousel">Carousel (rotate modes)</option>
@@ -130,9 +144,11 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <div id="carouselRow">
     <label>Switch mode every (s)</label><input id="carouselSec" type="number" min="5" max="3600">
     <div class="chk"><input id="carouselTicker" type="checkbox"><label>Ticker</label></div>
+    <div class="chk"><input id="carouselMiner" type="checkbox"><label for="carouselMiner">AxeOS</label></div>
     <div class="chk"><input id="carouselUsage" type="checkbox"><label>Clawdmeter</label></div>
     <div class="chk"><input id="carouselRadar" type="checkbox"><label>Radar</label></div>
     <div class="chk"><input id="carouselRain" type="checkbox"><label>Rain</label></div>
+    <div class="chk"><input id="carouselCalendar" type="checkbox"><label>Calendar</label></div>
     <div class="chk"><input id="carouselHa" type="checkbox"><label>Home Assistant</label></div>
     <div class="chk"><input id="carouselTheme" type="checkbox"><label>Theme clock</label></div>
    </div>
@@ -141,12 +157,24 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
   <div class="card" id="themeCard"><h2>Theme clocks</h2>
    <label>Installed theme</label><select id="themeSelect" onchange="themeChoiceChanged()"></select>
    <div style="margin-top:12px"><button class="btn" id="themeUseBtn" onclick="selectTheme()">Use theme</button>
-    <button class="btn" onclick="deleteTheme()">Remove</button></div>
+    <button class="btn sec" onclick="deleteTheme()">Remove</button></div>
    <small class="hint" id="themeDetails"></small>
+   <div id="themeLocationRow" style="display:none;margin-top:8px"><div class="chk"><input id="themeLocation" type="checkbox" onchange="themeLocationChanged()"><label id="themeLocationLabel"></label></div>
+    <small class="hint">The location is personal data. It is sent only after you tick this, and only for this theme; installing the theme again asks again.</small></div>
+   <div class="chk" style="margin-top:18px"><input type="checkbox" id="themeRotate" onchange="drawThemeOrder()"><label for="themeRotate">Rotate clock themes</label></div>
+   <div id="themeRotationPanel" hidden>
+    <label for="themeSeconds">Seconds per clock (10–3600)</label>
+    <input type="number" id="themeSeconds" min="10" max="3600" value="60">
+    <div class="chk"><input type="checkbox" id="themeSync"><label for="themeSync">Sync to clock</label></div>
+    <small class="hint">Align changes to local time. At 30 seconds, clocks change at :00 and :30. Missed changes count as one on return. When off or waiting for time sync, only time on screen counts.</small>
+    <div id="themeOrder"></div>
+    <small class="hint" id="themeOrderNote"></small>
+    <small class="hint">Choose Theme clock or include it in Carousel, then press Save settings. To use one clock, turn rotation off and save.</small>
+   </div>
    <label>Install a theme</label><input id="themeFile" type="file" accept=".stheme">
    <button class="btn" id="themeUploadBtn" onclick="installTheme()">Install .stheme</button>
    <small class="hint" id="themeStatus">Loading themes…</small>
-   <small class="hint">Theme clocks use the timezone below. Install a package, then choose Use theme. Notifications continue to appear above it.</small>
+   <small class="hint">Install a package, then choose Use theme for a single clock or add it to rotation. All clocks use the timezone below.</small>
   </div>
   <div class="card"><h2>Screen</h2>
    <label>Brightness: <span id="brVal"></span>%</label>
@@ -202,8 +230,8 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
   <div class="card"><h2>Clock &amp; night mode</h2>
    <label>Timezone</label>
    <select id="tz"></select>
-   <label>Language <span class="muted">(month and weekday names on spec 2 themes)</span></label>
-   <select id="lang"><option value="en">English</option><option value="pt">Portugu&ecirc;s</option><option value="es">Espa&ntilde;ol</option><option value="fr">Fran&ccedil;ais</option><option value="de">Deutsch</option><option value="it">Italiano</option></select>
+   <label>Clock language <span class="muted">(month and weekday names on spec 2 themes; the web page stays in English)</span></label>
+   <select id="lang"><option value="en">English</option><option value="pt">Portugu&ecirc;s</option><option value="es">Espa&ntilde;ol</option><option value="fr">Fran&ccedil;ais</option><option value="de">Deutsch</option><option value="it">Italiano</option><option value="ru">Русский</option></select>
    <div class="muted" id="clockNow" style="margin:8px 0">Clock: -</div>
    <label>Device location</label>
    <div class="row">
@@ -275,6 +303,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
     <option value="true">Red up / Green down</option></select>
   </div>
   <div class="card"><h2>What to show</h2>
+   <div class="chk"><input id="dashboard" type="checkbox"><label for="dashboard">Multi-ticker dashboard (6 per page)</label></div>
    <div class="chk"><input id="showName" type="checkbox"><label>Name / symbol</label></div>
    <div class="chk"><input id="showPrice" type="checkbox"><label>Price</label></div>
    <div class="chk"><input id="showChange" type="checkbox"><label>Change &amp; % change</label></div>
@@ -395,7 +424,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    </div>
    <div class="row">
     <div><label>Refresh (s)</label><input id="rainPollSec" type="number" min="600" max="3600" step="60"></div>
-    <div><label>Animation (s/frame)</label><input id="rainAnimSec" type="number" min="3" max="30"></div>
+    <div><label>Animation (s/frame)</label><input id="rainAnimSec" type="number" min="1" max="30"></div>
    </div>
    <small class="hint">The screen loops the last 2 hours of rain in 10-minute steps, refreshed from RainViewer. Forecast frames appear automatically if the provider serves them.</small>
   </div>
@@ -410,6 +439,40 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <select id="rainWindUnit"><option value="0">As the distances (km/h or mph)</option><option value="1">km/h</option><option value="2">mph</option><option value="3">knots</option><option value="4">m/s</option></select>
    <small class="hint">An arrow under the range shows where the wind blows now (the current wind, the same over every frame of the loop), with its speed: at cloud level (~1,500 m, the wind that moves the rain) or at the ground. One more request per refresh, to Open-Meteo.</small>
    <small class="hint">Weather data by RainViewer — personal use only. Wind data by Open-Meteo (CC BY 4.0).</small>
+  </div>
+ </section>
+
+ <section id="miner" class="tab">
+  <div class="card"><h2>AxeOS miner</h2>
+   <label for="minerIP">AxeOS miner IPv4 address</label>
+   <input id="minerIP" maxlength="15" placeholder="192.168.1.100">
+   <small class="hint">Local network only. Reads /api/system/info when this page is active. Choose AxeOS in Display or tick AxeOS in Carousel.</small>
+   <label for="minerPoll">Minimum refresh interval (s)</label>
+   <input id="minerPoll" type="number" min="10" max="300">
+   <div class="chk"><input id="minerAlerts" type="checkbox"><label for="minerAlerts">Show new block alerts</label></div>
+   <small class="hint">Check the pool before treating a block as confirmed. To dismiss, use the notification acknowledgement button action or turn alerts off and save.</small>
+  </div>
+ </section>
+ <!-- CALENDAR (feature) -->
+ <section id="calendar" class="tab">
+  <div class="card"><h2>Calendar feed</h2>
+   <label>Source</label>
+   <select id="calSource" onchange="calSourceChanged()"><option value="0">iCalendar feed (.ics link)</option><option value="1">Webhook (JSON)</option></select>
+   <label>Address</label>
+   <input id="calUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://...">
+   <div class="chk"><input id="calUrlClear" type="checkbox"><label>Clear the stored address</label></div>
+   <small class="hint" id="calUrlHint"></small>
+   <small class="hint" id="calIcsHint">A calendar's private iCal link (Google: <i>Secret address in iCal format</i>; iCloud: public calendar link; Nextcloud; Outlook). <code>webcal://</code> works. The link is kept like a password: never shown back here. <b>ESP8266 boards need a plain-HTTP relay for an <code>https://</code> link</b> (<code>tools/calendar-relay</code>).</small>
+   <small class="hint" id="calHookHint" style="display:none">A GET answering <code>{"events":[{"start":...,"end":...,"title":"...","location":"...","allDay":false}]}</code>, at most 4 KB; times in Unix seconds or ISO 8601. See the Calendar page of the docs.</small>
+  </div>
+  <div class="card"><h2>What to show</h2>
+   <div class="row">
+    <div><label>Look ahead (days)</label><input id="calDays" type="number" min="1" max="60"></div>
+    <div><label>Refresh (s)</label><input id="calPollSec" type="number" min="300" max="3600" step="60"></div>
+   </div>
+   <div class="chk"><input id="calShowAllDay" type="checkbox"><label>All-day events</label></div>
+   <div class="chk"><input id="calShowLocation" type="checkbox"><label>Location of the next event</label></div>
+   <small class="hint">The next event large, the two after it below. Times in the device's time zone (Display tab). <span id="calStatus"></span></small>
   </div>
  </section>
 
@@ -433,6 +496,14 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
 
  <!-- UPDATE -->
  <section id="update" class="tab">
+  <form class="card" id="animCard" hidden onsubmit="event.preventDefault();changeAnim(this)">
+   <h2>Notification animation</h2>
+   <div class="muted">Installed: <b id="animId"></b></div>
+   <label>Install a .sanim file (192 KiB max)<input type="file" name="file" accept=".sanim" required></label>
+   <button class="btn">Install</button>
+   <button class="btn sec" type="button" onclick="changeAnim()">Remove</button>
+   <small class="hint">Use its name as anim in POST /api/notify.</small>
+  </form>
   <div class="card"><h2>Update from GitHub</h2>
    <div class="muted">Installed: <b id="fwVer">-</b></div>
    <div style="margin-top:10px">
@@ -453,7 +524,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <button class="btn sec" onclick="location.href='/api/export'">Export settings</button>
    <input id="cfgFile" type="file" accept=".json,application/json" style="margin-top:10px">
    <div style="margin-top:10px"><button class="btn" onclick="importCfg()">Import &amp; reboot</button></div>
-   <small class="hint">The export is the device's <code>config.json</code>, including WiFi passwords and the WireGuard private key in clear text; treat the file accordingly. Import applies everything and reboots.</small>
+   <small class="hint" id="exportHint"></small>
   </div>
   <div class="card"><h2>Password</h2>
    <div id="authState" class="muted"></div>
@@ -503,6 +574,42 @@ function placePick(){var p=PLACES[parseInt(gv('locRes'))]; if(!p)return;
 function sunToggled(){if(gc('sunEnabled'))sc('autoBrightness',false)}
 function autoToggled(){if(gc('autoBrightness'))sc('sunEnabled',false)}
 function radarLocChanged(){var d=gc('radarUseDevice'); $('radarLat').disabled=d; $('radarLon').disabled=d}
+// calendar begin (tested by tests/calendar/test_webui.js)
+// The feed address is a secret: the device sends back only whether one is
+// set and its host, the field stays blank, and a blank field keeps it.
+function calLoad(cl){
+ sv('calSource',cl.source||0); sv('calUrl',''); sc('calUrlClear',false);
+ var cu=$('calUrl'); if(cu)cu.placeholder=cl.urlSet?'(unchanged)':'https://...';
+ var ch=$('calUrlHint'); if(ch)ch.textContent=cl.urlSet?'Set: '+(cl.urlHost||'')+' — leave blank to keep it.':'No address set.';
+ sv('calDays',cl.days||14); sv('calPollSec',cl.pollSec||900);
+ sc('calShowAllDay',cl.showAllDay!==false); sc('calShowLocation',cl.showLocation!==false);
+ calSourceChanged();
+}
+function calCollect(){
+ var cl={source:parseInt(gv('calSource'))||0, days:parseInt(gv('calDays'))||14,
+  pollSec:parseInt(gv('calPollSec'))||900, showAllDay:gc('calShowAllDay'), showLocation:gc('calShowLocation')};
+ var cu=gv('calUrl').trim();
+ // The device keeps 512 characters at most: a longer address is not sent, and says so.
+ if(cu.length>512){var ch=$('calUrlHint'); if(ch)ch.textContent='Too long (512 characters at most): not saved.'}
+ else if(cu)cl.url=cu;
+ if(gc('calUrlClear'))cl.urlClear=true;
+ return cl;
+}
+function calSourceChanged(){var w=gv('calSource')==='1',a=$('calIcsHint'),b=$('calHookHint');
+ if(a)a.style.display=w?'none':''; if(b)b.style.display=w?'':'none'}
+function calLine(c){
+ if(!c)return '';
+ var t=c.stage||'idle';
+ if(c.stage==='ok'||c.stage==='feed too large, read in part')t+=', '+(c.shown||0)+' shown';
+ if(c.events)t+=', '+c.events+' events read';
+ if(c.unsupported)t+=', '+c.unsupported+' rules not supported';
+ if(c.http&&c.http!==200)t+=', HTTP '+c.http;
+ if(c.bytes)t+=', '+Math.round(c.bytes/1024)+' KB';
+ if(c.fetchMs)t+=' in '+(c.fetchMs/1000).toFixed(1)+' s';
+ if(c.okAgo!=null)t+=', updated '+fmtUp(c.okAgo)+' ago';
+ return esc(t);
+}
+// calendar end
 function rainLocChanged(){var d=gc('rainUseDevice'); $('rainLat').disabled=d; $('rainLon').disabled=d}
 // The line under the schedule, from the settings (c) and the status reply (s).
 // null: the schedule is off, leave the hint alone. s.bl is the backlight level
@@ -529,7 +636,7 @@ document.querySelectorAll('nav button').forEach(function(b){b.onclick=function()
 // field groups by their location in the nested config
 var T_TEXT=['webhookUrl','range'];                   // ticker strings
 var T_NUM=['rotateSec','pollSec','points'];          // ticker numbers
-var T_BOOL=['showName','showPrice','showChange','showChart','showRangeLabel','showUpdatedAgo','showPageDots','showPortfolio'];
+var T_BOOL=['dashboard','showName','showPrice','showChange','showChart','showRangeLabel','showUpdatedAgo','showPageDots','showPortfolio'];
 
 // IANA -> POSIX TZ. The device stores/uses the POSIX rule; this map lives in the
 // browser so the firmware carries no tz database (same idea as the cash finder).
@@ -586,8 +693,8 @@ var TZMAP={
 function fillTz(){var s=$('tz');if(!s)return;var keys=Object.keys(TZMAP).filter(function(k){return k!==''});
  keys.sort();s.innerHTML='<option value="">UTC</option>'+keys.map(function(k){return '<option value="'+k+'">'+k+'</option>'}).join('');}
 
-var MODEOPT={ticker:'stocks',usage:'usage',radar:'radar',rain:'rain',ha:'ha',theme:'theme'};
-var CAROPT={ticker:'carouselTicker',usage:'carouselUsage',radar:'carouselRadar',rain:'carouselRain',ha:'carouselHa',theme:'carouselTheme'};
+var MODEOPT={miner:'miner',ticker:'stocks',usage:'usage',radar:'radar',rain:'rain',calendar:'calendar',ha:'ha',theme:'theme'};
+var CAROPT={miner:'carouselMiner',ticker:'carouselTicker',usage:'carouselUsage',radar:'carouselRadar',rain:'carouselRain',calendar:'carouselCalendar',ha:'carouselHa',theme:'carouselTheme'};
 function hideFeat(name){
  var b=document.querySelector('nav button[data-t="'+name+'"]'); if(b)b.remove();
  var sec=$(name); if(sec)sec.remove();
@@ -609,10 +716,26 @@ function setGain(id,lab,v){var n=(v!=null?v:100);sv(id,n);var e=$(lab);if(e)e.te
 // unit that needs them keeps needing them after the sliders are put back.
 function resetColors(){setGain('rGain','rgVal',100);setGain('gGain','ggVal',100);setGain('bGain','bgVal',100);
  toast('Gains reset — press Save settings to apply')}
+async function changeAnim(form){
+ if(!form&&!confirm('Remove animation?'))return;
+ try{
+  var r=await fetch('/api/notify/'+(form?'install':'remove'),{method:'POST',body:form?new FormData(form):null});
+  var msg=await r.text();
+  if(!r.ok)return toast(msg);
+  $('animId').textContent=form?msg:'None';
+  $('animCard').reset();toast(form?'Installed':'Removed')
+ }catch(e){toast(e.message)}
+}
 function loadConfig(){return j('/api/config').then(function(c){C=c;
- var f=c.features||{}; ['ticker','usage','radar','rain','ha'].forEach(function(k){if(f[k]===false)hideFeat(k)});
+ if($('animCard')&&c.notifyAnimation!=null){$('animCard').hidden=false;$('animId').textContent=c.notifyAnimation||'None'}
+ var f=c.features||{}; if(!f.miner)hideFeat('miner'); ['ticker','usage','radar','rain','calendar','ha'].forEach(function(k){if(f[k]===false)hideFeat(k)});
  // WireGuard is only built for the chips with room for it; drop the card otherwise
- if(f.theme!==true){hideFeat('theme');var tc=$('themeCard');if(tc)tc.remove()}else{loadThemes()}
+ if(f.theme!==true){hideFeat('theme');var tc=$('themeCard');if(tc)tc.remove()}else{
+  var rot=c.themeRotation||{};
+  themeOrder=rot.ids?rot.ids.split(','):[];
+  sc('themeRotate',!!rot.enabled);sc('themeSync',!!rot.sync);sv('themeSeconds',rot.seconds||60);
+  loadThemes()
+ }
  if(f.wireguard===false){var wc=$('wgCard'); if(wc)wc.remove()}
  // Warm night tint: only on the panels it is built for
  if(f.warm===true){var wr=$('nightWarmRow'); if(wr)wr.style.display=''}
@@ -657,7 +780,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('sunRise',ck.sunRise!=null?ck.sunRise:60); sv('sunSet',ck.sunSet!=null?ck.sunSet:60); sv('sunOverlap',ck.sunOverlap||0);
  $('mode').value=c.mode||'stocks'; modeChanged();
  sv('carouselSec',c.carouselSec||30);
- sc('carouselTicker',c.carouselTicker!==false); sc('carouselUsage',c.carouselUsage!==false); sc('carouselRadar',c.carouselRadar!==false); sc('carouselRain',c.carouselRain===true);
+ sc('carouselTicker',c.carouselTicker!==false); sc('carouselUsage',c.carouselUsage!==false); sc('carouselRadar',c.carouselRadar!==false); sc('carouselRain',c.carouselRain===true); sc('carouselCalendar',c.carouselCalendar===true);
  sc('carouselHa',c.carouselHa!==false); sc('carouselTheme',c.carouselTheme===true);
  // HA / MQTT slice
  var h=c.ha||{};
@@ -709,6 +832,9 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('rainUiScale',rn.uiScale!=null?rn.uiScale:1);
  sv('rainWind',rn.wind||0);
  sv('rainWindUnit',rn.windUnit||0);
+ sc('carouselMiner',c.carouselMiner===true);
+ sv('minerIP',c.minerIP); sv('minerPoll',c.minerPoll||15); sc('minerAlerts',c.minerAlerts!==false);
+ calLoad(c.calendar||{});
  var au=c.auth||{};
  sv('authUser',au.user||'admin'); authShow(!!au.passSet);
  var ap=$('apPass'); if(ap){ap.value='';ap.placeholder=c.apPassSet?'(unchanged)':'(open)';}
@@ -787,7 +913,10 @@ function authShow(set){
  sv('authPass','');sv('authPass2','');
  var p=$('authPass');if(p)p.placeholder=set?'(unchanged)':'set a password';
  var p2=$('authPass2');if(p2)p2.placeholder=set?'(unchanged)':'type it again';
- var s=$('authState');if(s)s.textContent=set?'A password is set: this page asks for it.':'No password is set: anyone on your network can open this page.'}
+ var s=$('authState');if(s)s.textContent=set?'A password is set: this page asks for it.':'No password is set: anyone on your network can open this page.';
+ var e=$('exportHint');if(e){e.style.color=set?'':'var(--red)';e.textContent=set?
+  'The export is the device\'s config.json, with the WiFi passwords, the WireGuard private key and the other secrets in clear text; treat the file accordingly. Import applies everything and reboots.':
+  'No password is set, so the export leaves out the WiFi passwords, the WireGuard private key and the other secrets: set a password below to include them. Import applies everything and reboots; secrets missing from the file keep their saved values.'}}
 // Its own request: a blank field only ever keeps the stored password.
 function authRemove(){
  if(!confirm('Remove the password? Anyone on your network will be able to open this page.'))return;
@@ -806,6 +935,7 @@ function collect(){
   display:{colorOrder:gv('colorOrder')||'auto', invert:gc('colorInvert'),
    rGain:parseInt(gv('rGain'))||100, gGain:parseInt(gv('gGain'))||100, bGain:parseInt(gv('bGain'))||100},
   wifi:collectWifi()};
+ if($('themeRotate'))o.themeRotation={enabled:gc('themeRotate'),sync:gc('themeSync'),seconds:Number(gv('themeSeconds')),ids:themeOrder.join(',')};
  // Carousel flags: hideFeat removed the box of a feature this build lacks.
  // Send a flag only for a box that is there, so a save leaves the stored
  // value of a missing feature alone (gc() would answer false for it).
@@ -895,12 +1025,31 @@ function collect(){
    wind:parseInt(gv('rainWind'))||0, windUnit:parseInt(gv('rainWindUnit'))||0};
   o.rain=rn;
  }
+ if($('minerIP')){
+  o.minerIP=gv('minerIP').trim(); o.minerPoll=numIn(gv('minerPoll'),15,10,300);
+  o.minerAlerts=gc('minerAlerts');
+ }
+ if($('calendar'))o.calendar=calCollect();
  return o;
 }
+function minerAddress(ip){
+ var a=ip.split('.');
+ if(a.length!==4||!a.every(function(v){return /^(0|[1-9][0-9]{0,2})$/.test(v)&&+v<=255}))return false;
+ return +a[3]>0&&+a[3]<255&&(+a[0]===10||(+a[0]===172&&+a[1]>=16&&+a[1]<=31)||(+a[0]===192&&+a[1]===168));
+}
 function saveAll(){var bad=authProblem();if(bad){toast(bad);return}
- var typed=!!gv('authPass');
- j('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(collect())})
- .then(function(r){if(!r.ok){toast(r.error||'Save failed');return}if(typed)authShow(true);toast(r.reboot?'Saved — rebooting...':(haNote(r.ha)?'Saved. '+haNote(r.ha):'Saved'));if(r.reboot)setTimeout(function(){location.reload()},6000);loadStatus()})
+ var typed=!!gv('authPass'),payload=collect(),rot=payload.themeRotation;
+ if((payload.mode==='miner'||(payload.mode==='carousel'&&payload.carouselMiner))&&!minerAddress(payload.minerIP||'')){
+  toast('Enter a private IPv4 address in AxeOS');return
+ }
+ if(rot){
+  if(rot.enabled&&themeOrder.length<2)return toast('Select at least two clock themes');
+  if(rot.enabled&&themeOrder.some(function(id){return !themeEntries.some(function(t){return t.id===id&&t.valid!==false})}))return toast('Uncheck missing or invalid themes');
+  if(rot.enabled&&(!Number.isInteger(rot.seconds)||rot.seconds<10||rot.seconds>3600))return toast('Choose 10 to 3600 seconds per clock');
+  if(!rot.enabled&&!rot.seconds)rot.seconds=60;
+ }
+ j('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+ .then(function(r){if(!r.ok){toast(r.error||'Save failed');return}if(typed)authShow(true);if(rot){C.themeRotation=rot;themeChoiceChanged()}toast(r.reboot?'Saved — rebooting...':(haNote(r.ha)?'Saved. '+haNote(r.ha):'Saved'));if(r.reboot)setTimeout(function(){location.reload()},6000);loadStatus()})
  .catch(function(e){toast('Save failed: '+e.message)})}
 
 function saveWifi(){
@@ -1020,8 +1169,10 @@ function showStatus(s){
   (themeNote(s.themeError)?kv('Theme',themeNote(s.themeError)):'')+
   (s.lastCrash?kv('Last crash',crashLine(s.lastCrash)+' <a href="#" onclick="clearCrash();return false">clear</a>'):'')+
   ((s.wg&&s.wg.compiledIn)?kv('VPN',s.wg.held?'held':(s.wg.up?'up':(s.wg.enabled?'connecting':'off'))):'')+
-  (s.radar?kv('Radar',radarLine(s.radar)):'');
+  (s.radar?kv('Radar',radarLine(s.radar)):'')+
+  (s.calendar?kv('Calendar',calLine(s.calendar)):'');
  var wgs=$('wgStatus'); if(wgs)wgs.textContent=wgLine(s.wg);
+ var cst=$('calStatus'); if(cst)cst.innerHTML=s.calendar?'<br>Status: '+calLine(s.calendar):'';
  var tb=$('tickBox');
  if(tb){var h='';(s.tickers||[]).forEach(function(t){
   var c=t.error?'var(--red)':(t.valid?'var(--acc)':'var(--mut)');
@@ -1043,6 +1194,7 @@ function crashLine(x){
  if(x.lowHeap!=null)t+=', low heap '+x.lowHeap;
  if(x.lowBlk!=null)t+=', low block '+x.lowBlk;
  if(x.trace&&x.trace.length)t+=', trace '+x.trace.join(' ');
+ if(x.stage)t+=', in '+x.stage+(x.mode!=null?' (mode '+x.mode+')':'');
  if(x.more)t+=', '+x.more+' earlier';
  return t}
 function clearCrash(){j('/api/crash/clear',{method:'POST'}).then(function(){toast('Crash record cleared');loadStatus()}).catch(function(e){toast(e.message)})}
@@ -1138,18 +1290,54 @@ function factory(){if(confirm('Erase ALL settings and reboot?'))j('/api/factory'
 
 // OTA
 function themeRequest(path,body){return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(d){if(!r.ok)throw new Error(d.error||'Theme request failed');return d})})}
-var themeEntries=[];
+var themeEntries=[],themeOrder=[];
+function drawThemeOrder(){
+ var panel=$('themeRotationPanel');if(!panel)return;
+ panel.hidden=!gc('themeRotate');
+ var list=$('themeOrder');list.textContent='';
+ var ids=themeOrder.concat(themeEntries.filter(function(t){return t.valid!==false&&!themeOrder.includes(t.id)}).map(function(t){return t.id}));
+ ids.forEach(function(id,n){
+  var t=themeEntries.find(function(entry){return entry.id===id});
+  var row=document.createElement('div'),box=document.createElement('input'),label=document.createElement('label');
+  row.className='chk';box.type='checkbox';box.id='face-'+id;box.checked=n<themeOrder.length;
+  label.htmlFor=box.id;label.textContent=(box.checked?(n+1)+'. ':'')+(t&&t.valid!==false?t.name:id+' (unavailable)');
+  box.onchange=function(){
+   if(box.checked)themeOrder.push(id);else themeOrder.splice(n,1);
+   drawThemeOrder();
+  };
+  row.append(box,label);
+  if(box.checked)[-1,1].forEach(function(step){
+   var b=document.createElement('button');b.type='button';b.className='btn sec';b.textContent=step<0?'↑':'↓';
+   b.setAttribute('aria-label','Move '+id+(step<0?' up':' down'));
+   b.disabled=n+step<0||n+step>=themeOrder.length;
+   b.onclick=function(){themeOrder.splice(n,1);themeOrder.splice(n+step,0,id);drawThemeOrder()};
+   row.appendChild(b);
+  });
+  list.appendChild(row);
+ });
+ $('themeOrderNote').textContent=themeOrder.length+' selected · '+(themeOrder.length<2?'Select at least two themes':'Use the arrows to change the order');
+}
+var themeLocationShown='';   // the hosts the location row shows now: a tick sends them, so the device can tell if they changed
 function themeChoiceChanged(){var select=$('themeSelect');if(!select)return;
  var theme=themeEntries.find(function(t){return t.id===select.value});
- $('themeUseBtn').disabled=!theme||theme.valid===false;
+ $('themeUseBtn').disabled=!theme||theme.valid===false||!!(C.themeRotation&&C.themeRotation.enabled);
  $('themeDetails').textContent=!theme?'No theme selected':(theme.valid===false?'Invalid package: '+(theme.error||'Could not read theme')+' — remove it and install a corrected package.':theme.name+(theme.version?' · '+theme.version:'')+' · '+Math.ceil(theme.bytes/1024)+' KiB');
+ // A theme that sends the device location to a host its author chose: say where, and let the user decide.
+ var hosts=theme&&theme.valid!==false&&theme.locationHosts;
+ themeLocationShown=hosts||'';
+ $('themeLocationRow').style.display=hosts?'':'none';
+ if(hosts){$('themeLocationLabel').textContent='Send the device location to '+hosts.split(',').join(', ');$('themeLocation').checked=!!theme.locationConsent;$('themeLocation').disabled=false}
 }
+function themeLocationChanged(){var id=$('themeSelect').value;var box=$('themeLocation');var on=box.checked;box.disabled=true;
+ var body={id:id,allow:on};if(on)body.hosts=themeLocationShown;   // what the user was shown when they ticked
+ return themeRequest('/api/themes/location',body).then(function(){toast(on?'Location allowed for this theme':'Location switched off for this theme')}).catch(function(e){toast(e.message)})
+  .then(function(){return loadThemes()}).then(function(){$('themeSelect').value=id;themeChoiceChanged()})}
 function loadThemes(){return j('/api/themes').then(function(d){
  var select=$('themeSelect');if(!select)return;select.textContent='';themeEntries=d.themes||[];
  themeEntries.forEach(function(t){var o=document.createElement('option');o.value=t.id;o.textContent=t.valid===false?t.id+' — invalid package':t.name+' — '+t.version;select.appendChild(o)});
  if(d.selected)select.value=d.selected;
  $('themeStatus').textContent=themeEntries.length+' installed · '+Math.floor(d.freeBytes/1024)+' KiB free'+(d.error?' · '+d.error:'');
- themeChoiceChanged();
+ themeChoiceChanged();drawThemeOrder();
  }).catch(function(e){toast(e.message)})}
 function selectTheme(){var id=$('themeSelect').value;var theme=themeEntries.find(function(t){return t.id===id});
  if(!theme||theme.valid===false){toast('Choose a valid installed theme first');return}

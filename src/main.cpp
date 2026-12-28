@@ -18,10 +18,13 @@
 #include "WebPortal.h"
 #include "OtaUpdate.h"
 #include "Mode.h"
+#include "Carousel.h"
 #include "Clock.h"
 #include "SunTimes.h"
 #include "WarmGamma.h"
 #include "WgClient.h"
+#include "TcpOrphans.h"
+#include "LoopWatch.h"
 #ifdef BTN_PIN
 #include "ButtonDebounce.h"
 #endif
@@ -45,10 +48,18 @@
 #if WITH_RAIN
 #include "RainMode.h"
 #endif
+#if WITH_CALENDAR
+#include "CalMode.h"
+#endif
 #if WITH_HA
 #include "HaBoot.h"
+#include "HaScreens.h"
 #include "HaMode.h"
 #include "MqttClient.h"
+#endif
+
+#if WITH_MINER
+#include "features/miner/MinerMode.h"
 #endif
 
 // ---- mode registry --------------------------------------------------------
@@ -58,6 +69,9 @@ static DisplayMode* kModes[] = {
 #if WITH_TICKER
   &g_tickerMode,
 #endif
+#if WITH_MINER
+  &g_minerMode,
+#endif
 #if WITH_USAGE
   &g_usageMode,
 #endif
@@ -66,6 +80,9 @@ static DisplayMode* kModes[] = {
 #endif
 #if WITH_RAIN
   &g_rainMode,
+#endif
+#if WITH_CALENDAR
+  &g_calMode,
 #endif
 #if WITH_HA
   &g_haMode,
@@ -77,59 +94,11 @@ static DisplayMode* kModes[] = {
 static const size_t kModeCount = sizeof(kModes) / sizeof(kModes[0]);
 
 // ---- carousel -------------------------------------------------------------
-// MODE_CAROUSEL rotates through the ticked features. Switches call wake() on
-// the incoming mode: repaint from cached data, no refetch.
-static size_t   g_carIdx = 0;
-static uint32_t g_carSwitch = 0;
-static bool     g_carPaused = false;   // button paused the auto-rotation (stays put)
-
-static bool carouselHas(const Settings& s, const DisplayMode* m) {
-  switch (m->modeConst()) {
-    case MODE_STOCKS: return s.carouselTicker;
-    case MODE_USAGE:  return s.carouselUsage;
-    case MODE_RADAR:  return s.carouselRadar;
-#if WITH_RAIN
-    case MODE_RAIN:   return s.carouselRain;
-#endif
-#if WITH_HA
-    case MODE_HA:     return s.carouselHa;
-#endif
-#if WITH_THEME
-    case MODE_THEME:  return s.carouselTheme;
-#endif
-    default:          return true;
-  }
-}
-
-// Advance g_carIdx to the next ticked mode (stays put if none other is ticked).
-static void carouselNext(const Settings& s) {
-  for (size_t hop = 1; hop <= kModeCount; hop++) {
-    size_t cand = (g_carIdx + hop) % kModeCount;
-    if (!carouselHas(s, kModes[cand])) continue;
-    if (cand != g_carIdx) {
-      // The outgoing mode stops being serviced: let it give back what its
-      // next service() call can rebuild (the rain mode's city cache),
-      // so the incoming mode has the heap for its own fetch (TLS).
-      kModes[g_carIdx]->freeForRequest();
-      g_carIdx = cand;
-      kModes[cand]->wake(s);
-    }
-    return;
-  }
-}
+// MODE_CAROUSEL rotates through the ticked features. The rules are in Carousel.h.
+static smalltv::Carousel g_carousel(kModes, kModeCount);
 
 static DisplayMode* activeMode(const Settings& s) {
-  if (s.mode == MODE_CAROUSEL && kModeCount > 0) {
-    if (g_carSwitch == 0) g_carSwitch = millis();
-    if (!carouselHas(s, kModes[g_carIdx])) carouselNext(s);   // settings changed
-    bool dwellExpired = millis() - g_carSwitch >= (uint32_t)s.carouselSec * 1000UL;
-    if (g_carPaused) dwellExpired = false;   // button froze the rotation on the current page
-    if (dwellExpired) {
-      g_carSwitch = millis();
-      carouselNext(s);
-    }
-    return kModes[g_carIdx];
-  }
+  if (s.mode == MODE_CAROUSEL && kModeCount > 0) return g_carousel.service(s, millis());
   for (size_t i = 0; i < kModeCount; i++)
     if (kModes[i]->modeConst() == s.mode) return kModes[i];
   return kModeCount ? kModes[0] : nullptr;   // fall back to the first compiled mode
@@ -146,14 +115,34 @@ bool appModeCompiled(uint8_t mode) {
 }
 
 // True when at least one compiled-in mode is ticked in the carousel. When none
-// is, carouselNext() stays on the page it is on (the first one, the ticker, at
+// is, the carousel stays on the page it is on (the first one, the ticker, at
 // boot) and activeMode() returns it, so the ticker asks this to count that as
 // "in use" too (#216).
 bool appCarouselHasPage(const Settings& s) {
   for (size_t i = 0; i < kModeCount; i++)
-    if (carouselHas(s, kModes[i])) return true;
+    if (smalltv::carouselHas(s, kModes[i])) return true;
   return false;
 }
+
+#if WITH_HA
+// True when Home Assistant is, or can become, the mode on screen: the mode
+// itself, a page of the carousel, or the first compiled mode where
+// activeMode() falls back to it (as appModeCompiled and appCarouselHasPage
+// say for the ticker). The screen store is held only then (HaBoot.h, #254).
+bool appHaShown(const Settings& s) {
+  if (s.mode == MODE_HA) return true;
+  const bool first = kModeCount && kModes[0]->modeConst() == MODE_HA;
+  if (s.mode == MODE_CAROUSEL) return s.carouselHa || (first && !appCarouselHasPage(s));
+  return first && !appModeCompiled(s.mode);
+}
+
+// The mode loop() last put on screen. An HTTPS fetch that is short of heap
+// can take the screen store back while another page is shown (appReleaseForTls);
+// it is taken again when the Home Assistant page comes back (#254).
+static uint8_t g_onScreenMode = 0xFF;
+static bool g_haTlsReleased = false;
+static bool haStoreShown(const Settings& s) { return appHaShown(s) && !g_haTlsReleased; }
+#endif
 
 static Settings g_settings;
 static String   g_resetReason;        // why the chip last reset (diagnostics)
@@ -234,19 +223,18 @@ static void buttonWake() {
 }
 
 static void buttonAckNotify() {
+#if WITH_MINER
+  g_minerMode.ack();
+#endif
 #if WITH_NOTIFY
   g_notifyMode.dismiss();   // expire the active overlay now; the next one (or the feature) takes over
 #endif
 }
 
 static void buttonGoHome() {
-  g_carPaused = false;                 // resume normal rotation
+  g_carousel.resume();                 // back to the normal rotation
   if (g_settings.mode == MODE_CAROUSEL && kModeCount > 0) {
-    if (g_carIdx != 0) kModes[g_carIdx]->freeForRequest();   // outgoing page, as in carouselNext()
-    g_carIdx = 0;
-    g_carSwitch = millis();
-    if (!carouselHas(g_settings, kModes[0])) carouselNext(g_settings);  // 0 not ticked -> first ticked
-    else kModes[0]->wake(g_settings);
+    g_carousel.home(g_settings, millis());
   } else {
     DisplayMode* m = activeMode(g_settings);
     if (m) m->invalidate(g_settings);
@@ -259,9 +247,7 @@ static void buttonNext() {
   if (g_settings.mode == MODE_HA) { g_haMode.nextPage(); return; }
 #endif
   if (g_settings.mode != MODE_CAROUSEL || kModeCount == 0) return;
-  g_carPaused = true;                  // manual navigation stops the auto-rotation
-  g_carSwitch = millis();
-  carouselNext(g_settings);            // advance + wake the incoming mode
+  g_carousel.step(g_settings, millis());   // advance, and stop the auto-rotation
 }
 
 static void buttonAction(uint8_t act) {
@@ -336,9 +322,18 @@ void appRelease() {
 void appReleaseForTls(uint32_t needFree, uint32_t needBlock) {
 #if WITH_THEME
   g_themeMode.release(needFree, needBlock);
-#else
-  (void)needFree; (void)needBlock;
 #endif
+#if WITH_HA && defined(SMALLTV_FAMILY_ESP8266)
+  // Still short: the Home Assistant screen store (5,792 B), unless its page is
+  // on screen. The screens are in /ha_screens.json and retained on the broker,
+  // and come back when the page is shown again, as after a boot (#254).
+  if ((ESP.getFreeHeap() < needFree || platformMaxFreeBlock() < needBlock) &&
+      g_onScreenMode != MODE_HA && haScreensHeld()) {
+    g_haTlsReleased = true;
+    haStoreSync(false);
+  }
+#endif
+  (void)needFree; (void)needBlock;
 }
 
 #if WITH_THEME && defined(SMALLTV_FAMILY_ESP8266)
@@ -414,6 +409,9 @@ void setup() {
   // and only when a broker host is set. If the heap says no, or this is safe
   // mode, Home Assistant stays off and /api/status says why.
   haBoot(haWanted(g_settings), g_safeMode);
+  // The screen store goes back at once when Home Assistant is not shown, so
+  // what is taken next does not sit above a hole (#254).
+  haStoreSync(appHaShown(g_settings));
 #endif
 
   Serial.println("[boot] display");
@@ -474,13 +472,24 @@ void setup() {
     gfxStaInfo(netSSID().c_str(), netIP().c_str(), g_settings.hostname.c_str());
     delay(3500);
   }
+
+  // From here on, a loop() that makes no pass for 60 s outside an update or
+  // an upload restarts the device with a "Loop stalled" record (LoopWatch.h).
+  // Not earlier: the Wi-Fi connect and the boot update above may take longer.
+  platformLoopWatchBegin(webPortalBusy);
 }
 
 void loop() {
+  // The heartbeat of the loop watch, and the stage marks below for the crash
+  // record: a store each.
+  platformLoopBeat();
+  platformLoopStage(LOOP_STAGE_NET);
   netLoop();
+  platformLoopStage(LOOP_STAGE_WEB);
   webPortalLoop();
 
 #ifdef BTN_PIN
+  platformLoopStage(LOOP_STAGE_BUTTON);
   buttonService();
   // The network-info screen (a long-press action) holds for BTN_INFO_MS, then
   // the current mode repaints over it. Handled here so it works in AP mode too.
@@ -506,6 +515,7 @@ void loop() {
   // Before the safe-mode return on purpose: if the crash had nothing to do with
   // the tunnel, remote access survives it, and if it did, the three-strikes hold
   // stops the retries by itself.
+  platformLoopStage(LOOP_STAGE_WG);
   wgService(g_settings);
 
   if (g_safeMode) {
@@ -517,8 +527,18 @@ void loop() {
   // After the safe-mode return on purpose: a fault in here (e.g. a malformed
   // retained screen that re-arrives on every connect) must not boot-loop the
   // device past its own recovery page. Self-gates on WiFi STA + broker config.
+  platformLoopStage(LOOP_STAGE_MQTT);
   mqttLoop();
+  // The screen store follows the settings: given back when Home Assistant is
+  // taken off, or for an HTTPS fetch while another page is on screen (HaBoot.h,
+  // #254). It is taken again below, when the Home Assistant page is next shown.
+  haStoreSync(haStoreShown(g_settings));
 #endif
+
+  // Closed connections that got no answer and that lwIP would retransmit for
+  // about 38 minutes, 1 KB each (#254, TcpOrphans.h).
+  platformLoopStage(LOOP_STAGE_TCP);
+  tcpOrphansService();
 
   if (netMode() == NET_AP) {
     // Setup mode: AP info stays on screen, redrawn when a background retry
@@ -543,6 +563,7 @@ void loop() {
 
   // Night-mode state machine (NTP-trust gate), then apply the effective brightness
   // (night override / auto-brightness / manual level).
+  platformLoopStage(LOOP_STAGE_CLOCK);
   clockService(g_settings);
   appApplyBrightness();
   // Warm tint while night mode is active, if the setting is on (WarmGamma.h).
@@ -550,6 +571,7 @@ void loop() {
   gfxSetWarm(smalltv::warmWanted(g_settings.clock.nightWarm, clockNightActive()));
 
 #if WITH_THEME
+  platformLoopStage(LOOP_STAGE_THEME_SAVE);
   // The settings saves that ThemeMode::service() only asks for, made here at
   // the top of the loop, not under service()'s frame (a save is deep: LittleFS).
   // Above the notification block on purpose: an overlay must not delay them.
@@ -573,13 +595,14 @@ void loop() {
     if (!wasNotifying) {
       // Read the current page without activeMode(), which may rotate the carousel.
       if (g_settings.mode == MODE_CAROUSEL) {
-        if (g_carIdx < kModeCount) kModes[g_carIdx]->freeForRequest();
+        g_carousel.release();
       } else {
         for (size_t i = 0; i < kModeCount; i++)
           if (kModes[i]->modeConst() == g_settings.mode) kModes[i]->freeForRequest();
       }
     }
     wasNotifying = true;
+    platformLoopStage(LOOP_STAGE_NOTIFY);
     g_notifyMode.service(g_settings);
     delay(5);
     return;
@@ -587,17 +610,27 @@ void loop() {
   bool restore = wasNotifying;
   if (wasNotifying) {
     wasNotifying = false;
-    if (g_carSwitch) g_carSwitch += g_notifyMode.heldMs();
+    g_carousel.credit(g_notifyMode.heldMs());
   }
 #else
   const bool restore = false;
 #endif
 
   DisplayMode* m = activeMode(g_settings);
+#if WITH_HA
+  // Before the page draws, so the Home Assistant page finds its store.
+  g_onScreenMode = m ? m->modeConst() : 0xFF;
+  if (g_onScreenMode == MODE_HA && g_haTlsReleased) {
+    g_haTlsReleased = false;
+    haStoreSync(haStoreShown(g_settings));
+  }
+#endif
   if (m) {
+    platformLoopStage(LOOP_STAGE_MODE, m->modeConst());
     if (restore) m->wake(g_settings);
     m->service(g_settings);
   }
 
+  platformLoopStage(LOOP_STAGE_IDLE);
   delay(5);
 }

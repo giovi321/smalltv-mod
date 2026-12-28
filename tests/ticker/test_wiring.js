@@ -38,10 +38,10 @@ const fn=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '+h
  assert.ok(/extern bool appModeCompiled\(uint8_t\s*\w*\)/.test(client),'StockClient.cpp declares the hook');
  assert.ok(/appModeCompiled\(/.test(fn(client,'static bool stocksWanted(')),'the want-test asks the hook');
  // The carousel with no page ticked: main.cpp's hook says whether any compiled-in
- // mode is ticked, with the same carouselHas() that carouselNext() uses.
+ // mode is ticked, with the same carouselHas() that the rotation (Carousel.h) uses.
  const pages=fn(main,'bool appCarouselHasPage(const Settings&');
  assert.ok(/for \(size_t i = 0; i < kModeCount; i\+\+\)/.test(pages),'appCarouselHasPage walks kModes');
- assert.ok(/if \(carouselHas\(s, kModes\[i\]\)\) return true;/.test(pages)&&/return false;/.test(pages),'appCarouselHasPage asks carouselHas()');
+ assert.ok(/if \(smalltv::carouselHas\(s, kModes\[i\]\)\) return true;/.test(pages)&&/return false;/.test(pages),'appCarouselHasPage asks carouselHas()');
  assert.ok(/extern bool appCarouselHasPage\(const Settings&\s*\w*\)/.test(client),'StockClient.cpp declares the second hook');
  assert.ok(/s\.carouselTicker\s*\|\|\s*!appCarouselHasPage\(s\)/.test(fn(client,'static bool stocksWanted(')),'the want-test counts a carousel with no page ticked');
  // The block is taken in stocksInit() and in the retry at the service tick, nowhere else.
@@ -69,4 +69,43 @@ const fn=(text,head)=>{const i=text.indexOf(head);assert.ok(i>=0,'not found: '+h
  const rows=run({tickers:[{symbol:'SYM-0',valid:true,price:12.5}],tickerError:'ticker: no memory'});
  assert.match(rows,/SYM-0/);
 }
+// 4. The parsers keep only the documents in their frame while the body is read
+// (#144): the filter is built and the result applied in noinline helpers, so
+// neither sits on the loop stack under the TLS read.
+for (const [fn,base] of [['parseWebhook','webhook'],['parseYahoo','yahoo'],
+                         ['parseCash','cash']]) {
+ for (const h of [base+'Filter',base+'Apply'])
+  assert.match(client,new RegExp('__attribute__\\(\\(noinline\\)\\) static \\w+ '+h+'\\('),h+' is noinline');
+ const i=client.indexOf('static bool '+fn+'(');
+ assert.ok(i>=0,fn+' found');
+ const body=client.slice(i,client.indexOf('\n}\n',i));
+ assert.ok(body.includes(base+'Filter(filter);')&&body.includes('return '+base+'Apply(s, d, doc);'),fn+' calls its helpers');
+ assert.ok(body.split('\n').length<=10,fn+' holds nothing but the parse');
+}
+// Dashboard is opt-in and uses the same boolean list for load and save.
+assert.match(html, /id="dashboard" type="checkbox"/);
+assert.match(html, /var T_BOOL=\[[^\]]*'dashboard'/);
+assert.ok(html.includes('T_BOOL.forEach(function(k){sc(k,t[k])})'));
+assert.ok(html.includes('T_BOOL.forEach(function(k){t[k]=gc(k)})'));
+assert.ok(mode.includes('s.ticker.dashboard ? dashboardPages(n) : n'));
+// Exercise the page arithmetic from the display code, including a partial last page.
+const rows = Number(mode.match(/DASHBOARD_ROWS = (\d+);/)[1]);
+const page = name => {
+ const body = fn(mode, 'static uint8_t '+name+'(');
+ const expr = body.match(/return ([^;]+);/)[1].replace('(uint8_t)', '');
+ return vars => Math.trunc(vm.runInNewContext(expr, {DASHBOARD_ROWS:rows, ...vars}));
+};
+const pages = page('dashboardPages'), end = page('dashboardEnd');
+assert.equal(rows, 6);
+for (let n=0; n<=8; ++n) {
+ assert.equal(pages({n}), Math.ceil(n/6));
+ const seen=[];
+ for (let i=0;i<pages({n});++i) {
+  const first=i*rows, last=end({first,count:n});
+  assert.ok(last<=n && last-first<=rows);
+  for(let j=first;j<last;++j) seen.push(j);
+ }
+ assert.deepEqual(seen,Array.from({length:n},(_,i)=>i));
+}
+assert.ok(mode.includes('stockDisplayChange(d, s.ticker, chg, pct)'));
 console.log('ticker wiring: all passed');

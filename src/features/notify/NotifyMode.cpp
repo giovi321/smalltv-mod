@@ -6,6 +6,7 @@
 #include "Gfx.h"
 #include "NotifyAnims.h"
 #include "NotifyTypes.h"
+#include "NotifyPack.h"
 
 NotifyMode g_notifyMode;
 
@@ -116,8 +117,10 @@ void NotifyMode::draw(bool full) {
   if (!gfx || !armed_) return;   // the items exist only while armed_
   const NotifyItem& cur = items_[0];
 
-  const NotifyAnimEntry& a = notify_anim_table[cur.anim];
-  const int aw = notifyAnimW(a), ah = notifyAnimH(a);
+  const bool custom = cur.anim == NOTIFY_ANIM_ID_COUNT;
+  const auto* entry = custom ? nullptr : &notify_anim_table[cur.anim];
+  const int aw = custom ? notifyPack::installed.width() : notifyAnimW(*entry);
+  const int ah = custom ? notifyPack::installed.height() : notifyAnimH(*entry);
   const bool labelled = cur.label[0] != '\0';
   const bool titled   = cur.title[0] != '\0';
 
@@ -127,7 +130,7 @@ void NotifyMode::draw(bool full) {
   const int band = (lines >= 2) ? NOTIFY_BAND_LABEL
                  : (lines == 1) ? NOTIFY_BAND_TITLE
                                 : NOTIFY_TEXT_PAD;
-  const int cell = min(TFT_WIDTH / aw, (TFT_HEIGHT - band) / ah);
+  const int cell = custom ? 1 : min(TFT_WIDTH / aw, (TFT_HEIGHT - band) / ah);
   const int x0 = (TFT_WIDTH - aw * cell) / 2;
   const int y0 = (TFT_HEIGHT - band - ah * cell) / 2;
   const uint16_t accent = gfxTint(cur.color);
@@ -143,6 +146,11 @@ void NotifyMode::draw(bool full) {
     drawLabelBand(true);
   }
 
+  if (custom) {
+    if (!notifyPack::draw(frame_, x0, y0, accent)) dismiss();
+    return;
+  }
+  const auto& a = *entry;
   if (!a.pixels) {
     notifyAnimRender(gfx, a, x0, y0, cell, frame_, accent);
     return;
@@ -179,6 +187,7 @@ void NotifyMode::copyText(char* dst, size_t cap, const char* src) {
 void NotifyMode::startItem(const NotifyItem& it) {
   // Only ever called with the block in place: request() takes it before the first
   // item of a run, advance() is called from service() while armed_.
+  notifyPack::stop();  // also covers a refresh, preemption or queued successor
   items_[0] = it;
 
   // Decide once per item whether the label scrolls: it depends only on the text,
@@ -236,6 +245,19 @@ void NotifyMode::advance() {
   startItem(next);
 }
 
+bool NotifyMode::active() const {
+  if (owns()) return true;
+  // main skips service() once the TTL expires. Close the file before
+  // an upload or removal can see an idle panel.
+  if (armed_) notifyPack::stop();
+  return false;
+}
+
+void NotifyMode::dismiss() {
+  if (owns()) untilMs_ = millis();
+  notifyPack::stop();
+}
+
 bool NotifyMode::owns() const {
   return armed_ && (qCount_ > 0 || (int32_t)(millis() - untilMs_) < 0);
 }
@@ -253,6 +275,7 @@ uint32_t NotifyMode::heldMs() const {
 
 void NotifyMode::retire() {
   if (!armed_) return;
+  notifyPack::stop();
   lastHeldMs_ = heldMs();   // freeze before clearing armed_
   armed_ = false;
   // The run is over, and so is its queue: owns() is false only with qCount_ == 0,
@@ -288,8 +311,8 @@ NotifyResult NotifyMode::request(const NotifyRequest& r) {
   // its own colour, or keep everything and only stretch the hold time.
   if (r.anim && *r.anim) {
     const int a = notifyAnimFind(r.anim);
-    if (a < 0) return NOTIFY_REJECTED;
-    it.anim = (uint8_t)a;
+    if (a < 0 && !notifyPack::installed.matches(r.anim)) return NOTIFY_REJECTED;
+    it.anim = a < 0 ? uint8_t(NOTIFY_ANIM_ID_COUNT) : uint8_t(a);
   }
   if (r.color && *r.color) {
     uint16_t c;
@@ -359,7 +382,6 @@ void NotifyMode::service(const Settings& s) {
     if (!armed_) return;   // queue drained: main.cpp restores the feature below
   }
 
-  const NotifyAnimEntry& a = notify_anim_table[items_[0].anim];   // armed_ here: the block exists
   if (!primed_) {
     primed_ = true;
     draw(true);
@@ -367,8 +389,12 @@ void NotifyMode::service(const Settings& s) {
   }
 
   const uint32_t now = millis();
-  if (now - frameStartMs_ >= notifyAnimHold(a, frame_)) {
-    frame_ = (uint16_t)((frame_ + 1) % notifyAnimFrames(a));
+  const uint8_t index = items_[0].anim;
+  const auto* entry = index == NOTIFY_ANIM_ID_COUNT ? nullptr : &notify_anim_table[index];
+  const uint16_t hold = entry ? notifyAnimHold(*entry, frame_) : notifyPack::installed.hold();
+  if (now - frameStartMs_ >= hold) {
+    const uint16_t count = entry ? notifyAnimFrames(*entry) : notifyPack::installed.frames;
+    frame_ = (uint16_t)((frame_ + 1) % count);
     frameStartMs_ = now;
     draw(false);
   }

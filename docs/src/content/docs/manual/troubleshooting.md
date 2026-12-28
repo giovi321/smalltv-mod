@@ -44,7 +44,7 @@ The device gets the time from the internet, and checks it only when something ne
 
 ## The radar scope is empty, or a ticker is blank, with no error shown
 
-The original ESP8266 model is short of memory. Both features check that enough memory is free before opening an HTTPS connection. When it is not, they skip the attempt instead of crashing, so nothing on screen explains it. The radar and a cash.ch ticker need a 16,000-byte contiguous block for the TLS handshake. A Yahoo Finance ticker needs, from v3.13.0, free heap for its receive buffer plus 15,700 bytes for the handshake and 5,120 bytes kept for the WiFi code, and a 6,400-byte block.
+The original ESP8266 model is short of memory. Both features check that enough memory is free before opening an HTTPS connection. When it is not, they skip the attempt instead of crashing, so nothing on screen explains it. The radar and a cash.ch ticker need a 16,000-byte contiguous block for the TLS handshake. A Yahoo Finance ticker needs, from v3.13.0, free heap for its receive buffer plus 17,000 bytes for the handshake and 5,120 bytes kept for the WiFi code, and a 6,900-byte block.
 
 Since 2.12.1 the Status tab has a **Radar** line naming the last poll's outcome, and `skipped, low heap` is this case. The largest free block is shown next to Free heap on the same page. When the block is under 16,000, memory is the cause, and changing the data source will not help because the device never gets as far as sending a request.
 
@@ -155,11 +155,32 @@ On the ESP8266 the record has more keys:
 
 - `heap` and `maxBlock`: free memory and the largest free block at the crash
 - `failSize` and `failAddr`: the size and caller of the last allocation that failed. These identify an out-of-memory crash
-- `lowHeap` and `lowBlk`: the lowest values seen since boot or since the last clear. The free heap is sampled every 100 ms and the largest block once a second, so a shorter dip of the block can be missed. A short dip right before the crash can therefore be missing from both, and `lowBlk` can be larger than `lowHeap` because the two lows come from different moments. The same two values are also in the top level of `GET /api/status` while the device runs, so a long run without a crash can be read too
+- `lowHeap` and `lowBlk`: the lowest values seen since boot or since the last clear. The free heap is sampled every 100 ms and the largest block once a second, so a shorter dip of the block can be missed. A short dip right before the crash can therefore be missing from both, and `lowBlk` can be larger than `lowHeap` because the two lows come from different moments. `maxblk` is read while a `GET /api/status` reply is built, so `lowBlk` can be higher than `maxblk` in the same reply. `lowBlk` comes from the timer, which reads the block once a second between runs of the main loop, so a dip under a second, or one that exists only while the request is served, shows in `maxblk` only. The same two values are also in the top level of `GET /api/status` while the device runs, so a long run without a crash can be read too
 - `trace`: up to eight code addresses from the stack, to look up in the image's `.elf`. If the crash happened inside the TLS (BearSSL) code, the trace starts on the main stack and leaves out the BearSSL frames, because the core hands over the main stack's pointer and prints the BearSSL stack only on the serial port
 - `more`: how many older crashes were never cleared. A hardware-watchdog record has no other detail but still carries this key
+- `stage`, and `mode` when the stage is `mode` (from v3.26.0): the part of the main loop that was running. See [The Status tab shows "Loop stalled"](#the-status-tab-shows-loop-stalled). A hardware-watchdog record has no stage
 
 A key is left out when its value was not measured. Include the line when you report the crash.
+
+## The Status tab shows "Loop stalled"
+
+From v3.26.0 the device watches its own main loop, which runs the web server, the screen and every fetch. When the loop has not completed a pass for 60 seconds, the device writes a **Last crash** record with the reason `Loop stalled` and restarts within about 5 seconds. Older firmware could stay in this state for days: the device answered ping and mDNS, but served no web page and took no firmware upload until it was unplugged.
+
+The 60 seconds are not counted while the device starts (the WiFi connection and an update at boot), while a firmware, theme or rain map upload runs, or while a GitHub update check or update runs. The count starts again when the upload or update ends. A rain radar tile gets the time limit of its download and of its decode (60 seconds) on top of the 60 seconds, because one tile can take that long on the ESP8266.
+
+The record has no fault registers. Its `stage` names the part of the loop that was running: `net` (WiFi), `web` (a web request or the GitHub update), `button`, `wireguard`, `mqtt`, `tcp`, `clock`, `theme save`, `notify`, `mode` or `idle`. With `mode`, the key `mode` gives the screen whose fetch or drawing was running: 0 ticker, 1 usage, 2 radar, 5 Home Assistant, 6 theme, 7 rain, 8 calendar. On the ESP8266 the record also has the keys listed above, and its `trace` comes from the stack where the loop waited. The trace is empty when the loop waited inside the TLS code, which runs on a stack of its own.
+
+The ESP32 models keep only this record and the one below, with `reason`, `fw`, `uptime`, `stage` and `more`. It survives a restart but not unplugging.
+
+After this restart the device starts normally, not on the CRASH screen. If the line comes back, open an issue and include it.
+
+## The Status tab shows "Low memory"
+
+From v3.26.0 the device also restarts when its free memory has stayed under 4,096 bytes for 120 seconds. Each check, every 5 seconds, must find it under that floor: one check at or over it starts the 120 seconds again. On the ESP8266 a device short of memory for that long refuses every HTTPS fetch, cannot open the web page, and in the end crashes inside the WiFi code, while it still answers ping. The restart frees the memory and writes a **Last crash** record with the reason `Low memory`.
+
+The check does not run while the device starts, while a firmware, theme or rain map upload runs, or while a GitHub update check or update runs, because those take memory for a while. The count starts again when they end.
+
+The record has no fault registers. It has `heap` and `maxBlock` at the restart, and `stage` and `mode` as described above. On the ESP8266 it also has `lowHeap`, `lowBlk`, `failSize` and `failAddr` and a `trace`; the ESP32 models keep no lows. A record that comes back after hours of uptime points at memory that is taken and never given back: open an issue with the line, the firmware image (standard or lean) and the screens in use.
 
 ## The screen flickers at low brightness
 

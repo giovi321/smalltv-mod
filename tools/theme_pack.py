@@ -8,6 +8,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import struct
+import sys
 import tempfile
 try:
     from .theme_native import max_layers, validate_manifest, validate_package
@@ -264,6 +265,10 @@ def build(directory):
         package = Path(scratch)/'theme.stheme'
         package.write_bytes(data)
         validate_package(package)
+    for name, payload in entries.items():
+        if name.startswith('fonts/') and payload.startswith(b'STF2'):
+            print(f'Warning: {name} requires firmware with STF2 support '
+                  '(v3.20.0 and earlier cannot install this theme).', file=sys.stderr)
     return bytes(data)
 
 

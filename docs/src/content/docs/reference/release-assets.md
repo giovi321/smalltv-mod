@@ -73,7 +73,7 @@ After the switch the System tab reports the new variant, and self-update follows
 
 ## Why the ESP8266 and the NM-TV-154 get two images and the other boards get one
 
-The ESP8266 shares a single 80 KB DRAM arena between static allocations and the heap, so every compiled-in feature costs heap that TLS then cannot use. The HTTPS fetches refuse to start a handshake when memory runs short: the plane radar and a cash.ch quote each need a 16,000-byte contiguous block, and from v3.13.0 a Yahoo quote needs free heap for its receive buffer plus 15,700 bytes for the handshake and 5,120 bytes kept for the WiFi SDK, and a 6,400-byte block. Below that the affected screen goes quiet, and since 2.12.1 the Status tab's Radar line says so.
+The ESP8266 shares a single 80 KB DRAM arena between static allocations and the heap, so every compiled-in feature costs heap that TLS then cannot use. The HTTPS fetches refuse to start a handshake when memory runs short: the plane radar and a cash.ch quote each need a 16,000-byte contiguous block, and from v3.13.0 a Yahoo quote needs free heap for its receive buffer plus 17,000 bytes for the handshake and 5,120 bytes kept for the WiFi SDK, and a 6,900-byte block. Below that the affected screen goes quiet, and since 2.12.1 the Status tab's Radar line says so.
 
 The lean image gives that memory back. On 3.15.3, with the ticker, radar, MQTT, usage and notification buffers on the heap, static RAM is 46,404 bytes for the standard image and 38,744 for lean, so the heap starts 7,660 bytes larger. Lean compiles out Home Assistant, the usage meter and theme clocks.
 

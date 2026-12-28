@@ -25,6 +25,14 @@
 // a load that only ran out of memory. selectVerdict() tells the three failures
 // apart (MemoryError, LoadError, IdMismatch); the sweeps below run it, with the
 // real Package::load(), under the same cap as deleteVerdict().
+//
+// The grant of the consent for the device location (POST /api/themes/location with
+// "allow": true) reads the package too, with grantVerdict(). A check that runs out of
+// memory is MemoryError (503) and nothing else, at every cap; it never says Invalid for
+// a valid package; and it takes its summary of the theme from the heap with the nothrow new
+// (this core has no exceptions: a plain new that fails restarts the device). It needs the
+// heap of the select (Package::validate()) and a few dozen bytes more, not a load's.
+//   test_load_oom grant <pkg|-|trunc:pkg> <id> <shown> <cap>   one grantVerdict() case (child)
 #include "ThemeCatalog.h"
 #include "ThemePackage.h"
 #include <cassert>
@@ -46,6 +54,7 @@ static size_t charge(void* p) { return p ? (malloc_usable_size(p) + 4 + 7) / 8 *
 extern "C" {
 void* __real_malloc(size_t);
 void __real_free(void*);
+void* __real_realloc(void*, size_t);
 void* __wrap_malloc(size_t n) {
   if (!counting) return __real_malloc(n);
   void* p = __real_malloc(n);
@@ -72,8 +81,18 @@ void* __wrap_realloc(void* p, size_t n) {
     return q;
   }
   if (!p) return __wrap_malloc(n);
+  // A shrink (a size that fits the old block) never fails: it goes to the real realloc, which does it in place, as a real
+  // allocator does. ArduinoJson 7.4.3 relies on that (StringBuilder::save(): "realloc to smaller can't fail") and writes
+  // through a null pointer when it does fail (StringPool::add(); ArduinoJson issue #2236). With the shrink as a second
+  // block under the cap, 90 of 565 children were killed by a signal (SIGSEGV).
+  if (n <= malloc_usable_size(p)) {
+    const size_t before = charge(p);
+    void* q = __real_realloc(p, n);
+    if (q) live = live - before + charge(q);
+    return q;
+  }
   // The device's realloc may grow in place; this one always allocates the new
-  // block while the old one is still held, which is the stricter reading.
+  // block while the old one is still held, which is the stricter reading (for a grow).
   void* q = __real_malloc(n);
   if (q && live + charge(q) > cap) {
     __real_free(q);
@@ -99,6 +118,9 @@ void* operator new(size_t n) {
 }
 void operator delete(void* p) noexcept { free(p); }
 void operator delete(void* p, size_t) noexcept { free(p); }
+// The core's nothrow forms: null when malloc says no, no abort (HaScreens.cpp and others use them).
+void* operator new(size_t n, const std::nothrow_t&) noexcept { return malloc(n); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { free(p); }
 
 struct FileSource : Source {
   std::string bytes;
@@ -205,6 +227,67 @@ static int selectCase(const char* path, const char* id, size_t limit) {
   return static_cast<int>(v);
 }
 
+static_assert(static_cast<int>(GrantVerdict::Ok) == 0 && static_cast<int>(GrantVerdict::MemoryError) == 1 &&
+                  static_cast<int>(GrantVerdict::Invalid) == 2 && static_cast<int>(GrantVerdict::NoLocation) == 3 &&
+                  static_cast<int>(GrantVerdict::HostsChanged) == 4, "exit codes");
+
+// One grantVerdict() call, the heap capped as the call starts; `path` as for selectCase(). Prints the verdict
+// and what was kept of the package.
+static int grantCase(const char* path, const char* id, const char* shown, size_t limit) {
+  FileSource source("/nonexistent");
+  if (!strcmp(path, "-")) {
+    source.bytes = "STH1 not a package at all";
+  } else {
+    const bool half = !strncmp(path, "trunc:", 6);
+    FileSource file(half ? path + 6 : path);
+    if (file.bytes.empty()) { fprintf(stderr, "cannot read %s\n", path); return Unreadable; }
+    source.bytes = file.bytes;
+    if (half) source.bytes.resize(source.bytes.size() / 2);
+  }
+  ListedTheme found;
+  live = 0;
+  cap = limit;
+  failedMalloc = 0;
+  counting = true;
+  GrantVerdict v = grantVerdict(source, id, shown, found);
+  counting = false;
+  printf("verdict=%d failedMalloc=%zu\nvalid=%d name='%s' hosts='%s'\n", static_cast<int>(v), failedMalloc, found.valid ? 1 : 0, found.name(), found.hosts());
+  fflush(stdout);
+  return static_cast<int>(v);
+}
+
+// One inspectListed() call, as the list makes it for a package its index does not cover: the row made from the directory
+// (the ID in every field), the heap capped as the call starts; `path` as for selectCase(). The verdict printed (and the
+// exit code) is 0 for a valid package, 1 for a row that says the package could not be checked for lack of memory
+// (isMemoryError(): the list shows it, writes no index line for it, and checks it again next time), 2 for the row of a
+// package that was found invalid.
+static int listCase(const char* path, const char* id, size_t limit) {
+  FileSource source("/nonexistent");
+  if (!strcmp(path, "-")) {
+    source.bytes = "STH1 not a package at all";
+  } else {
+    const bool half = !strncmp(path, "trunc:", 6);
+    FileSource file(half ? path + 6 : path);
+    if (file.bytes.empty()) { fprintf(stderr, "cannot read %s\n", path); return Unreadable; }
+    source.bytes = file.bytes;
+    if (half) source.bytes.resize(source.bytes.size() / 2);
+  }
+  ListedTheme row;
+  live = 0;
+  cap = limit;
+  failedMalloc = 0;
+  counting = true;   // the row is on the heap too: its text counts
+  row.set(id, id, "", "", "");
+  row.bytes = 7;
+  const bool ok = inspectListed(source, row);
+  counting = false;
+  const int verdict = ok ? 0 : isMemoryError(row.error()) ? 1 : 2;
+  printf("verdict=%d failedMalloc=%zu\nvalid=%d name='%s' hosts='%s' error='%s' bytes=%u\n", verdict, failedMalloc, row.valid ? 1 : 0, row.name(), row.hosts(),
+         row.error(), unsigned(row.bytes));
+  fflush(stdout);
+  return verdict;
+}
+
 // A segfault in a child is reported with its stack, so it can be told from a
 // plain "other".
 #include <csignal>
@@ -214,6 +297,18 @@ static void onSegv(int) {
   int n = backtrace(frames, 24);
   backtrace_symbols_fd(frames, n, 2);
   _exit(139);
+}
+
+// The children that were started, and how many of them were killed by a signal (the handler above gives 139 for a SIGSEGV).
+// The first few are printed with the stack the child wrote.
+static size_t children = 0, deaths = 0;
+static int noteChild(int code, const char* what, const char* path, size_t limit, const std::string& out) {
+  ++children;
+  if (code > 128) {
+    ++deaths;
+    if (deaths <= 3) printf("child killed by signal %d: %s, %s, cap %zu B:\n%s\n", code - 128, what, path, limit, out.c_str());
+  }
+  return code;
 }
 
 static int runChild(const char* self, const char* path, bool running, size_t limit, std::string& out) {
@@ -237,7 +332,7 @@ static int runChild(const char* self, const char* path, bool running, size_t lim
   close(pipefd[0]);
   int status = 0;
   waitpid(pid, &status, 0);
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  return noteChild(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), "verdict", path, limit, out);
 }
 
 // One selectCase() in a child. The answer is in `out`; the exit code is the
@@ -253,6 +348,56 @@ static int runSelect(const char* self, const char* path, const char* id, size_t 
     dup2(pipefd[1], 2);
     close(pipefd[0]);
     execl(self, self, "select", path, id, capText, (char*)nullptr);
+    _exit(Unreadable);
+  }
+  close(pipefd[1]);
+  char buf[512];
+  ssize_t n;
+  out.clear();
+  while ((n = read(pipefd[0], buf, sizeof buf)) > 0) out.append(buf, n);
+  close(pipefd[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  return noteChild(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), "select", path, limit, out);
+}
+
+// One grantCase() in a child (as runSelect()).
+static int runGrant(const char* self, const char* path, const char* id, const char* shown, size_t limit, std::string& out) {
+  char capText[32];
+  snprintf(capText, sizeof capText, "%zu", limit);
+  int pipefd[2];
+  if (pipe(pipefd)) return -1;
+  pid_t pid = fork();
+  if (pid == 0) {
+    dup2(pipefd[1], 1);
+    dup2(pipefd[1], 2);
+    close(pipefd[0]);
+    execl(self, self, "grant", path, id, shown, capText, (char*)nullptr);
+    _exit(Unreadable);
+  }
+  close(pipefd[1]);
+  char buf[512];
+  ssize_t n;
+  out.clear();
+  while ((n = read(pipefd[0], buf, sizeof buf)) > 0) out.append(buf, n);
+  close(pipefd[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+// One listCase() in a child (as runGrant()).
+static int runList(const char* self, const char* path, const char* id, size_t limit, std::string& out) {
+  char capText[32];
+  snprintf(capText, sizeof capText, "%zu", limit);
+  int pipefd[2];
+  if (pipe(pipefd)) return -1;
+  pid_t pid = fork();
+  if (pid == 0) {
+    dup2(pipefd[1], 1);
+    dup2(pipefd[1], 2);
+    close(pipefd[0]);
+    execl(self, self, "list", path, id, capText, (char*)nullptr);
     _exit(Unreadable);
   }
   close(pipefd[1]);
@@ -470,6 +615,188 @@ static void testSelect(const char* self) {
   }
 }
 
+// A spec 2 package the test writes: one data source, with "location": true or not, and a text layer that shows it.
+static std::string writePackage(const char* name, const char* id, bool location) {
+  const std::string m = std::string("{\"spec\":2,\"theme\":{\"id\":\"") + id + "\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
+                        "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"data\":[{\"id\":\"w\",\"url\":\"" +
+                        (location ? "http://a.example/f?q={lat}" : "http://a.example/f") + "\","
+                        "\"interval\":300," + (location ? "\"location\":true," : "") + "\"fields\":[{\"id\":\"temp\",\"path\":\"t\"}]}],"
+                        "\"layers\":[{\"id\":\"t00\",\"type\":\"text\",\"x\":8,\"y\":8,\"anchor\":\"top-left\",\"value\":\"{w.temp}\",\"size\":16,\"color\":\"#101010\"}]}";
+  std::string out = "STH1";
+  const auto put16 = [&](unsigned v) { out += char(v & 255); out += char(v >> 8 & 255); };
+  put16(1);
+  put16(0);
+  put16(10);
+  put16(m.size() & 0xffff);
+  put16(m.size() >> 16);
+  out += "theme.json" + m;
+  const char* dir = getenv("OOM_DIR") ? getenv("OOM_DIR") : "/tmp";
+  const std::string path = std::string(dir) + "/smalltv-grant-" + name + ".stheme";
+  std::ofstream(path, std::ios::binary) << out;
+  return path;
+}
+
+// What a grant does when the heap is short: what the select does (MemoryError, which the route answers with 503 and
+// switches nothing on), at every cap; never "invalid", and no abort of its own: the summary is taken with the
+// nothrow new.
+static void testGrant(const char* self) {
+  std::string out;
+  const std::string loc = writePackage("loc", "loc-01", true), plain = writePackage("plain", "plain-01", false);
+  // All the heap there is.
+  int ok = runGrant(self, loc.c_str(), "loc-01", "a.example", 1u << 24, out);
+  CHECK(ok == static_cast<int>(GrantVerdict::Ok), "a package with a location source: %d %s", ok, out.c_str());
+  CHECK(out.find("valid=1 name='Test' hosts='a.example'") != std::string::npos, "what was kept: %s", out.c_str());
+  CHECK(runGrant(self, loc.c_str(), "loc-01", "b.example", 1u << 24, out) == static_cast<int>(GrantVerdict::HostsChanged), "other hosts: %s", out.c_str());
+  CHECK(out.find("valid=0 name='' hosts=''") != std::string::npos, "something was kept of a refused check: %s", out.c_str());
+  CHECK(runGrant(self, plain.c_str(), "plain-01", "a.example", 1u << 24, out) == static_cast<int>(GrantVerdict::NoLocation), "no location source: %s", out.c_str());
+  CHECK(runGrant(self, loc.c_str(), "other-01", "a.example", 1u << 24, out) == static_cast<int>(GrantVerdict::Invalid), "another ID: %s", out.c_str());
+  for (const char* pkg : {"-", "trunc:examples/themes/pixel-room.stheme"}) {
+    const int v = runGrant(self, pkg, "pixel-room", "a.example", 1u << 24, out);
+    CHECK(v == static_cast<int>(GrantVerdict::Invalid), "%s: a package that fails to load: %d %s", pkg, v, out.c_str());
+  }
+  {
+    // an invalid package stays invalid when the heap is short, as for the select (an abort inside ArduinoJson is no verdict)
+    const int v = runGrant(self, "-", "pixel-room", "a.example", 8192, out);
+    if (v != Aborted) CHECK(v == static_cast<int>(GrantVerdict::Invalid), "an invalid package, 8 KB of heap: %d %s", v, out.c_str());
+  }
+  // A cap too small for the parsed theme alone: MemoryError with no abort, and nothing kept.
+  {
+    const int v = runGrant(self, loc.c_str(), "loc-01", "a.example", 64, out);
+    CHECK(v == static_cast<int>(GrantVerdict::MemoryError), "a heap of 64 B: %d %s", v, out.c_str());
+    CHECK(out.find("valid=0 name='' hosts=''") != std::string::npos, "something was kept at 64 B: %s", out.c_str());
+  }
+  // The cap cut a little at a time: every cut that answers is MemoryError and, from the first that fits, the answer of
+  // the package (Ok for one with a location source, NoLocation for one without) at every cap above it.
+  struct Row { const char* what; std::string path; const char* id; const char* shown; GrantVerdict fits; };
+  for (const Row& r : {Row{"location", loc, "loc-01", "a.example", GrantVerdict::Ok}, Row{"plain", plain, "plain-01", "a.example", GrantVerdict::NoLocation},
+                       Row{"bundled", "examples/themes/pixel-room.stheme", "pixel-room", "a.example", GrantVerdict::NoLocation}}) {
+    size_t needs = 0, selects = 0;   // the smallest cap that gets past the memory, for the grant and for the select of the same package
+    {
+      size_t lo = 0, hi = 1u << 24;
+      while (hi - lo > 8) {
+        size_t mid = (lo + hi) / 2;
+        if (runGrant(self, r.path.c_str(), r.id, r.shown, mid, out) == static_cast<int>(r.fits)) hi = mid; else lo = mid;
+      }
+      needs = hi;
+      lo = 0;
+      hi = 1u << 24;
+      while (hi - lo > 8) {
+        size_t mid = (lo + hi) / 2;
+        if (runSelect(self, r.path.c_str(), r.id, mid, out) == static_cast<int>(SelectVerdict::Ok)) hi = mid; else lo = mid;
+      }
+      selects = hi;
+    }
+    CHECK(needs > 1024 && needs < 16384, "%s: the grant needs %zu B, not a sensible number", r.what, needs);
+    if (needs <= 1024 || needs >= 16384) continue;
+    size_t memory = 0;
+    for (size_t c = 256; c < needs; c += 64) {
+      runGrant(self, r.path.c_str(), r.id, r.shown, c, out);
+      const int v = printedVerdict(out);
+      if (v < 0) continue;   // aborted before the verdict (inside ArduinoJson)
+      CHECK(v == static_cast<int>(GrantVerdict::MemoryError), "%s at %zu B: verdict %d, not MemoryError: %s", r.what, c, v, out.c_str());
+      memory += v == static_cast<int>(GrantVerdict::MemoryError);
+    }
+    for (size_t c = needs; c < needs + 4096; c += 256) {   // and no cap above it takes the answer back
+      const int v = runGrant(self, r.path.c_str(), r.id, r.shown, c, out);
+      CHECK(v == static_cast<int>(r.fits), "%s at %zu B (it fit at %zu): %d %s", r.what, c, needs, v, out.c_str());
+    }
+    CHECK(memory > 0, "%s: no cap gave MemoryError", r.what);
+    // The grant takes its summary on the heap (the size of ThemeSummary, a block header) and keeps the strings of the
+    // index line, which the select does not: a few hundred bytes more than the select, no more. A grant that read
+    // the whole theme (a load keeps every layer) needs a theme-sized heap more than the select, which grows with the layers.
+    printf("grant %s: needs %zu B of heap, the select of the same package %zu B (%+d B); MemoryError at %zu caps\n", r.what, needs, selects,
+           int(needs) - int(selects), memory);
+    CHECK(needs + 8 >= selects && needs <= selects + 512, "%s: the grant needs %zu B and the select %zu B", r.what, needs, selects);
+  }
+}
+
+// What the list's check does when the heap is short (UP26): a package that could not be read for lack of memory is shown
+// as one that could not be checked (a row with the memory text, no index line, checked again next time), at every cap,
+// and never as invalid, as with no hosts or as an abort of its own: its summary is taken with the nothrow new, which
+// answers null on the device. A package that fails to load stays invalid, and what a valid one fills in is what
+// inspectInstalledTheme() gives.
+static void testList(const char* self) {
+  std::string out;
+  const std::string loc = writePackage("loc", "loc-01", true), plain = writePackage("plain", "plain-01", false);
+  // All the heap there is.
+  int v = runList(self, loc.c_str(), "loc-01", 1u << 24, out);
+  CHECK(v == 0, "a package with a location source: %d %s", v, out.c_str());
+  CHECK(out.find("valid=1 name='Test' hosts='a.example' error='' bytes=7") != std::string::npos, "what the row holds: %s", out.c_str());
+  v = runList(self, plain.c_str(), "plain-01", 1u << 24, out);
+  CHECK(v == 0 && out.find("valid=1 name='Test' hosts='' error='' bytes=7") != std::string::npos, "no location source: %d %s", v, out.c_str());
+  v = runList(self, loc.c_str(), "other-01", 1u << 24, out);
+  CHECK(v == 2 && out.find("valid=0 name='other-01' hosts='' error='Theme ID does not match installed filename' bytes=7") != std::string::npos, "another ID: %d %s", v, out.c_str());
+  v = runList(self, loc.c_str(), "Not An ID", 1u << 24, out);
+  CHECK(v == 2 && out.find("valid=0 name='Not An ID' hosts='' error='Invalid installed filename' bytes=7") != std::string::npos, "an ID that is no ID: %d %s", v, out.c_str());
+  for (const char* pkg : {"-", "trunc:examples/themes/pixel-room.stheme"}) {
+    v = runList(self, pkg, "pixel-room", 1u << 24, out);
+    CHECK(v == 2 && out.find("valid=0 name='pixel-room' hosts=''") != std::string::npos, "%s: a package that fails to load: %d %s", pkg, v, out.c_str());
+  }
+  {
+    // an invalid package stays invalid when the heap is short, as for the select (an abort inside ArduinoJson is no verdict)
+    v = runList(self, "-", "pixel-room", 8192, out);
+    if (v != Aborted) CHECK(v == 2, "an invalid package, 8 KB of heap: %d %s", v, out.c_str());
+  }
+  // A heap too small for the summary of the check (about 150 B) and nothing more: the row says the package could not be
+  // checked, with the package's ID and size still in it, and it is never "invalid" at any of these caps. The text of the row is
+  // put together in a new string beside the old one, which is the one allocation here that restarts the device when it
+  // fails (like every string of the list), so a cap that leaves no room for it is an abort and is no verdict.
+  {
+    size_t unchecked = 0;
+    for (size_t c = 96; c <= 400; c += 16) {
+      v = runList(self, loc.c_str(), "loc-01", c, out);
+      if (v == Aborted) continue;
+      CHECK(v == 1, "a heap of %zu B: %d %s", c, v, out.c_str());
+      CHECK(out.find("valid=0 name='loc-01' hosts='' error='") != std::string::npos && out.find("bytes=7") != std::string::npos && out.find("NoMemory") != std::string::npos,
+            "the row at %zu B: %s", c, out.c_str());
+      CHECK(out.find("failedMalloc=1") != std::string::npos, "the summary was not the one allocation that failed at %zu B: %s", c, out.c_str());
+      unchecked += v == 1;
+    }
+    CHECK(unchecked > 0, "no cap between 96 and 400 B gave a row of a package that could not be checked");
+  }
+  // The cap cut a little at a time: every cut that answers is "could not be checked" and, from the first that fits, the answer
+  // of the package (valid, with its hosts) at every cap above it.
+  struct Row { const char* what; std::string path; const char* id; };
+  for (const Row& r : {Row{"location", loc, "loc-01"}, Row{"plain", plain, "plain-01"}, Row{"bundled", "examples/themes/pixel-room.stheme", "pixel-room"}}) {
+    size_t needs = 0, selects = 0;   // the smallest cap that gets past the memory, for the list's check and for the select of the same package
+    {
+      size_t lo = 0, hi = 1u << 24;
+      while (hi - lo > 8) {
+        size_t mid = (lo + hi) / 2;
+        if (runList(self, r.path.c_str(), r.id, mid, out) == 0) hi = mid; else lo = mid;
+      }
+      needs = hi;
+      lo = 0;
+      hi = 1u << 24;
+      while (hi - lo > 8) {
+        size_t mid = (lo + hi) / 2;
+        if (runSelect(self, r.path.c_str(), r.id, mid, out) == static_cast<int>(SelectVerdict::Ok)) hi = mid; else lo = mid;
+      }
+      selects = hi;
+    }
+    CHECK(needs > 1024 && needs < 16384, "%s: the list's check needs %zu B, not a sensible number", r.what, needs);
+    if (needs <= 1024 || needs >= 16384) continue;
+    size_t memory = 0;
+    for (size_t c = 256; c < needs; c += 64) {
+      runList(self, r.path.c_str(), r.id, c, out);
+      const int verdict = printedVerdict(out);
+      if (verdict < 0) continue;   // aborted before the verdict (inside ArduinoJson, or the text of the row)
+      CHECK(verdict == 1, "%s at %zu B: verdict %d, not 'could not be checked': %s", r.what, c, verdict, out.c_str());
+      memory += verdict == 1;
+    }
+    for (size_t c = needs; c < needs + 4096; c += 256) {   // and no cap above it takes the answer back
+      const int verdict = runList(self, r.path.c_str(), r.id, c, out);
+      CHECK(verdict == 0, "%s at %zu B (it fit at %zu): %d %s", r.what, c, needs, verdict, out.c_str());
+    }
+    CHECK(memory > 0, "%s: no cap gave 'could not be checked'", r.what);
+    // The list's check takes its summary and its error text on the heap (about 150 B and a block header) and fills the
+    // row, which the select does not: a few hundred bytes more than the select, no more.
+    printf("list %s: needs %zu B of heap, the select of the same package %zu B (%+d B); 'could not be checked' at %zu caps\n", r.what, needs, selects,
+           int(needs) - int(selects), memory);
+    CHECK(needs + 8 >= selects && needs <= selects + 512, "%s: the list's check needs %zu B and the select %zu B", r.what, needs, selects);
+  }
+}
+
 // The device code that the host cannot run: what the two handlers do about the
 // running theme before they read a package.
 static void testWiring() {
@@ -487,8 +814,11 @@ static void testWiring() {
   CHECK(before(del, "g_themeMode.runs(", "g_themeMode.release(UINT32_MAX)"), "release comes before the question");
   CHECK(before(del, "g_themeMode.release(UINT32_MAX)", "smalltv::deleteVerdict("), "release comes after the verdict");
   // A package that could not be checked is not removed, and the answer says why.
-  CHECK(before(del, "verdict == smalltv::DeleteVerdict::Keep", "reply(409,"), "409 is not tied to Keep");
-  CHECK(before(del, "reply(409,", "DeleteVerdict::CouldNotCheck"), "the 409 comes after");
+  // Rotation has a separate 409 before the single-theme verdict.
+  CHECK(before(del, "settings->themeRotation.includes(id)", "reply(409,"), "rotation check missing before 409");
+  CHECK(before(del, "reply(409,", "smalltv::deleteVerdict("), "rotation refusal must precede package inspection");
+  const std::string single = body(del, "if (verdict == smalltv::DeleteVerdict::Keep)");
+  CHECK(before(single, "reply(409,", "DeleteVerdict::CouldNotCheck"), "409 is not tied to Keep");
   CHECK(before(del, "DeleteVerdict::CouldNotCheck", "reply(503,"), "delete has no 503 for CouldNotCheck");
   CHECK(before(del, "reply(503,", "settings->themeId = \"\";"), "the 503 comes after the id is cleared");
   const std::string list = body(web, "void listThemes()");
@@ -497,6 +827,13 @@ static void testWiring() {
   CHECK(list.find("g_themeMode.release(UINT32_MAX)") != std::string::npos, "list does not release everything");
   CHECK(list.find("g_themeMode.release();") == std::string::npos, "list still releases at the default floor");
   CHECK(before(list, "g_themeMode.release(UINT32_MAX)", "inspectInto(list[i])"), "list reads a package before it releases");
+  // The check of a package for the list is the one function of the catalog, called with the listed row: no entry of
+  // inspectInstalledTheme() (five strings and more) and no copy of the answer in the frame of the handler or of inspectInto().
+  const std::string into = body(web, "__attribute__((noinline)) bool inspectInto(");
+  CHECK(!into.empty(), "inspectInto() not found");
+  CHECK(into.find("smalltv::inspectListed(") != std::string::npos, "inspectInto() does not call inspectListed()");
+  CHECK(into.find("smalltv::InstalledTheme") == std::string::npos && into.find("inspectInstalledTheme(") == std::string::npos, "inspectInto() holds an InstalledTheme");
+  CHECK(list.find("smalltv::InstalledTheme") == std::string::npos && list.find("inspectInstalledTheme(") == std::string::npos, "listThemes() holds an InstalledTheme");
   const std::string head = slurp("src/features/theme/ThemeMode.h");
   CHECK(head.find("bool runs(const char* id) const") != std::string::npos, "ThemeMode has no runs()");
 }
@@ -505,6 +842,8 @@ int main(int argc, char** argv) {
   signal(SIGSEGV, onSegv);
   if (argc == 5 && !strcmp(argv[1], "verdict")) return verdictCase(argv[2], argv[3][0] == '1', strtoul(argv[4], nullptr, 10));
   if (argc == 5 && !strcmp(argv[1], "select")) return selectCase(argv[2], argv[3], strtoul(argv[4], nullptr, 10));
+  if (argc == 6 && !strcmp(argv[1], "grant")) return grantCase(argv[2], argv[3], argv[4], strtoul(argv[5], nullptr, 10));
+  if (argc == 5 && !strcmp(argv[1], "list")) return listCase(argv[2], argv[3], strtoul(argv[4], nullptr, 10));
   if (argc == 2 && !strcmp(argv[1], "table")) {
     for (const char* p : {"32x65", "26x128", "32x12"}) {
       std::string path = package(p), out;
@@ -521,7 +860,12 @@ int main(int argc, char** argv) {
   testDelete(argv[0]);
   testCouldNotCheck(argv[0]);
   testSelect(argv[0]);
+  testGrant(argv[0]);
+  testList(argv[0]);
   testWiring();
+  // No child, at any cap, ends in a signal (the sweeps above let an abort, exit code 77, pass: that is the device's restart).
+  printf("children: %zu, killed by a signal: %zu\n", children, deaths);
+  CHECK(deaths == 0, "%zu of %zu children were killed by a signal", deaths, children);
   if (failures) { printf("test_load_oom: %d FAILED\n", failures); return 1; }
   printf("test_load_oom: all checks passed\n");
   return 0;

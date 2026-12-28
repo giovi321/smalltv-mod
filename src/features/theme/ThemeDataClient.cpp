@@ -41,6 +41,15 @@ class BoundedClient : public Transport {
     return allowed() ? result : 0;
   }
 #endif
+#if defined(SMALLTV_ESP8266)
+  // The ESP8266 HTTPClient does not keep the client it is given: begin()
+  // stores client.clone() (core 3.1.2). WiFiClient::clone() would copy only
+  // the plain base of this class, without the deadline. The copy shares the
+  // socket, and so the availableForWrite() the request is sent by.
+  std::unique_ptr<WiFiClient> clone() const override {
+    return std::unique_ptr<WiFiClient>(new BoundedClient(*this));
+  }
+#endif
   int available() override { return allowed() ? Transport::available() : 0; }
   uint8_t connected() override { return allowed() ? Transport::connected() : 0; }
   int read() override { return allowed() ? Transport::read() : -1; }
@@ -62,14 +71,18 @@ class BoundedClient : public Transport {
 // StockClient and OtaUpdate use): HTTPClient owns the response from that
 // point, and on ESP8266 the raw client behind it never yields body bytes, so
 // every theme-data fetch failed at the body-read stage despite HTTP 200.
+//
+// connected() asks the stream the body is read from. On ESP8266 HTTPClient
+// connects and reads through its own copy of the client (begin() stores
+// client.clone()). The object given to begin() has no socket of its own when it
+// is a plain WiFiClient: it always says "closed".
 struct BodyStream {
-  Stream& stream;
-  NetClient& client;
+  Client& stream;
   Deadline& deadline;
   uint32_t now() const { return millis(); }
   bool cancelled() const { return deadline.expired(); }
   int available() { return stream.available(); }
-  bool connected() { return client.connected(); }
+  bool connected() { return stream.connected(); }
   int read(uint8_t* buffer, size_t count) { return (int)stream.readBytes(buffer, count); }
   void idle() { delay(1); }
 };
@@ -82,7 +95,9 @@ void noteFetch(Outcome outcome) { g_fetchStats.note(static_cast<int>(outcome)); 
 // The request and the parse in one call: the reply goes from the socket
 // straight into the filtered parse (readDataValues), so it is never held as a
 // string. The network objects stay alive for the parse; they hold the heap
-// FetchFreeHeap guesses at, and the parse takes at most DataParseBudget more.
+// FetchMeasuredCost counts (the largest real fetch measured took 3,120 B in all,
+// the parse included; a reply of 2,048 B took 4,392 B, so it can go about 1.3 KB
+// into the reserve), and the parse takes at most DataParseBudget of that.
 __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   if (request.cancelled()) return Outcome::Failed;
   Deadline deadline(request);
@@ -122,7 +137,7 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   // device. The source keeps its old values.
   if (ESP.getFreeHeap() < smalltv::FetchParseHeap) return Outcome::Refused;
 #endif
-  BodyStream stream{http.getStream(), *client, deadline};
+  BodyStream stream{http.getStream(), deadline};
   const bool complete = smalltv::readDataValues(stream, http.getSize(), request.source, request.values);
   http.end();
   return complete && !request.cancelled() ? Outcome::Ok : Outcome::Failed;
@@ -147,8 +162,14 @@ void runFetch(void* parameter) {
 }
 
 const smalltv::FetchStats& themeFetchStats() { return g_fetchStats; }
+void themeFetchNote(int outcome) { g_fetchStats.note(outcome); }
 
 #if defined(SMALLTV_ESP8266)
+// The gate of startThemeDataFetch below, with `extra` more bytes taken: free heap and the largest block
+// both that much higher (the same two limits, so the two never drift apart).
+bool themeFetchRoom(uint32_t extra) {
+  return ESP.getFreeHeap() >= smalltv::FetchFreeHeap + extra && platformMaxFreeBlock() >= smalltv::FetchLargestBlock + extra;
+}
 // No FreeRTOS on this chip: run the bounded fetch synchronously on the
 // caller's own stack, the same "one blocking call per main-loop tick"
 // pattern the ticker and radar clients already use here. Deadline (inside
@@ -166,10 +187,12 @@ bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
   return true;
 }
 #else
+constexpr uint32_t StackBytes = 8192;   // the stack of the fetch task
+// The gate of startThemeDataFetch below, with `extra` more bytes taken.
+bool themeFetchRoom(uint32_t extra) { return ESP.getFreeHeap() >= StackBytes + 18000 + extra; }
 bool startThemeDataFetch(const std::shared_ptr<smalltv::DataFetch>& request) {
   // Short of heap, or of what the task needs, the fetch is refused and
   // counted, like on the ESP8266 (fetchRefused in /api/status).
-  constexpr uint32_t StackBytes = 8192;
   if (ESP.getFreeHeap() < StackBytes + 18000) {
     noteFetch(Outcome::Refused);
     return false;

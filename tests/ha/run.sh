@@ -13,6 +13,6 @@ c++ -std=c++11 -Wall -Wextra -Werror -Wno-unused-parameter -g \
   -DSMALLTV_ESP8266 -DARDUINOJSON_USE_DOUBLE=0 -DARDUINOJSON_ENABLE_ARDUINO_STRING=1 \
   -include tests/ha/host_core.h \
   -Itests/ha/shim -Itests/fuzz/shim -Isrc -Isrc/features/ha -Isrc/features/theme -I"$JSON_INCLUDE" \
-  tests/ha/test_ha_alloc.cpp src/features/ha/HaBoot.cpp src/features/ha/HaScreens.cpp \
+  tests/ha/test_ha_alloc.cpp src/features/ha/HaBoot.cpp src/features/ha/HaScreens.cpp src/Utf8Font.cpp \
   src/MqttClient.cpp src/Settings.cpp -lm -o /tmp/smalltv-ha-alloc-tests
 /tmp/smalltv-ha-alloc-tests

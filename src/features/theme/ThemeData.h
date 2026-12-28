@@ -1,4 +1,5 @@
 #pragma once
+#include "../../WifiReserve.h"   // stdint only, no Arduino header; a path from this file, so every -I of the host tests works
 #include "ThemeEngine.h"
 #include <algorithm>
 #include <atomic>
@@ -34,8 +35,20 @@ constexpr size_t DataParseBudget = DataParseBudgetEsp8266;
 // that fails in `new` (the HTTP client, the parse) restarts the device, so a
 // fetch short of heap is refused instead (the source stays as it was and is
 // tried again, see fetchWaitMs).
-//  - FetchFreeHeap: the HTTP client and the socket. A GUESS, not measured on
-//    the device.
+//  - FetchFreeHeap: the Wi-Fi reserve (WifiReserveFreeHeap) plus what one
+//    fetch takes from the heap while it runs (FetchMeasuredCost). A fetch that
+//    starts at the floor and costs no more than that ends at the reserve and
+//    not under it. A reply near the 2,048 B limit costs more (see next).
+//  - FetchMeasuredCost: 3,120 B. This is the largest drop of free heap
+//    measured during a real fetch on an ESP8266 (SmallTV-Ultra, plain HTTP,
+//    the lowest free heap from the core's allocator counter): a weather theme
+//    with 36 layers, real replies with headers of 165 to 493 B, 5 fetches.
+//    The other measurements: a reply of 2,048 B, the largest the client
+//    accepts, 4,392 B. Such a reply that starts right at the floor can go
+//    about 1.3 KB (4,392 - 3,120 = 1,272 B) into the reserve while it is
+//    read. 550 B in one write 2,736 B; a 404 1,464 B. Not covered: replies
+//    with about 2 KB of headers (5,512 B) and replies over the parse budget
+//    (4,792 to 5,512 B).
 //  - FetchLargestBlock: the largest single block a fetch asks for. The reply
 //    is not held (it goes from the socket into a filtered parse), so this is
 //    ArduinoJson's first pool, 1,024 B plus 8 of the allocator's. Measured on
@@ -47,9 +60,15 @@ constexpr size_t DataParseBudget = DataParseBudgetEsp8266;
 //    document and the values) is 1,792 B for a 6-field weather reply and
 //    1,376 B for a 2-field one; a worst-case reply is stopped by
 //    DataParseBudget. Tied in test_memory.cpp, at most 1,024 over.
-constexpr uint32_t FetchFreeHeap = 4096;
+constexpr uint32_t FetchMeasuredCost = 3120;
+constexpr uint32_t FetchFreeHeap = WifiReserveFreeHeap + FetchMeasuredCost;   // 8,240 B
 constexpr uint32_t FetchLargestBlock = 1536;
 constexpr uint32_t FetchParseHeap = 2048;
+// What the fill of a "location" URL holds for a moment, above the request: the filled URL, at most
+// MaxDataUrl bytes and its end 0 (a second copy of the URL, while the template is still there), and
+// what the allocator keeps with a block (16 bytes on the ESP8266). The gate is asked for it before the
+// fill (themeFetchRoom), so the fill stays inside what the gate checks. Measured in test_mode_flow.cpp.
+constexpr uint32_t UrlFillRoom = MaxDataUrl + 1 + 16;
 
 // A reply as the parse takes it: bytes in the order they arrive, read from the
 // network only as the parser asks, so no copy of the reply is ever held.
@@ -147,17 +166,79 @@ bool readDataValues(Stream& stream, int length, const ThemeDataSource& source, s
 
 // How the theme data fetches ended since boot: how many were refused for lack
 // of memory, and how the last one ended. 4 bytes of RAM. `outcome` is
-// 0 ok, 1 refused, 2 failed (anything else is ignored).
+// 0 ok, 1 refused, 2 failed, 3 no location (a "location" source, and the device
+// has none set), 4 no consent (a "location" source of a theme the user has not
+// allowed to send the location); anything else is ignored.
 struct FetchStats {
   uint16_t refused = 0;
   uint8_t last = 0;   // 0 none yet, else outcome + 1
   void note(int outcome) {
-    if (outcome < 0 || outcome > 2) return;
+    if (outcome < 0 || outcome > 4) return;
     if (outcome == 1 && refused < 65535) ++refused;
     last = uint8_t(outcome + 1);
   }
   bool any() const { return last != 0; }
 };
+
+// ---- the device location in a data URL --------------------------------------
+// A source with `"location": true` has {lat} and {lon} in its URL. Each fetch
+// fills them in with the device location (Settings clock.lat / clock.lon), 2
+// decimals (about 1 km: a weather source needs no more, and the location is
+// personal data on a link that is often plain http), so one theme works
+// anywhere. The saved setting is not rounded: only the text of the URL is. 0,0
+// is "not set" (as for the sun and the radars): no request is made with it.
+enum class UrlFill : uint8_t {
+  Ok,
+  NoLocation,        // the device has no location
+  TooLong,           // the filled URL would be over MaxDataUrl bytes
+  BadPlaceholder,    // a {...} span that is not {lat} or {lon}, or a lone }
+  NoRoom,            // not made by fillLocationUrl: the heap gate had no room for the fill (ThemeMode)
+};
+// `v` with 2 decimals into `out` (7 bytes, no NUL): "-90.00". Integer
+// arithmetic, half away from zero, so a host and a chip print the same text and
+// no float formatting code is linked. Returns the length. A value that rounds
+// to zero has no sign.
+inline size_t locationText(float v, char* out) {
+  if (!(v > -999.0f)) v = -999.0f;   // never true for a stored location; also catches NaN
+  if (v > 999.0f) v = 999.0f;
+  const int32_t scaled = static_cast<int32_t>(v * 100.0f + (v < 0 ? -0.5f : 0.5f));
+  const uint32_t u = scaled < 0 ? uint32_t(-scaled) : uint32_t(scaled);
+  const uint32_t whole = u / 100, frac = u % 100;
+  size_t n = 0;
+  if (scaled < 0) out[n++] = '-';
+  if (whole >= 100) out[n++] = char('0' + whole / 100);
+  if (whole >= 10) out[n++] = char('0' + whole / 10 % 10);
+  out[n++] = char('0' + whole % 10);
+  out[n++] = '.';
+  out[n++] = char('0' + frac / 10);
+  out[n++] = char('0' + frac % 10);
+  return n;
+}
+// The device has a location unless both coordinates are 0 ("not set"); one 0 is a place (the equator,
+// the prime meridian). The mode asks this before it makes a request, with no copy of the source.
+inline bool hasLocation(float lat, float lon) { return !(lat == 0.0f && lon == 0.0f); }
+// Replaces every {lat} and {lon} in `url`. On anything but Ok `url` is left as
+// it was.
+inline UrlFill fillLocationUrl(std::string& url, float lat, float lon) {
+  size_t lats, lons;
+  if (!urlPlaceholders(url, lats, lons)) return UrlFill::BadPlaceholder;
+  if (!hasLocation(lat, lon)) return UrlFill::NoLocation;
+  char latText[LocationTextBytes], lonText[LocationTextBytes];
+  const size_t latLen = locationText(lat, latText), lonLen = locationText(lon, lonText);
+  if (url.size() - 5 * (lats + lons) + latLen * lats + lonLen * lons > MaxDataUrl) return UrlFill::TooLong;
+  std::string out;
+  out.reserve(url.size() + (LocationLatBytes - 5) * lats + (LocationLonBytes - 5) * lons);
+  for (size_t i = 0; i < url.size(); ++i) {
+    if (url[i] != '{') out += url[i];
+    else {
+      if (url[i + 1] == 'l' && url[i + 2] == 'a') out.append(latText, latLen);
+      else out.append(lonText, lonLen);
+      i += 4;
+    }
+  }
+  url.swap(out);
+  return UrlFill::Ok;
+}
 
 // One in-flight (or just-completed) fetch, shared between the display loop
 // and whatever actually performs the request -- a FreeRTOS task on ESP32, or
@@ -184,6 +265,14 @@ struct DataFetch {
  private:
   std::atomic<bool> cancelled_{false}, finished_{false};
 };
+
+// A source that declares a field called "age" of its own keeps it: no "<source>.age" age value is
+// made for that source (DataAges::publish), and none is counted for it (fetchedValueSlots).
+inline bool declaresAge(const ThemeDataSource& source) {
+  for (const auto& field : source.fields)
+    if (field.id == "age") return true;
+  return false;
+}
 
 // How old each source's data is, for the "<source>.age" value a spec 2 theme
 // can read (docs/features/themes.md): whole minutes since the source's last
@@ -236,9 +325,7 @@ class DataAges {
     for (size_t i = 0; i < sources.size(); ++i) {
       if (minutes(i) == published_[i]) continue;
       published_[i] = minutes(i);
-      bool own = false;
-      for (const auto& field : sources[i].fields) own = own || field.id == "age";
-      if (own) continue;
+      if (declaresAge(sources[i])) continue;
       const std::string key = sources[i].id + ".age";
       auto it = std::find_if(values.begin(), values.end(), [&](const ThemeValue& v) { return v.key == key; });
       const int age = minutes(i);
@@ -273,18 +360,37 @@ class DataAges {
   bool started_ = false;
 };
 
+// How many values the fetches of a theme hold at most, in the engine's one list: the fields of every
+// source, and `ages` (a spec 2 theme) one "<source>.age" more for each source that does not declare
+// a field called "age". ThemeMode reserves that many slots when the first values of a load arrive,
+// so the list is one block of the size it needs and not the power of two push_back stops at.
+inline size_t fetchedValueSlots(const std::vector<ThemeDataSource>& sources, bool ages) {
+  size_t slots = 0;
+  for (const auto& source : sources) slots += source.fields.size() + (ages && !declaresAge(source) ? 1 : 0);
+  return slots;
+}
+
 // Takes in one finished fetch: tells `ages` how it ended and, on a success,
 // merges its values into `all` by key rather than replacing the set, so a
 // source's fields persist across refreshes of the *other* sources and a slow
 // source does not blank fields a fast one already delivered. A failed fetch
-// leaves the values and the age alone. True when `all` changed.
-inline bool collectFetch(DataFetch& result, DataAges& ages, std::vector<ThemeValue>& all) {
+// leaves the values and the age alone. Returns true after any success, even
+// when no text differs from what `all` held (the memory watch looks at that).
+// `differs`, when given, is set to whether a text is new or changed: a new key,
+// or a known key with another text. The caller tells the engine only then.
+inline bool collectFetch(DataFetch& result, DataAges& ages, std::vector<ThemeValue>& all, bool* differs = nullptr) {
+  if (differs) *differs = false;
   ages.result(result.index, result.success);
   if (!result.success) return false;
   for (auto& value : result.values) {
     auto existing = std::find_if(all.begin(), all.end(), [&](const ThemeValue& old) { return old.key == value.key; });
-    if (existing == all.end()) all.push_back(std::move(value));
-    else existing->value = std::move(value.value);
+    if (existing == all.end()) {
+      all.push_back(std::move(value));
+      if (differs) *differs = true;
+    } else if (existing->value != value.value) {
+      existing->value = std::move(value.value);
+      if (differs) *differs = true;
+    }
   }
   return true;
 }
@@ -316,23 +422,37 @@ inline bool fetchDue(uint8_t tries, uint32_t nextMs, uint32_t nowMs) {
 inline void fetchStarted(uint8_t& tries) {
   if (tries == 0) tries = 1;
 }
+// A due source is skipped: no request is made (a "location" source whose theme the user has not
+// allowed to send the location, or a device with no location). Nothing failed, so there is nothing to
+// back off from: the count of failures stays where it was (a real failure's 1, 2, 4 and 8 minute steps
+// go on from there), and the source is looked at again after SkipRecheckMs. So the request goes out
+// within seconds of the user's tick or of the location, not after the source's interval. The source
+// counts as started (never "never started" again). Returns the wait in milliseconds.
+constexpr uint32_t SkipRecheckMs = 5000;
+inline uint32_t fetchSkipped(uint8_t& tries) {
+  fetchStarted(tries);
+  return SkipRecheckMs;
+}
 // Failures in a row so far.
 inline uint8_t fetchFailures(uint8_t tries) { return tries == 0 ? 0 : tries - 1; }
-// A fetch of the source ended: updates the count and returns the wait until the
-// next one, in milliseconds. `intervalS` is the source's interval in seconds
-// (the theme parser allows 10 to 86,400, so the product cannot overflow).
-inline uint32_t fetchWaitMs(uint32_t intervalS, bool success, uint8_t& tries) {
+// A cancelled request uses the same retry schedule as a failed one.
+inline uint32_t fetchRetryMs(uint32_t intervalS, uint8_t& tries) {
   const uint32_t intervalMs = intervalS * 1000u;
-  if (success) {
-    tries = 1;
-    return intervalMs;
-  }
   if (tries == 0) tries = 1;
   if (tries < 255) ++tries;
   const uint8_t failures = fetchFailures(tries);
   if (failures > RetryShortWaits) return intervalMs;
   const uint32_t retryMs = RetryFirstWaitMs << (failures - 1);
   return retryMs < intervalMs ? retryMs : intervalMs;
+}
+
+// A fetch of the source ended: updates the count and returns the wait until the
+// next one, in milliseconds. `intervalS` is the source's interval in seconds
+// (the theme parser allows 10 to 86,400, so the product cannot overflow).
+inline uint32_t fetchWaitMs(uint32_t intervalS, bool success, uint8_t& tries) {
+  if (!success) return fetchRetryMs(intervalS, tries);
+  tries = 1;
+  return intervalS * 1000u;
 }
 
 // The worker owns a shared reference, so changing/unloading a theme never frees

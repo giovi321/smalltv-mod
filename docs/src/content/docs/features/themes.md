@@ -22,6 +22,34 @@ are in `examples/themes/pixel-room/`. `examples/themes/live-status.stheme`
 demonstrates scrolling text and fetched-data bindings; see
 [Example: a dynamic dashboard](#example-a-dynamic-dashboard).
 
+## Rotate clock themes
+
+To cycle through installed faces, [set the order and timing of clock
+rotation](/smalltv-mod/features/theme-rotation/) in **Display → Theme clocks**.
+
+## Community themes
+
+Themes that others publish in repositories of their own. This project does not
+run or check them; questions about a theme go to its author.
+
+- [Sky Hills and Sky City](https://github.com/sanerdemirel/smalltv-sky-themes):
+  the sky over hills or over a city skyline follows the weather and the light
+  outside. Needs firmware v3.19.0 or later (the device location in a data
+  source; the 40-layer limit is there from v3.17.0). Licence: CC BY-NC 4.0.
+- [SmallTV Clock Gallery](https://yagee.github.io/smalltv-mod/) by
+  [@yagee](https://github.com/yagee) offers live previews and individual
+  `.stheme` downloads for 60 clock faces. The original theme artwork, layouts
+  and embedded Pixel Classic glyphs are licensed under
+  [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+  For Russian dates, select Russian before downloading and use smalltv-mod
+  v3.21.0 or later.
+- [Island Time](https://github.com/dotdavid/smalltv-islandtime) by
+  [@dotdavid](https://github.com/dotdavid): a pixel-art castaway goes about his
+  day on a tiny island, with live weather and the real moon phase. Seven holiday
+  editions, each theme in °C or °F and with a 12- or 24-hour clock. Needs
+  firmware v3.19.0 or later (the device location in a data source).
+  Licence: MIT.
+
 ## Design in SmallTV Studio
 
 [SmallTV Studio](https://giovi321.github.io/smalltv-studio/) is the visual
@@ -73,7 +101,11 @@ since every file takes at least one 8 KB block of storage on the ESP8266).
 The list reads that index instead of validating every package again, so it
 never needs to free the running theme. A package without a matching line
 (installed by an older firmware, or changed since) is validated once, the
-next time the list is opened, like any other package parse; a package that
+next time the list is opened, like any other package parse. So is a package
+whose line has no list of location hosts. Firmware 3.19.0 and older writes such
+lines, so the first list after an update from them checks those packages once.
+Firmware 3.18.0 and older also drops the hosts of every theme whenever it
+installs or deletes one; that check brings them back. A package that
 fails is listed with its error and checked again each time. Selecting a theme
 always runs the full validation. The `<id>.meta` files that firmware 3.1.0
 and 3.1.1 wrote, one per theme, are removed when the device starts.
@@ -232,8 +264,11 @@ back to the interval at once; a wait is never longer than the interval.
 The reply is parsed while it arrives and only the declared fields are kept, so
 the firmware never holds the reply (or a document of all of it) in memory. On
 the ESP8266 a fetch is refused, like a failed request, when the free heap or
-the largest free block is too small for the connection and the parse; the
-reply's parse may take at most 2 KiB there, and at most 8 KiB on the ESP32
+the largest free block is too small for the connection and the parse: it needs
+8,240 bytes of free heap (the 5,120-byte Wi-Fi reserve plus 3,120 bytes, the
+most a real fetch took on a device) and a 1,536-byte block. A theme that leaves less
+than about 8.2 KB free on the ESP8266 gets no data, so check the free heap with
+the theme running. The reply's parse may take at most 2 KiB there, and at most 8 KiB on the ESP32
 boards. A reply that needs more fails the whole source, like any failed
 fetch, and keeps its old values: on the ESP8266, 2 KiB holds the usual
 weather replies, but not a source with eight fields and long paths, or a field
@@ -241,7 +276,7 @@ that names a long string or a list. The reply's root must be a JSON object or
 a list: anything else (`"x"`, `42`, an error page) is refused and the source
 keeps its old values. Firmware before v3.8.0 accepted such a reply, with every field showing `--`.
 `/api/status` reports `fetchRefused` (fetches refused for memory since boot,
-on every board) and `fetchLast` (`ok`, `refused` or `failed`) once a fetch has
+on every board) and `fetchLast` (`ok`, `refused`, `failed`, `nolocation` or `noconsent`) once a fetch has
 ended.
 When a value changes, only text whose rendered content changed is repainted,
 including the area needed to erase its previous contents.
@@ -297,6 +332,92 @@ object, so a digit part in a spec 2 theme keeps the whole parent in the parse,
 and a path such as `stats.3` into a large object keyed `"0"` to `"40"` can pass
 the parse limit and refuse the fetch. List indexes need firmware v3.10.0 or later; firmware up to v3.9.0
 shows `--` for such a field.
+
+#### The device location in a URL (spec 2)
+
+A source with `"location": true` may use `{lat}` and `{lon}` in its `url`. At each
+fetch the firmware puts the device location there (the one set under **Clock & night
+mode**, which the sun dimming and the radars use too), as a decimal number with 2
+places, a `-` for south or west: `51.50`, `-33.75`. So one theme works anywhere
+without being repacked:
+
+```json
+{"id": "weather", "interval": 900, "insecureTls": true, "location": true,
+ "url": "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m&timezone=auto",
+ "fields": [{"id": "temp", "path": "current.temperature_2m"}]}
+```
+
+- Only `{lat}` and `{lon}` exist. Any other `{...}`, a `{` that is not closed or a lone
+  `}` in the URL of such a source is refused. There is no `{tz}`; Open-Meteo's
+  `timezone=auto` does the same job.
+- `location` needs `"spec": 2` and at least one placeholder in the URL. Without
+  `"location": true`, `{lat}` and `{lon}` in a URL are refused (a URL without the
+  key is read as before, apart from these two names).
+- The URL is at most 200 bytes after it is filled in. The package check counts
+  `{lat}` as 6 bytes and `{lon}` as 7 (`-90.00`, `-180.00`), so a URL that is
+  accepted fits for every place.
+- The location goes out with 2 decimals (about 1 km). A weather source needs no more, and 4
+  decimals (about 10 m) can name a house, in a link that is often plain `http://`. The
+  rounding is half away from zero, and a place never prints as `-0.00`. Only the URL text is
+  rounded: the saved setting keeps its decimals. A place near 0, 0 still counts as set (`0.00`).
+- A changed location is used by the next fetch of the source; the theme is not reloaded.
+- With no location set (latitude and longitude both 0) no request is made and the
+  old values stay. This is not a failed fetch, so it has no 1, 2, 4 and 8 minute
+  steps: the source is looked at again every 5 seconds, and the request goes out
+  within seconds of the location being set. `/api/status` shows
+  `"fetchLast":"nolocation"`.
+- A firmware without this feature refuses the whole theme (`data[0]` has an
+  unknown key `location`) rather than sending `{lat}` as text. The feature
+  needs the first release after v3.18.0.
+- The host of such a source is the part of the URL after the scheme, up to the first `/` (or
+  the first `:` of a port). It is not empty (`http://:80/f?q={lat}` has a port and no name), at most
+  96 bytes, and holds only letters, digits, `-`, `.`, `_`.
+  The device shows the host to the user, see below. So that the host in the list is the one
+  the device connects to, the part of the URL before its first `/` may not hold `@` (no user
+  info), `?`, `#`, `\`, `{`, `}`, `[` or `]`. In particular `{lat}` and `{lon}` cannot be in the
+  host (it would change with the place, and the place would go to the name server), an IPv6
+  address in `[ ]` is not accepted, and a URL needs a `/` after the host:
+  `http://wx.example/?q={lat}`, not `http://wx.example?q={lat}`.
+
+**The user decides, per theme.** The location is personal data, and the author of a theme
+picks the server it goes to. So a theme with a `"location": true` source sends nothing until
+the user has switched that on for that theme:
+
+- In the web page, the theme list says **"Send the device location to `<host>`"** with a box,
+  off by default. `GET /api/themes` has `locationHosts` (the hosts of the location sources,
+  separated by a comma, each once) and `locationConsent` (`true` or `false`) for such a theme,
+  and neither key for any other.
+- Switch it on or off with `POST /api/themes/location`, JSON `{ "id": "...", "allow": true,
+  "hosts": "a.example,b.example" }`. `hosts` is the list the user was shown (`locationHosts`
+  of `GET /api/themes`, as it was) and is needed to switch on. The same login and Host/Origin
+  check as the other theme routes. Switching on reads the package (`404` if it is not
+  installed, `400` if it is invalid, has no location source or has no `hosts`, `503` when
+  there is not enough memory to read it: try again). If the package has other hosts than
+  `hosts` now (the same ID was installed again, from another tab, while the list was open),
+  the answer is `409` and nothing is switched on: the page reads the list again and shows the
+  new hosts. Switching off needs no `hosts`, no package and no memory: the switch is off at
+  once. It answers `500` if the list of themes cannot be written; the switch is off all the
+  same, and no stored list is left that could turn it on again.
+- Without the switch the fetch is skipped as with no location set: no request is made, the old
+  values stay, and `/api/status` shows `"fetchLast":"noconsent"`. This is checked before the
+  location is read, so a device with no location set says `noconsent` too. A skip is not a
+  failed fetch (no 1, 2, 4 and 8 minute steps, and the count of a source that really failed
+  is not touched): the source is looked at again every 5 seconds, so switching it on brings
+  the request within seconds, not after the source's interval.
+- `fetchLast` is how the last fetch or skip of any source of the theme ended. While one source
+  is skipped it says `noconsent` or `nolocation`, except for the moment after another source
+  of the theme has fetched.
+- A change counts at the next look, within 5 seconds. A request that is already running when
+  the user unticks the box still completes, with the location in it: it is not cut. The box
+  stops the next ones.
+- **A new install asks again**: installing a theme (an ID can only be installed again after
+  it was removed), and removing it, clear its switch. Switching on is never copied from a
+  settings export or import (`/api/export`, `/api/import`): it is not part of the settings.
+- The switch is kept with the list of installed themes. If that list is lost and written
+  again from the packages, the switches are off; it can be lost, it cannot turn itself on.
+- **A factory reset switches every switch off.** The installed themes stay, and each asks
+  again before it sends the location. Nothing keeps the choices of the device before the reset.
+- The list shows the hosts of the URLs in the package, as the author wrote them.
 
 URLs must use `http://` or `https://`. Because
 this path cannot validate server certificates, an HTTPS source must explicitly
@@ -396,16 +517,19 @@ without it.
 
 #### Localized text
 
-Localized text needs firmware v3.4.0 or later. The device has a language setting (Settings, Clock & night mode, Language;
-`clock.lang` in the settings file). It takes `en`, `pt`, `es`, `fr`, `de` or `it`
+Localized text needs firmware v3.4.0 or later. The device has a language setting (Settings, Clock & night mode, Clock language;
+`clock.lang` in the settings file). It takes `en`, `pt`, `es`, `fr`, `de`, `it` or `ru`
 and defaults to `en`. In a `"spec": 2` theme:
 
-- `{MON}`, `{MONTH}`, `{WD}` and `{WEEKDAY}` come out in that language. The names
-  are plain ASCII, because the built-in font is (Portuguese `Marco`, `Terca-feira`,
+- `{MON}`, `{MONTH}`, `{WD}` and `{WEEKDAY}` use the clock language.
+  The six Latin-script languages use ASCII (Portuguese `Marco`, `Terca-feira`,
   Spanish `Miercoles`, French `Fevrier`, German `Maerz`), and the abbreviations come
   from tables, not from cutting the name (French `Juin` and `Juil`, `Sept`;
   Portuguese `Set`; German `Son`, `Mon`). A `"spec": 1` theme keeps English names, whatever the
   device language.
+- Russian (`ru`) needs [an STF2 font](#russian-dates) on the layer. The engine
+  uses the English name for a token if any letter of its Russian name is
+  missing. This also applies to the built-in font and STF1 fonts.
 - A text layer's `value` may be an object with one string per language instead
   of a single string:
 
@@ -418,7 +542,7 @@ and defaults to `en`. In a `"spec": 2` theme:
 theme never shows an empty layer. The other keys are the codes above, in lower
 case; any other key is an error. Every string follows the rules of a plain `value`
 (1 to 128 printable ASCII bytes, only declared variables), is checked when the package
-is installed, and may use any variable. The object has at most six entries, one
+is installed, and may use any variable. The object has at most seven entries, one
 per language, and the non-English texts of a whole theme share 1,024 bytes of RAM: each counts
 28 bytes and, past 15 characters, its text too, so that is about 36 short ones or
 6 of 128 characters (the English ones are not counted). In a `"spec": 1` theme an object is refused with the layer named, so
@@ -451,12 +575,12 @@ The packer compiles `fonts/clock.json` in the source theme into
 | --- | --- |
 | `file` | A TrueType (`.ttf`, glyf outlines) file in `fonts/` |
 | `size` | Pixels per em, 4–200 |
-| `glyphs` | The printable ASCII characters to keep, for example `"0123456789:"` |
+| `glyphs` | Printable ASCII and up to 128 extra BMP characters, for example `"0123456789:"` |
 | `fallback` | Optional: one of `glyphs`, or `-`, which every font keeps; drawn for any character the font lacks. Default `?` when kept, else `-` |
 | `grain` | Optional, cosmetic: `{"seed": 0-65535, "density": 1-100, "strength": 1-100}`, all integers. A chalk look, see below |
 
-Keep only the characters the theme shows: each costs flash in the package,
-not RAM on the device. For a clock face, the digits and `:` are enough; for
+Keep only the characters the theme shows. Each adds bitmap data to the package.
+Each extra STF2 character also needs three bytes of RAM. For a clock face, the digits and `:` are enough; for
 `{WD}` and `{MON}`, add the letters of the names in each language the device
 may be set to (see [Localized text](#localized-text)), and of every string of a
 localized `value`. A character the
@@ -494,13 +618,14 @@ integer from 1 to 100`.
 ```
 
 A theme may use up to four fonts, and a package with more than four `.stf`
-entries is refused. The device keeps one byte per glyph in RAM (its advance,
-to lay out text) and reads the glyph bitmaps from the package while it
+entries is refused. The device stores each advance in one byte of RAM.
+STF2 uses 95 advance bytes for ASCII and three bytes per extra glyph
+(two for the code point and one for the advance). The device reads the glyph bitmaps from the package while it
 draws, one glyph row at a time. A theme with a font layer also keeps the
 last 16 glyph records it read (128 bytes, allocated when the theme is
 loaded), so each row of a text reads only the bitmaps. Checking a font reads
-it in 64-byte pieces and yields to the system after every glyph; the largest
-font the format allows is about 1,040 reads.
+it in 64-byte pieces and yields to the system after every glyph; the bitmap
+area alone can require up to 1,024 such reads.
 
 Fonts carry their own licence: use fonts whose licence allows embedding,
 such as the [SIL Open Font License](https://openfontlicense.org), and ship
@@ -517,6 +642,29 @@ Firmware before 3.6.0 refuses a package with fonts with "Invalid or truncated
 with `fonts/<name>.stf: font needs "spec": 2`. A font whose baseline is 0 or
 below the line box is refused with `fonts/<name>.stf: font baseline must be 1
 to the line height`.
+
+#### Russian dates
+
+Use firmware with STF2 support. Versions through v3.20.0 refuse packages
+containing STF2 fonts. The packer warns when it writes one. A font with
+only ASCII characters still builds as STF1.
+
+Put a Cyrillic TrueType font next to `fonts/date.json`. This example covers
+Russian and English date names, digits and spaces. Add any punctuation
+used by the layer and keep the font licence with the source.
+
+```json
+{"file":"DejaVuSansMono.ttf","size":16,"glyphs":" 0123456789ADFJMNOSTWabcdeghilmnoprstuvyАВДИМНОПСФЧЯабвгдеийклмнопрстуфцьюя"}
+```
+
+Set `"spec": 2` and use `"font": "date"` on the date layer in place of
+`size`. Select **Русский** in **Clock language**. The Russian month depends
+on the selected text layer's value. With `{DD}` in that same string,
+`{DD} {MONTH}` gives **18 декабря**. The order does not matter.
+`{MONTH} {DD}` also uses the genitive. A separate `{MONTH}` gives **Декабрь**.
+The abbreviations `{WD}` and `{MON}` give **Пт** and **Дек** for Friday in
+December. Manifest strings, including `ru` translations, still use printable
+ASCII. Only the firmware's date tokens produce Cyrillic letters.
 
 #### Scrolling text
 
@@ -1060,7 +1208,7 @@ preview it with the `--data` workflow documented above.
 | IDs | 1–48 ASCII letters, digits, `_`, `-` |
 | Theme name / author / version | 96 / 96 / 32 bytes |
 | Text template | 1–128 printable ASCII bytes |
-| Localized text | Up to 6 languages, 1–128 printable ASCII bytes each, `en` required; 1,024 bytes of non-English text per theme; spec 2 only |
+| Localized text | Up to 7 languages, 1–128 printable ASCII bytes each, `en` required; 1,024 bytes of non-English text per theme; spec 2 only |
 | Data path list index | Spec 2 only; 0 to 23, no leading zero |
 | Coordinates | −240 through 479, clipped to the canvas |
 | Rectangle/image/frame dimensions | 1–240 pixels |
@@ -1071,7 +1219,7 @@ preview it with the `--data` workflow documented above.
 | Tick count | 1–60 |
 | Animation | 1–240 frames, 1–15 FPS, pause 0–60,000 ms |
 | Binding stops | 1–8 for a color binding; 1–16 for a frame binding (spec 2) |
-| Fonts (spec 2) | 4 per theme; names 1–32 ID characters; printable ASCII glyphs; line height 6–96 pixels; advance 1–120 pixels; 65,535 bytes of glyph bitmaps |
+| Fonts (spec 2) | 4 per theme; names 1–32 ID characters; printable ASCII and up to 128 extra BMP glyphs per font; line height 6–96 pixels; advance 1–120 pixels; 65,535 bytes of glyph bitmaps |
 | `show` (spec 2) | 1–4 rules per layer, at most 36 rules in a theme; 1–4 ranges per rule; `every` 2–3600 |
 | Container | 256 entries, at most 3 MiB |
 | Installed packages | 16, within available storage |
@@ -1342,7 +1490,7 @@ every index must be below `P`. The shared test files in `tests/theme/sti/`
 show every form with the pixels it must decode to.
 
 A spec 2 theme may contain STF fonts, `fonts/<name>.stf`, which a text layer
-names with `font`. A font holds one 8-byte record for every code point from
+names with `font`. STF1 holds one 8-byte record for every code point from
 the first to the last it covers, so a glyph is found without a search, then
 the glyph bitmaps:
 
@@ -1357,6 +1505,15 @@ the glyph bitmaps:
 | Reserved | Three zero bytes |
 | Glyph records | One per code point: see below |
 | Bitmaps | Each glyph's bitmap, in record order |
+
+STF2 keeps the 12-byte header with magic `STF2`, first code point 32,
+count 95 and an ASCII fallback with a glyph. Byte 9 holds the number
+of extra glyphs N (1–128). Bytes 10 and 11 are zero. The 95 ASCII records
+start at byte 12. At byte 772 there are N pairs, each a little-endian
+`uint16` code point followed by an 8-byte glyph record with a nonzero advance.
+Keys increase strictly from within U+0080–U+FFFF, excluding U+D800–U+DFFF.
+All offsets refer to one shared bitmap area starting at byte `772 + 10 × N`.
+The same 65,535-byte limit covers all bitmaps together.
 
 | Glyph record field | Encoding |
 | --- | --- |
@@ -1392,14 +1549,24 @@ upload callbacks. Responses are JSON; failures contain `error`.
 | `POST /api/themes/install` | One multipart file; returns `201` and `{ "id": "..." }` |
 | `POST /api/themes/select` | JSON `{ "id": "..." }`; validates, saves, activates, starts NTP |
 | `POST /api/themes/delete` | JSON `{ "id": "..." }`; rejects deletion of a valid active theme; permits removal of a corrupt selected package |
+| `POST /api/themes/location` | JSON `{ "id": "...", "allow": true, "hosts": "..." }` (the hosts the list showed; `409` if the package has other ones now) or `{ "id": "...", "allow": false }`; the user's switch for a theme that sends the device location (see [the device location](#the-device-location-in-a-url-spec-2)); `GET /api/themes` shows it as `locationHosts` and `locationConsent` |
 
 Invalid uploads return 400; duplicate IDs and valid active-theme deletion return 409; missing
 themes return 404. `POST /api/themes/select` answers a package that fails to load
 with 400 and the loader's own text (as an install does), a package whose ID is not
 its file name with 400 and "the package's ID does not match its file name", and a
-load that ran out of memory with 503 and "Not enough memory to load this theme now;
+check that ran out of memory with 503 and "Not enough memory to load this theme now;
 nothing was changed. Try again, or restart the device first." In all three the
-selection and the saved settings stay as they were. The normal settings JSON also exposes `mode: "theme"` and
+selection and the saved settings stay as they were. The check is the same one an
+install and the theme list make (`Package::validate()`): it gives the verdict and
+the error text of the load that runs the theme, but reads the package one layer at
+a time, so its peak stays at 2 to 4 KB in the test series (on the host model) where
+the load of 32 layers of 65 characters needs 8 KB and the load of 40 layers of 128
+characters 12 KB. A select can therefore answer 200 for a package that the load then
+cannot run for lack of memory. The loop waits for heap ("Waiting for free memory") when a load cannot
+start, and refuses a theme the engine would leave too little heap for ("not enough
+memory to run this theme", in `GET /api/themes` and `GET /api/status`): the
+previous selection comes back and is saved. The normal settings JSON also exposes `mode: "theme"` and
 `themeId`. Prefer the selection endpoint because it validates the installed file
 before saving. An unavailable selected package displays an error while the web UI
 remains available for recovery.

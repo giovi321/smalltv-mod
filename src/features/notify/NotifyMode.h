@@ -64,13 +64,13 @@ class NotifyMode : public DisplayMode {
   // this reported ownership from armed_ alone, such an overlay would never
   // expire and would credit the carousel for the whole time the device sat in
   // that state.
-  bool    active() const { return owns(); }
+  bool    active() const;
   uint8_t queued() const { return qCount_; }
 
   // Acknowledge the overlay on screen: expire it now so the next queued item, or
   // the underlying feature, takes over on the next tick exactly as a natural TTL
   // expiry would. A no-op when nothing owns the panel.
-  void dismiss() { if (owns()) untilMs_ = millis(); }
+  void dismiss();
 
   // How long the overlay owned the panel, across the whole run rather than the
   // last request in it, so main.cpp can credit the carousel after active() has

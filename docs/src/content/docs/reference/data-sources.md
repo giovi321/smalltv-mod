@@ -28,7 +28,7 @@ It needs no API key, account or backend, only outbound HTTPS. The device uses a 
 
 ## cash.ch, for Swiss instruments
 
-Yahoo does not list many Swiss products: structured products, AMCs, tracker certificates and anything quoted off-exchange. The Swiss finance portal [cash.ch](https://www.cash.ch) does. The device queries cash.ch's public GraphQL endpoint directly over HTTPS with two small requests per symbol: a ~200-byte quote (price and day change) and a short series of daily closes for the sparkline. No API key or account is needed.
+Yahoo does not list many Swiss products: structured products, AMCs, tracker certificates and anything quoted off-exchange. The Swiss finance portal [cash.ch](https://www.cash.ch) does. The device queries cash.ch's public GraphQL endpoint directly over HTTPS with one small request per symbol, which returns the quote (price and day change) and a short series of daily closes for the sparkline. No API key or account is needed.
 
 With this source the `symbol` field is a cash.ch listing key in the form `valor-marketId-currencyId`, for example `123456789-246-333`, not a ticker. The web UI's **cash.ch symbol finder** (Ticker tab) turns a pasted cash.ch link, ISIN, valor or instrument name into a key: it queries cash.ch's search from your browser, and one click adds the result as a ticker. To find a key by hand, open the instrument's page on cash.ch, open the browser dev tools' Network tab filtered to `graphql`, reload, and read the key from `variables.id` or `listingKeys` of any chart request.
 
@@ -43,7 +43,7 @@ Notes:
 
 cash.ch's CDN requires a modern TLS handshake (ECDHE). The ESP32 boards handle it easily. The ESP8266 can do it too, but its memory is tight for the handshake, so the firmware adapts the cash.ch path:
 
-- only cash.ch is offered ECDHE (Yahoo and the GitHub source stay on the older, cheaper handshake)
+- only cash.ch and Yahoo are offered ECDHE, which both require (the GitHub source stays on the older, cheaper handshake)
 - the connection uses small buffers and resumes the TLS session, so only the first fetch per session is expensive
 - a fetch is skipped when the heap is briefly too fragmented, and retried a few seconds later
 
@@ -81,7 +81,7 @@ The device pulls the data, so your backend never needs to know the device's IP, 
 
 ## GitHub
 
-The **GitHub** source is a serverless proxy for cash.ch. A scheduled GitHub Action fetches cash.ch and publishes one small JSON file per listing key to a `data` branch. The device reads it from `raw.githubusercontent.com`, which every board can reach over plain static-RSA HTTPS (the same handshake GitHub self-update and Yahoo use). The device does no ECDHE handshake, so it avoids the memory limits of the direct cash.ch path.
+The **GitHub** source is a serverless proxy for cash.ch. A scheduled GitHub Action fetches cash.ch and publishes one small JSON file per listing key to a `data` branch. The device reads it from `raw.githubusercontent.com`, which every board can reach over plain static-RSA HTTPS (the same handshake GitHub self-update uses). The device does no ECDHE handshake, so it avoids the memory limits of the direct cash.ch path.
 
 This repo does **not** run that publishing workflow. It ships the pieces as an example you set up in your own fork:
 

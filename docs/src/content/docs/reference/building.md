@@ -36,7 +36,9 @@ The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap,
 | `smalltv` | 46,404 B | baseline |
 | `smalltv_lean` | 38,744 B | 7,660 B |
 
-Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image.
+CI fails when the static RAM of an ESP8266 image leaves less than 34,304 bytes of that arena (`python3 tools/ci_checks.py ram`, which also runs after a local build of the three ESP8266 images).
+
+Since 3.5.0 the Home Assistant screen store (5,792 bytes) and the MQTT client with its 768-byte receive buffer are not static in either image. `haBoot()` (`src/features/ha/HaBoot.cpp`) takes them from the heap at boot, and only when a broker host is set, so a standard device with the host blank keeps that memory without the lean image. On the ESP8266 the screen store is given back while Home Assistant is neither the display mode nor ticked in the carousel, and taken again when it is (`haStoreSync()`); the MQTT client stays.
 
 Five more buffers come from the heap only while their feature is used, so a standard image with the feature switched off keeps that memory too:
 
@@ -48,7 +50,9 @@ Five more buffers come from the heap only while their feature is used, so a stan
 
 Both ESP8266 images keep Arduino_GFX's YCbCr lookup tables (6,804 bytes) in flash instead of DRAM. The library declares them as plain `static const` arrays, which the ESP8266 copies into DRAM, and its virtual `writeYCbCrPixels` keeps them although the firmware never calls it. `tools/patch_gfx_ycbcr.py`, a `pre:` script of the ESP8266 envs, patches the installed library before each build: the tables get `PROGMEM` and the function reads them with `pgm_read_word`. The script checks the hash of each file first and stops the build if the library is not the pinned 1.6.9, so a version bump needs the patch reviewed. CI checks that no table is left in DRAM (`python3 tools/ci_checks.py ycbcr`).
 
-The free heap decides whether the HTTPS fetches run at all. The radar (`features/radar/RadarClient.cpp`) and a cash.ch quote (`features/ticker/StockClient.cpp`) skip their fetch unless a 16,000-byte contiguous block is available, which is what the BearSSL handshake allocates. A Yahoo quote, like every TLS handshake from v3.13.0 (`src/TlsGate.h`), skips its fetch unless the free heap covers its receive buffer plus 15,700 bytes for the handshake and 5,120 bytes kept for the WiFi SDK, and the largest block holds 6,400 bytes. All of them skip without an error instead of crashing, so a device below the threshold shows an empty scope or a blank ticker. On a busy LAN, or over a weak link where retransmissions keep the WiFi queues full, the standard build can drop below both thresholds.
+The free heap decides whether the HTTPS fetches run at all. The radar (`features/radar/RadarClient.cpp`) and a cash.ch quote (`features/ticker/StockClient.cpp`) skip their fetch unless a 16,000-byte contiguous block is available, which is what the BearSSL handshake allocates. A Yahoo quote, like every TLS handshake from v3.13.0 (`src/TlsGate.h`), skips its fetch unless the free heap covers its receive buffer plus 17,000 bytes for the handshake and 5,120 bytes kept for the WiFi SDK, and the largest block holds 6,900 bytes. All of them skip without an error instead of crashing, so a device below the threshold shows an empty scope or a blank ticker. On a busy LAN, or over a weak link where retransmissions keep the WiFi queues full, the standard build can drop below both thresholds.
+
+A TLS connect that gets no answer after TCP connected (a route that drops the handshake) would cost about 1 KB for about 38 minutes each time: the ESP8266 core closes the connection instead of aborting it, and lwIP retransmits the unanswered handshake 12 times before it frees the connection. The firmware aborts such a connection itself (`src/TcpOrphans.h`), before every heap check of `src/TlsGate.h` and once a second.
 
 Read the current figures from `/api/status`: `heap` is free bytes and `maxblk` is the largest contiguous block.
 
@@ -67,6 +71,7 @@ The seven `WITH_*` flags in `src/config.h` each default to 1 and can be set to 0
 | `WITH_USAGE=0` | The Claude usage meter and its mascot | 768 B |
 | `WITH_NOTIFY=0` | Notification overlays | 824 B |
 | `WITH_RAIN=0` | The rain radar | not measured |
+| `WITH_CALENDAR=0` | The calendar screen | not measured |
 
 Each figure is one flag measured on its own against the standard build of its time. The `WITH_TICKER=0` and `WITH_NOTIFY=0` figures were measured again on 3.15.3 with the ticker's prices and the notification items on the heap (46,404 B standard build against 45,756 B and 45,576 B). `WITH_TICKER=0` was 3,360 B with the prices still static (49,344 B against 45,984 B), and `WITH_NOTIFY=0` was 1,044 B with the items still static (49,344 B against 48,300 B). The other figures date from 3.12.0 (48,288 B standard build) and were not measured again. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: on 3.12.0 the three flags of the lean image saved 7,232 B one by one, and lean saved 7,240 B (on 3.15.3 lean saves 7,660 B). The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
 
@@ -102,7 +107,7 @@ The manual firmware upload in the System tab is not affected.
 
 ## The smalltv_loader env
 
-`smalltv_loader` (source `src/loader.cpp`) builds a minimal ESP8266 image with only WiFi and a web OTA endpoint at `/update`. It exists for the two-step [SmallTV-ultra install](/smalltv-mod/getting-started/flashing/#smalltv-ultra-stock-updater-says-not-enough-space), where the stock Ultra layout rejects the full image. The loader fits that stock slot, and it uses this firmware's own 4m1m flash layout (`eagle.flash.4m1m.ld`), so its own `/update` slot is large enough for the full `smalltv-mod-firmware.bin`.
+`smalltv_loader` (source `src/loader.cpp`) builds a minimal ESP8266 image with only WiFi, a web OTA page at `/` (also at `/update`) and a fixed status screen. It exists for the two-step [SmallTV-ultra install](/smalltv-mod/getting-started/flashing/#smalltv-ultra-stock-updater-says-not-enough-space), where the stock Ultra layout rejects the full image. The loader fits that stock slot, and it uses this firmware's own 4m1m flash layout (`eagle.flash.4m1m.ld`), so its own `/update` slot is large enough for the full `smalltv-mod-firmware.bin`.
 
 ```bash
 pio run -e smalltv_loader

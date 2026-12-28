@@ -25,6 +25,7 @@ A board-specific limit is accepted only where the hardware cannot support the fe
 - State which boards the change ran on and which were only built. An untested board is fine, an unstated one is not
 - On the ESP8266, report free heap while the feature runs alongside the stock ticker's TLS fetch
 - CI fails any image left with less than 8 KB free in its app slot
+- CI fails an ESP8266 image whose static RAM leaves less than 34,304 B of the 80 KB DRAM
 
 ## ESP8266 memory and untrusted input
 
@@ -39,7 +40,7 @@ The ESP8266 runs a theme with about 7 KB of heap free when Home Assistant is on 
 
 - Match the layout and comment density of the surrounding code
 - Keep unrelated changes, such as a fix to settings storage, in their own pull request
-- `src/webui.html` is the source of the web UI. After editing it, run `python tools/gzip_webui.py` and commit the regenerated `src/webui.h` in the same commit
+- Edit `src/webui.html` or `src/rainmap.js`, run `python tools/gzip_webui.py` and commit the regenerated headers with the sources. For smaller headers, install the optional Zopfli package first with `python -m pip install -r tools/requirements.txt`. Without it the script uses standard gzip
 - A new setting gets a default in `Settings::setDefaults()` and appears in both `settingsToJson()` and `settingsApplyJson()`, so it survives the backup and restore in the System tab
 - A change to the theme format (manifest rules, limits, tokens, sources, the package or STI format, the renderer) updates `skills/smalltv-theme-clock/scripts/stheme.py` and its references in the same pull request. `tests/theme/test_skill_parity.py` checks the packer, validator and renderer against the firmware
 - Do not change `FW_VERSION` in `src/config.h`. The maintainer bumps it at release time
@@ -56,4 +57,4 @@ The ESP8266 runs a theme with about 7 KB of heap free when Home Assistant is on 
 
 ## License
 
-Contributions are released under the WTFPL, the same license as the rest of the repo.
+Contributions are accepted under the [PolyForm Noncommercial License 1.0.0](LICENSE), the same license as the rest of the repo. By opening a pull request you agree to license your contribution under it. A commercial license never covers your code without your written agreement.

@@ -3,7 +3,7 @@ title: Stock and crypto ticker
 description: Live prices, change and a sparkline for up to 8 rotating symbols.
 ---
 
-The ticker is the default mode. It shows one symbol at a time and rotates through your list on a timer.
+The ticker is the default mode. By default it shows one symbol at a time and rotates through your list on a timer.
 
 ## What it shows
 
@@ -20,6 +20,16 @@ The **Change & % basis** setting in the Ticker tab picks what the change measure
 *Chart timeframe* has three limits. It needs chart data: with fewer than 2 chart points, a webhook that sends no `spark` series or a failed chart fetch, the device shows the 1-day change until the data arrives. At the 1-day timeframe the reference is the session's first data point, so an overnight gap is not in the number. GitHub-source tickers chart the span set in the published JSON, so their change covers that span instead of the device timeframe.
 
 Non-USD currencies show as their ISO code, for example `CHF 79.73`, because the built-in bitmap font has no glyph for signs like the euro.
+
+## Multi-ticker dashboard
+
+Enable **Multi-ticker dashboard** in the Ticker tab to display up to six symbols per page. Seven or eight symbols rotate across two pages at the usual interval. The optional portfolio summary follows the last page.
+
+Each row shows a name (or symbol), price and percentage using the same change setting as the single-symbol view. Turn off **Name / symbol** to use symbols instead of custom names. Price, change, inverted colors and rotation dots follow your settings. Labels of up to four characters use the large font. Longer labels such as `BTC-USD`, `NESN.SW` and `EURUSD=X` use the small font and are clipped after nine characters.
+
+The dashboard omits the chart, timeframe label, change arrow, absolute change, per-symbol profit/loss line and time since the last update. Prices that do not fit can use `k`, `M`, `B` or `T` for thousands through trillions. Very small prices may show an upper bound such as `<0.01`.
+
+A pending quote shows `...`. A failed request shows `mem` for low memory or `ERR` for other errors until the first quote arrives. A red underline marks a cached price after a failed refresh.
 
 ## Symbols
 

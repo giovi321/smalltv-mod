@@ -8,6 +8,7 @@
 #include "Net.h"
 #include "HaScreens.h"
 #include "DebouncedSave.h"
+#include "IramHeap.h"
 
 // Defined in main.cpp — re-resolve effective brightness now (the same call the
 // web UI's /api/config handler makes after a save).
@@ -54,8 +55,17 @@ struct MqttHeap {
   char setTopic[112];     // smalltv/<hostname>/brightness/set
   char discTopic[128];    // homeassistant/number/smalltv_<hostname>_brightness/config
 
+  // Subscribed to screenSub on the current connection. It follows the screen
+  // store, which is given back while Home Assistant is not shown (HaBoot.h).
+  bool screensSubscribed = false;
+
   MqttHeap() : mqtt(tcp) {}
 };
+#if SMALLTV_IRAM_HEAP
+// The second heap is sized for the client and its buffer (IramHeap.h).
+static_assert(sizeof(MqttHeap) == IRAM_MQTT_BYTES, "update IRAM_MQTT_BYTES in IramHeap.h");
+static_assert(MQTT_MAX_PACKET_SIZE == IRAM_MQTT_BUF_BYTES, "update IRAM_MQTT_BUF_BYTES in IramHeap.h");
+#endif
 static MqttHeap* H = nullptr;
 // &H->mqtt, or null: mqttLoop(), mqttConnected() and mqttPublish() check it.
 static PubSubClient* g_mqtt = nullptr;
@@ -66,6 +76,16 @@ static uint32_t g_nextAttempt = 0;
 static int      g_pubBrightness = -1;   // last value sent to the state topic
 static bool     g_haOnline = false;     // HA announced a restart: re-announce
 static DebouncedSave g_save(MQTT_SAVE_DEBOUNCE_MS, MQTT_SAVE_RETRY_MS);   // brightness/set
+
+// The screen topic follows the store: subscribed while there is one, so the
+// broker sends its retained screens when the store comes back, and not
+// otherwise, so no screen is received only to be dropped. A call the client
+// refuses is made again at the next loop.
+static void followScreenStore() {
+  const bool want = haScreensHeld();
+  if (want == H->screensSubscribed) return;
+  if (want ? g_mqtt->subscribe(H->screenSub) : g_mqtt->unsubscribe(H->screenSub)) H->screensSubscribed = want;
+}
 
 static bool brokerChanged() {
   return H->connPort != S->ha.brokerPort
@@ -141,16 +161,25 @@ static void onMessage(char* topic, uint8_t* payload, unsigned int len) {
 
 bool mqttAlloc() {
   if (H) return true;
-  // The nothrow form: this core has no exceptions, and a plain `new` that
-  // fails panics.
-  H = new (std::nothrow) MqttHeap();
-  // PubSubClient's constructor takes its buffer with malloc and says nothing
-  // when that fails: the buffer size reads 0. Without the buffer every
-  // message would be dropped, so that counts as no memory.
-  if (H && !H->mqtt.getBufferSize()) {
-    delete H;
-    H = nullptr;
-  }
+  // On the ESP8266 the client and its receive buffer go to the second heap
+  // (IramHeap.h) when that has room for both: they are touched only when a
+  // message arrives or is sent, and about 1.5 KB then stay free in data RAM.
+  H = iramFirst(sizeof(MqttHeap) + MQTT_MAX_PACKET_SIZE, []() -> MqttHeap* {
+    // The nothrow form: this core has no exceptions, and a plain `new` that
+    // fails panics.
+    MqttHeap* h = new (std::nothrow) MqttHeap();
+    // PubSubClient's constructor takes its buffer with malloc and says nothing
+    // when that fails. 2.8.0 records the size even then, so getBufferSize()
+    // cannot tell; setBufferSize() returns whether a buffer is there. With one,
+    // asking again for the same size keeps it (realloc to the same size); with
+    // none, it is a second try at the malloc. Without the buffer every message
+    // would be dropped, so that counts as no memory.
+    if (h && !h->mqtt.setBufferSize(MQTT_MAX_PACKET_SIZE)) {
+      delete h;
+      h = nullptr;
+    }
+    return h;
+  });
   if (!H) return false;
   g_mqtt = &H->mqtt;
   g_mqtt->setCallback(onMessage);
@@ -216,6 +245,7 @@ void mqttLoop() {
   if (g_mqtt->connected()) {
     if (brokerChanged()) g_mqtt->disconnect();   // reconnect below, next tick
     else {
+      followScreenStore();
       g_mqtt->loop();
       // An HA restart ("online" on homeassistant/status) re-sends the
       // discovery config and forces a state republish.
@@ -265,7 +295,8 @@ void mqttLoop() {
   // Brightness entity: discovery config + current state, both retained.
   publishDiscovery();
   publishState();
-  g_mqtt->subscribe(H->screenSub);
+  H->screensSubscribed = false;   // a new connection has no subscription
+  followScreenStore();
   g_mqtt->subscribe(H->setTopic);
   g_mqtt->subscribe("homeassistant/status");
   g_mqtt->loop();

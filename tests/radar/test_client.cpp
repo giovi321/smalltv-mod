@@ -208,6 +208,26 @@ int main() {
   probeSupportsMfln() = true;
   s.radar.source = RADAR_SRC_ADSBLOL; radarInit(s); poll(s, feed("ac", local));
   assert(!radarError() && radarCount() == 1 && probeCalls() == probes + 1);
+  // #242: an https webhook is probed at its own host and port, not the feed's,
+  // and the two do not share a result.
+  s.radar.source = RADAR_SRC_WEBHOOK; s.radar.webhookUrl = "https://user:pw@radar.example.invalid:8443/api/aircraft";
+  probes = probeCalls(); requests = HTTPClient::requests;
+  poll(s, feed("aircraft", local));
+  assert(!radarError() && probeCalls() == probes + 1 && probedServer() == "radar.example.invalid:8443" && tlsRxUsed() == 512);
+  poll(s, feed("aircraft", local));
+  assert(!radarError() && probeCalls() == probes + 1);              // the result is kept
+  s.radar.webhookUrl = "https://radar.example.invalid/api?at=@x:1"; // same host, default port
+  poll(s, feed("aircraft", local));
+  assert(!radarError() && probeCalls() == probes + 2 && probedServer() == "radar.example.invalid:443");
+  // A webhook without MFLN gets the 4 KB buffer and is still polled; the feed,
+  // which has MFLN, is probed again and not held back by the webhook's answer.
+  probeSupportsMfln() = false; s.radar.webhookUrl = "https://other.example.invalid/api";
+  poll(s, feed("aircraft", local));
+  assert(!radarError() && tlsRxUsed() == 4096 && probedServer() == "other.example.invalid:443");
+  assert(HTTPClient::requests == requests + 4);
+  probeSupportsMfln() = true; s.radar.source = RADAR_SRC_ADSBFI;
+  poll(s, feed("ac", local));
+  assert(!radarError() && tlsRxUsed() == 512 && probedServer() == "opendata.adsb.fi:443");
   s.mode = MODE_STOCKS; radarInit(s);
   puts("radar streaming client: 100/500/5000-aircraft, nearest-last, metadata, framing, truncation, cache and heap tests passed");
 }

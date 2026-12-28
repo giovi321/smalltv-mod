@@ -69,7 +69,7 @@ int main() {
   const std::string idText = "reply(400, F(\"the package's ID does not match its file name\"));";
   CHECK(count(select, idText) == 1, "the 400 for the ID mismatch is not there exactly once");
   CHECK(before(select, "SelectVerdict::IdMismatch", idText), "the ID mismatch text is not tied to IdMismatch");
-  CHECK(select.find("reply(404, \"Theme not installed\");") != std::string::npos, "the 404 for a missing file is gone");
+  CHECK(select.find("reply(404, F(\"Theme not installed\"));") != std::string::npos, "the 404 for a missing file is gone");
 
   // Nothing changes before the three answers: the selection, the settings, the
   // pending save and the redraw all come after them.
@@ -98,7 +98,7 @@ int main() {
   CHECK(inspect.find("isMemoryError(") != std::string::npos, "inspectInstalledTheme() does not call isMemoryError()");
   const std::string del = body(catalog, "inline DeleteVerdict deleteVerdict(");
   CHECK(!del.empty(), "deleteVerdict() not found");
-  CHECK(del.find("inspectInstalledTheme(") != std::string::npos, "deleteVerdict() does not go through inspectInstalledTheme()");
+  CHECK(del.find("selectVerdict(") != std::string::npos, "deleteVerdict() does not use the same validation as select");
   CHECK(del.find("NoMemory") == std::string::npos && verdict.find("NoMemory") == std::string::npos, "a verdict tests the text by itself");
   // One place spells the test: isMemoryError() itself.
   CHECK(count(catalog, "find(\"NoMemory\")") == 1, "the NoMemory test is written %zu times in ThemeCatalog.h", count(catalog, "find(\"NoMemory\")"));

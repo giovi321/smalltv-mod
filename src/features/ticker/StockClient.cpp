@@ -29,7 +29,7 @@ static uint8_t  g_fetchIdx = 0;
 // The ticker is in use when it is the mode, or ticked in the carousel. A saved
 // mode that is not compiled in counts too: main.cpp's activeMode() runs the
 // first compiled mode, the ticker, for it. So does a carousel with no page
-// ticked: carouselNext() then stays on the first page, the ticker, and
+// ticked: it then stays on the first page, the ticker, and
 // activeMode() returns it.
 static bool stocksWanted(const Settings& s) {
   if (s.mode == MODE_STOCKS) return true;
@@ -191,27 +191,27 @@ static uint16_t cashRangeDays(const String& r) {
   return 400;                        // 2y/5y/max: everything available
 }
 
-static String buildCashUrl(const String& query) {
-  String url = F("https://" CASH_GQL_HOST CASH_GQL_PATH "?query=");
-  url += urlEncode(query.c_str());
-  return url;
-}
-
-static String buildCashQuoteUrl(const char* symbol) {
+// One GET per symbol: the quote, and in the same query the daily closes when
+// something on the device shows them: the chart, or the range-based change,
+// which needs the series' first point. Two requests would cost two TLS
+// handshakes (~1 s of blocking each on the ESP8266).
+static String buildCashUrl(const Settings& s, const char* symbol) {
   String q = F("query{quoteList(listingKeys:\"");
   q += symbol;
   q += F("\"){quoteList{edges{node{...on Instrument{"
-         "lval iNetVperprV perfPercentage mCur mShortName}}}}}}");
-  return buildCashUrl(q);
-}
-
-static String buildCashChartUrl(const Settings& s, const char* symbol) {
-  String q = F("query{integration{solid{chart(listingKey:\"");
-  q += symbol;
-  q += F("\" frequency:\"1d\" from:\"2020-01-01\" to:\"2100-01-01\" max:\"");
-  q += String(cashRangeDays(s.ticker.range));
-  q += F("\"){timeserie{prices{close}}}}}}");
-  return buildCashUrl(q);
+         "lval iNetVperprV perfPercentage mCur mShortName}}}}}");
+  if ((s.ticker.showChart || (s.ticker.changeOnRange && s.ticker.showChange)) &&
+      s.ticker.points >= 2) {
+    q += F("integration{solid{chart(listingKey:\"");
+    q += symbol;
+    q += F("\" frequency:\"1d\" from:\"2020-01-01\" to:\"2100-01-01\" max:\"");
+    q += String(cashRangeDays(s.ticker.range));
+    q += F("\"){timeserie{prices{close}}}}}");
+  }
+  q += F("}");
+  String url = F("https://" CASH_GQL_HOST CASH_GQL_PATH "?query=");
+  url += urlEncode(q.c_str());
+  return url;
 }
 
 // ---- URL builder: GitHub static quotes ------------------------------------
@@ -224,9 +224,9 @@ static String buildGithubUrl(const char* symbol) {
 }
 
 // ---- parse: custom webhook contract ---------------------------------------
-__attribute__((noinline)) static bool parseWebhook(const Settings& s, StockData& d, Stream& stream) {
-  // Filter so unexpected/large fields don't blow up the heap.
-  JsonDocument filter;
+// Split out of parseWebhook (#144): built and done before the parse starts, so
+// its frame is not on the loop stack under the TLS read.
+__attribute__((noinline)) static void webhookFilter(JsonDocument& filter) {
   filter["symbol"] = true;
   filter["name"] = true;
   filter["price"] = true;
@@ -236,12 +236,11 @@ __attribute__((noinline)) static bool parseWebhook(const Settings& s, StockData&
   filter["range"] = true;
   filter["ok"] = true;
   filter["spark"] = true;
+}
 
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(
-      doc, stream, DeserializationOption::Filter(filter));
-  if (err) return false;
-
+// Runs after the parse has returned (#144).
+__attribute__((noinline)) static bool webhookApply(const Settings& s, StockData& d,
+                                                   const JsonDocument& doc) {
   if (doc["ok"].is<bool>() && doc["ok"].as<bool>() == false) return false;
   if (!doc["price"].is<float>() && !doc["price"].is<int>()) return false;
 
@@ -285,11 +284,21 @@ __attribute__((noinline)) static bool parseWebhook(const Settings& s, StockData&
   return true;
 }
 
-// ---- parse: Yahoo Finance chart payload -----------------------------------
-__attribute__((noinline)) static bool parseYahoo(const Settings& s, StockData& d, Stream& stream) {
-  // Keep only the handful of fields we need; the full payload is large and the
-  // `meta` object alone has many nested members we don't care about.
+__attribute__((noinline)) static bool parseWebhook(const Settings& s, StockData& d, Stream& stream) {
+  // Filter so unexpected/large fields don't blow up the heap.
   JsonDocument filter;
+  webhookFilter(filter);
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(
+      doc, stream, DeserializationOption::Filter(filter));
+  if (err) return false;
+  return webhookApply(s, d, doc);
+}
+
+// ---- parse: Yahoo Finance chart payload -----------------------------------
+// Split out of parseYahoo (#144): built and done before the parse starts, so
+// its frame is not on the loop stack under the TLS read.
+__attribute__((noinline)) static void yahooFilter(JsonDocument& filter) {
   JsonObject fmeta = filter["chart"]["result"][0]["meta"].to<JsonObject>();
   fmeta["regularMarketPrice"] = true;
   fmeta["chartPreviousClose"] = true;
@@ -298,12 +307,11 @@ __attribute__((noinline)) static bool parseYahoo(const Settings& s, StockData& d
   fmeta["shortName"]          = true;
   fmeta["longName"]           = true;
   filter["chart"]["result"][0]["indicators"]["quote"][0]["close"] = true;
+}
 
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(
-      doc, stream, DeserializationOption::Filter(filter));
-  if (err) return false;
-
+// Runs after the parse has returned (#144).
+__attribute__((noinline)) static bool yahooApply(const Settings& s, StockData& d,
+                                                 const JsonDocument& doc) {
   JsonObjectConst res  = doc["chart"]["result"][0];
   JsonObjectConst meta = res["meta"];
   if (meta.isNull()) return false;                 // bad symbol => result null
@@ -379,12 +387,27 @@ __attribute__((noinline)) static bool parseYahoo(const Settings& s, StockData& d
   return true;
 }
 
-// ---- parse: cash.ch quote ---------------------------------------------------
-// {"data":{"quoteList":{"quoteList":{"edges":[{"node":{"lval":"1086.51",
-//  "iNetVperprV":"7.36","perfPercentage":"0.68","mCur":"USD",...}}]}}}}
-// Numeric fields arrive as JSON *strings*, so read them as text and atof().
-__attribute__((noinline)) static bool parseCashQuote(const Settings& s, StockData& d, Stream& stream) {
+__attribute__((noinline)) static bool parseYahoo(const Settings& s, StockData& d, Stream& stream) {
+  // Keep only the handful of fields we need; the full payload is large and the
+  // `meta` object alone has many nested members we don't care about.
   JsonDocument filter;
+  yahooFilter(filter);
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(
+      doc, stream, DeserializationOption::Filter(filter));
+  if (err) return false;
+  return yahooApply(s, d, doc);
+}
+
+// ---- parse: cash.ch quote and daily-close series ----------------------------
+// {"data":{"quoteList":{"quoteList":{"edges":[{"node":{"lval":"1086.51",
+//  "iNetVperprV":"7.36","perfPercentage":"0.68","mCur":"USD",...}}]}},
+//  "integration":{"solid":{"chart":{"timeserie":{"prices":
+//  [{"close":998.45},...]}}}}}}
+// The "integration" part is there only when the chart was asked for.
+// Split out of parseCash (#144): built and done before the parse starts, so
+// its frame is not on the loop stack under the TLS read.
+__attribute__((noinline)) static void cashFilter(JsonDocument& filter) {
   JsonObject node =
       filter["data"]["quoteList"]["quoteList"]["edges"][0]["node"].to<JsonObject>();
   node["lval"]           = true;   // last value (price)
@@ -392,12 +415,14 @@ __attribute__((noinline)) static bool parseCashQuote(const Settings& s, StockDat
   node["perfPercentage"] = true;   // day change in %
   node["mCur"]           = true;
   node["mShortName"]     = true;
+  filter["data"]["integration"]["solid"]["chart"]["timeserie"]["prices"][0]["close"] = true;
+}
 
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(
-      doc, stream, DeserializationOption::Filter(filter));
-  if (err) return false;
-
+// The quote's numeric fields arrive as JSON *strings*, so read them as text and
+// atof().
+// Runs after the parse has returned (#144).
+__attribute__((noinline)) static bool cashQuoteApply(const Settings& s, StockData& d,
+                                                     const JsonDocument& doc) {
   JsonObjectConst n = doc["data"]["quoteList"]["quoteList"]["edges"][0]["node"];
   const char* lval = n["lval"] | "";       // empty => unknown key / no fix yet
   if (!lval[0]) return false;
@@ -434,19 +459,12 @@ __attribute__((noinline)) static bool parseCashQuote(const Settings& s, StockDat
   return true;
 }
 
-// ---- parse: cash.ch daily-close series --------------------------------------
-// {"data":{"integration":{"solid":{"chart":{"timeserie":{"prices":
-//  [{"close":998.45},...]}}}}}} — closes are real JSON numbers here (unlike
-// the quote), oldest -> newest. Downsampling mirrors the Yahoo parser.
-__attribute__((noinline)) static bool parseCashChart(const Settings& s, StockData& d, Stream& stream) {
-  JsonDocument filter;
-  filter["data"]["integration"]["solid"]["chart"]["timeserie"]["prices"][0]["close"] = true;
-
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(
-      doc, stream, DeserializationOption::Filter(filter));
-  if (err) return false;
-
+// ---- cash.ch daily-close series ---------------------------------------------
+// Closes are real JSON numbers here (unlike the quote), oldest -> newest.
+// Downsampling mirrors the Yahoo parser.
+// Runs after the parse has returned (#144).
+__attribute__((noinline)) static bool cashChartApply(const Settings& s, StockData& d,
+                                                     const JsonDocument& doc) {
   JsonArrayConst prices =
       doc["data"]["integration"]["solid"]["chart"]["timeserie"]["prices"];
   if (prices.isNull()) return false;         // unknown key / empty series
@@ -484,21 +502,42 @@ __attribute__((noinline)) static bool parseCashChart(const Settings& s, StockDat
   return true;
 }
 
-// ---- one HTTP(S) GET + parse ----------------------------------------------
-enum ParseKind : uint8_t { PARSE_WEBHOOK, PARSE_YAHOO, PARSE_CASH_QUOTE, PARSE_CASH_CHART, PARSE_GITHUB };
+// Runs after the parse has returned (#144). The quote decides whether the fetch
+// worked. A missing or short series keeps the previous sparkline (stale chart
+// beats none).
+__attribute__((noinline)) static bool cashApply(const Settings& s, StockData& d,
+                                                const JsonDocument& doc) {
+  if (!cashQuoteApply(s, d, doc)) return false;
+  cashChartApply(s, d, doc);
+  return true;
+}
 
-// cash.ch is the only host we let negotiate ECDHE, and only the first handshake
-// pays for it: this session resumes the rest for ~23 h.
+__attribute__((noinline)) static bool parseCash(const Settings& s, StockData& d, Stream& stream) {
+  JsonDocument filter;
+  cashFilter(filter);
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(
+      doc, stream, DeserializationOption::Filter(filter));
+  if (err) return false;
+  return cashApply(s, d, doc);
+}
+
+// ---- one HTTP(S) GET + parse ----------------------------------------------
+enum ParseKind : uint8_t { PARSE_WEBHOOK, PARSE_YAHOO, PARSE_CASH, PARSE_GITHUB };
+
+// cash.ch and Yahoo negotiate ECDHE (Yahoo refuses every static-RSA suite
+// since December 2026, #239), and only the first handshake pays for it: the
+// session resumes the rest (cash.ch for ~23 h).
 static TlsSession g_cashSession;
-// cash.ch's ECDHE handshake needs this much in one block, on top of the TLS
-// gate (the check it had before the gate, kept).
-static const uint32_t CASH_LARGEST_BLOCK = 16000;
+// An ECDHE handshake needs this much in one block, on top of the TLS gate
+// (cash.ch's check from before the gate, kept).
+static const uint32_t ECDHE_LARGEST_BLOCK = 16000;
 // Yahoo keeps the session ID of the last handshake: later fetches resume
-// instead of repeating the RSA key exchange.
+// instead of repeating the key exchange.
 static TlsSession g_yahooSession;
 
-// Yahoo's receive buffer. Yahoo honours TLS max_fragment_length with the
-// static-RSA suites, so 512 B is enough (1.5 KB less heap per handshake than
+// Yahoo's receive buffer. Yahoo honours TLS max_fragment_length with ECDHE,
+// so 512 B is enough (1.5 KB less heap per handshake than
 // 2048). Probed like OtaUpdate.cpp's probeMfln(): a host that does not accept
 // 512 gets the old 2048. The ESP32 ignores the size.
 //  - A no is asked again up to three times in a row, since a probe also fails
@@ -551,21 +590,29 @@ static void yahooMflnFailed() {
   g_yahooProbes = 0;
   g_yahooSession = TlsSession();
 }
+// Failed connects in a row at 512 B (#254). A connect that times out (no
+// answer to the TCP SYN, or to the ClientHello on a path that blocks TLS)
+// says nothing about MFLN, but the core reports both with the code of any
+// failed connect; reset on the first, the probe went to the same dead
+// address and the next fetches asked the gate for 2,048 B. So only the third
+// in a row counts as an MFLN failure.
+static uint8_t g_yahooConnFails = 0;
 #endif
 
 static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, StockData& d) {
   bool https = url.startsWith("https://");
-  bool cash = (kind == PARSE_CASH_QUOTE || kind == PARSE_CASH_CHART);
+  bool cash = (kind == PARSE_CASH);
   d.lowHeap = false;
 
   std::unique_ptr<NetClient> client;
   uint16_t rx = 0;
   if (https) {
     // Per-source TLS shaping (ESP8266; the ESP32 ignores the hints):
-    //  - cash.ch: must do ECDHE. Keep it cheap — 512 B buffers (it honors MFLN)
-    //    and session resumption. The full cipher list (default) is left on.
-    //  - Yahoo / GitHub / webhook: forced to the cheap static-RSA suites, so
-    //    those handshakes stay as light as the old BASIC build.
+    //  - cash.ch and Yahoo: must do ECDHE (#239 for Yahoo). Keep it cheap: 512 B
+    //    buffers where the host honours MFLN, and session resumption. The full
+    //    cipher list (default) is left on. cash.ch's fetch needs a 16 KB block.
+    //  - GitHub / webhook: forced to the cheap static-RSA suites, so those
+    //    handshakes stay as light as the old BASIC build.
     // Every source passes the TLS gate first: total heap and largest block,
     // with room left for the Wi-Fi SDK (TlsGate.h). Short: skipped like any
     // failed fetch, retried on the backoff, and shown as "not enough memory
@@ -574,23 +621,28 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
       // The ECDHE math also needs a large CONTIGUOUS block, so a fragmented
       // heap skips the fetch instead of crashing inside the handshake.
       rx = 512;
-      if (!tlsHeapReady(rx, CASH_LARGEST_BLOCK)) { d.lowHeap = true; return false; }
+      if (!tlsHeapReady(rx, ECDHE_LARGEST_BLOCK)) { d.lowHeap = true; return false; }
       client.reset(platformMakeSecureClient(rx, &g_cashSession, 512, /*cheapCiphers=*/false));
     } else {
       // raw.githubusercontent.com sends a ~4 KB cert record and won't negotiate
       // MFLN, so it needs a bigger receive buffer than Yahoo's small records.
       rx = (kind == PARSE_GITHUB) ? GH_QUOTES_RXBUF
          : (kind == PARSE_YAHOO)  ? yahooRxGuess() : 2048;
-      if (!tlsHeapReady(rx)) { d.lowHeap = true; return false; }
-      if (kind == PARSE_YAHOO) {
+      const bool yahoo = (kind == PARSE_YAHOO);
+      // Yahoo's ECDHE handshake (an ECDSA certificate) is asked for the usual
+      // TLS block, not cash.ch's 16 KB: the standard image with a theme keeps
+      // about 13.8 KB at most, so 16 KB skipped every Yahoo fetch (#239).
+      const uint32_t block = TLS_LARGEST_BLOCK;
+      if (!tlsHeapReady(rx, block)) { d.lowHeap = true; return false; }
+      if (yahoo) {
         // The MFLN probe opens a connection of its own, so it runs only once
         // the gate has passed; a no means 2048, checked again.
         const uint16_t probed = yahooRxBuf();
-        if (probed > rx && !tlsHeapReady(probed)) { d.lowHeap = true; return false; }
+        if (probed > rx && !tlsHeapReady(probed, block)) { d.lowHeap = true; return false; }
         rx = probed;
       }
-      client.reset(platformMakeSecureClient(rx, (kind == PARSE_YAHOO) ? &g_yahooSession : nullptr,
-                                            512, /*cheapCiphers=*/true));
+      client.reset(platformMakeSecureClient(rx, yahoo ? &g_yahooSession : nullptr,
+                                            512, /*cheapCiphers=*/!yahoo));
     }
   } else {
     client.reset(new WiFiClient());
@@ -615,12 +667,20 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   }
 
   int code = http.GET();
-  if (code != HTTP_CODE_OK) {
+  // cash.ch answers 400 when one part of the query fails, with the other part
+  // still in the body: a failing chart must not take the price with it. The
+  // parse decides, and fails on a body without a quote.
+  if (code != HTTP_CODE_OK && !(cash && code >= 400)) {
 #if defined(SMALLTV_FAMILY_ESP8266)
-    // Any transport error at 512 B records (connect, or a read that hit a
-    // record too large for the buffer: -4, -5, -11 as in #140): Yahoo may have
-    // stopped offering MFLN. Costs at most one extra probe after a failure.
-    if (kind == PARSE_YAHOO && rx == 512 && code < 0) yahooMflnFailed();
+    // A transport error at 512 B records (a read that hit a record too large
+    // for the buffer: -4, -5, -11 as in #140): Yahoo may have stopped offering
+    // MFLN. Costs at most one extra probe after a failure. A failed connect
+    // (-1) counts only on the third in a row (#254).
+    if (kind == PARSE_YAHOO && rx == 512 && code < 0 &&
+        (code != HTTPC_ERROR_CONNECTION_FAILED || ++g_yahooConnFails >= 3)) {
+      g_yahooConnFails = 0;
+      yahooMflnFailed();
+    }
 #endif
     http.end();
     return false;
@@ -630,12 +690,14 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   // sat in this frame during the TLS connect above, the deepest path on the
   // loop stack. Called from here, they take that stack only after the
   // connect has returned.
+#if defined(SMALLTV_FAMILY_ESP8266)
+  if (kind == PARSE_YAHOO) g_yahooConnFails = 0;
+#endif
   bool ok;
   WaitingStream body(http.getStream(), s.httpTimeout);   // see WaitingStream.h
   switch (kind) {
     case PARSE_YAHOO:      ok = parseYahoo(s, d, body);     break;
-    case PARSE_CASH_QUOTE: ok = parseCashQuote(s, d, body); break;
-    case PARSE_CASH_CHART: ok = parseCashChart(s, d, body); break;
+    case PARSE_CASH:       ok = parseCash(s, d, body);      break;
     default:               ok = parseWebhook(s, d, body);   break;  // webhook + github: same JSON
   }
   http.end();
@@ -643,8 +705,8 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
 }
 
 // ---- fetch one symbol, one network request per call -----------------------
-// A symbol may need several requests (Yahoo mirror retry; cash.ch quote, its
-// retry, then the chart). Each is a separate step so only ONE TLS handshake
+// A symbol may need two requests (Yahoo mirror retry; cash.ch retry). Each is a
+// separate step so only ONE TLS handshake
 // runs per service() call: a full-BearSSL ECDHE handshake takes ~1 s on the
 // ESP8266, and chaining two or three in one loop() iteration starved the web
 // server and tripped the watchdog. g_fetchPhase tracks the step for g_fetchIdx.
@@ -666,25 +728,13 @@ static bool stepSymbol(const Settings& s, StockData& d) {
     return true;
   }
 
-  if (d.source == SRC_CASH) {
-    if (g_fetchPhase == 0) {            // quote: price + day change (~200 B)
-      if (fetchUrl(s, buildCashQuoteUrl(d.symbol), PARSE_CASH_QUOTE, d)) { g_fetchPhase = 2; return false; }
-      if (d.lowHeap) { d.error = true; return true; }   // gate skip: as for Yahoo above
-      g_fetchPhase = 1;                 // retry the quote next tick
+  if (d.source == SRC_CASH) {          // quote and chart in one request
+    if (fetchUrl(s, buildCashUrl(s, d.symbol), PARSE_CASH, d)) return true;
+    if (g_fetchPhase == 0 && !d.lowHeap) {   // gate skip: as for Yahoo above
+      g_fetchPhase = 1;                 // retry next tick
       return false;
     }
-    if (g_fetchPhase == 1) {
-      if (!fetchUrl(s, buildCashQuoteUrl(d.symbol), PARSE_CASH_QUOTE, d)) { d.error = true; return true; }
-      g_fetchPhase = 2;
-      return false;
-    }
-    // phase 2: sparkline series; its failure is non-fatal (stale chart beats
-    // none). Also fetched with the chart hidden when the range-based change
-    // needs the series' first point — but not when nothing on the device
-    // would show it (cash TLS requests are expensive on the ESP8266).
-    if ((s.ticker.showChart || (s.ticker.changeOnRange && s.ticker.showChange)) &&
-        s.ticker.points >= 2)
-      fetchUrl(s, buildCashChartUrl(s, d.symbol), PARSE_CASH_CHART, d);
+    d.error = true;
     return true;
   }
 

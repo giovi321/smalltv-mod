@@ -63,6 +63,10 @@ static inline PlatformReset platformResetInfo() {
 // extra args exist only so the shared ESP8266 call sites compile here too.
 struct DummySession {};
 using TlsSession = DummySession;
+// The longest a TLS handshake may take before the connect gives up. The core's
+// default is 120 s, all of it on the loop (#223). The ESP8266's BearSSL client
+// is bounded by the HTTP timeout and has no such setting.
+static const unsigned long TLS_HANDSHAKE_TIMEOUT_S = 15;
 static inline SecureClient* platformMakeSecureClient(uint16_t rxBuf,
                                                      TlsSession* session = nullptr,
                                                      uint16_t txBuf = 512,
@@ -70,6 +74,11 @@ static inline SecureClient* platformMakeSecureClient(uint16_t rxBuf,
   (void)rxBuf; (void)session; (void)txBuf; (void)cheapCiphers;
   SecureClient* sc = new SecureClient();
   sc->setInsecure();
+  // The core waits up to 120 s for a handshake by default, and the fetches run
+  // on the loop: a server reply lost during the handshake held the screen and
+  // the web server for two minutes (#223). A full ECDHE handshake takes a few
+  // seconds at most, also on the ESP32-C2.
+  sc->setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
   return sc;
 }
 static inline uint32_t platformMaxFreeBlock() { return ESP.getMaxAllocHeap(); }
@@ -125,9 +134,9 @@ using TlsSession = BearSSL::Session;
 //    the first handshake stores its params; later connects to the same server
 //    resume without the costly ECDHE/RSA math (cash.ch resumes for ~23 h).
 //  - cheapCiphers: offer ONLY the old static-RSA suites. Hosts that accept them
-//    (Yahoo, raw.githubusercontent.com) then skip ECDHE entirely, keeping those
-//    handshakes as light as the old BASIC build. Only cash.ch, which needs
-//    ECDHE, is left on the full (heavy) suite list.
+//    (raw.githubusercontent.com) then skip ECDHE entirely, keeping those
+//    handshakes as light as the old BASIC build. cash.ch and Yahoo, which need
+//    ECDHE (#239), are left on the full (heavy) suite list.
 // cash.ch honors MFLN so 512/512 keeps the whole TLS footprint small.
 static inline SecureClient* platformMakeSecureClient(uint16_t rxBuf,
                                                      TlsSession* session = nullptr,
@@ -164,8 +173,7 @@ void platformOnTimeSync(void (*cb)());
 // survives a normal restart, and also a power-on reset as long as the RTC
 // contents are still valid (a brief dip in power). It is kept until
 // platformCrashRecordClear() or until power is really lost; no flash is
-// written. The ESP32 targets keep no record: platformCrashRecordGet() returns
-// false.
+// written. The ESP32 targets keep only the records of the loop watch (below).
 // The fields are described at CrashSnapshot (CrashRecord.h).
 typedef CrashSnapshot PlatformCrashRecord;
 // Call once at boot, before anything can reset the chip again. On the ESP8266
@@ -182,3 +190,27 @@ void platformLows(uint16_t& heap, uint16_t& blk);
 #endif
 bool platformCrashRecordGet(PlatformCrashRecord& out);
 void platformCrashRecordClear();
+
+// ---- common: loop watch (LoopWatch.h) -------------------------------------
+// The stage loop() is in (LoopStage) and, in LOOP_STAGE_MODE, the MODE_* of
+// the running mode. Set at a few places in main.cpp, read when a crash record
+// is written. Two plain bytes: a store each, nothing else.
+extern volatile uint8_t g_loopStage, g_loopStageMode;
+static inline void platformLoopStage(uint8_t stage, uint8_t mode = 0) {
+  g_loopStage = stage;
+  g_loopStageMode = mode;
+}
+// Arm the watch at the end of setup(): from then on, when loop() has made no
+// pass for LOOP_STALL_MS, or the free heap has stayed under LOW_HEAP_FLOOR for
+// LOW_HEAP_MS, a timer writes a crash record ("Loop stalled" or "Low memory",
+// with the stage) and restarts. `busy` is asked from the timer, outside the
+// loop (on the ESP8266 while the loop yields, on the ESP32 from the esp_timer
+// task): it must only read flags. While it says true nothing is timed.
+// The ESP32 targets keep these two kinds of record, in memory that a software
+// restart leaves alone, so platformCrashRecordGet() returns them there too.
+void platformLoopWatchBegin(bool (*busy)());
+// Once per loop() pass, at its top.
+void platformLoopBeat();
+// A step of this pass that is bounded but may take up to `ms` by itself (the
+// rain tile download and decode): the watch waits that long plus LOOP_STALL_MS.
+void platformLoopExtend(uint32_t ms);

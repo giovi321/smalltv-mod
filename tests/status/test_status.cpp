@@ -433,6 +433,24 @@ int main() {
     { PieceWriter<128> out(s5); writeStatusCrash(out, h); out.flush(); }
     assert(s5.text == ",\"lastCrash\":{\"reason\":\"Hardware watchdog\",\"fw\":\"3.2.1\",\"exccause\":\"0x1c\","
                       "\"epc\":\"0x40201234\",\"addr\":\"0x00000000\",\"more\":2}");
+    {  // a stalled loop: no registers, the stage after the detail, the mode only in a mode's service()
+      CrashSnapshot w = {};
+      snap(w, "Loop stalled", "3.26.0");
+      w.uptimeKnown = true; w.uptimeS = 3600;
+      w.hasDetail = true; w.heap = 9000;
+      w.stage = LOOP_STAGE_MODE; w.stageMode = 7; w.more = 1;
+      StringSink sw;
+      { PieceWriter<5> out(sw); writeStatusCrash(out, w); out.flush(); }
+      assert(sw.text == ",\"lastCrash\":{\"reason\":\"Loop stalled\",\"fw\":\"3.26.0\",\"uptime\":3600,\"heap\":9000,"
+                        "\"trace\":[],\"stage\":\"mode\",\"mode\":7,\"more\":1}");
+      w.stage = LOOP_STAGE_WEB; w.hasDetail = false; w.more = 0;
+      StringSink sw2;
+      { PieceWriter<128> out(sw2); writeStatusCrash(out, w); out.flush(); }
+      assert(sw2.text == ",\"lastCrash\":{\"reason\":\"Loop stalled\",\"fw\":\"3.26.0\",\"uptime\":3600,\"stage\":\"web\"}");
+      // every stage has a name, an unknown one none (the key is left out)
+      for (uint8_t st = LOOP_STAGE_NET; st <= LOOP_STAGE_IDLE; st++) assert(statusStageJson(st) != nullptr);
+      assert(statusStageJson(LOOP_STAGE_NONE) == nullptr && statusStageJson(LOOP_STAGE_IDLE + 1) == nullptr);
+    }
     h.more = 1;   // the smallest non-zero count is written too
     StringSink s6;
     { PieceWriter<5> out(s6); writeStatusCrash(out, h); out.flush(); }
@@ -452,8 +470,10 @@ int main() {
     StringSink none;
     { PieceWriter<128> out(none); writeStatusFetch(out, 0, 0); out.flush(); }
     assert(none.text.empty());
-    const char* const lastNames[] = {"ok", "refused", "failed"};
-    for (uint8_t last = 1; last <= 3; ++last) {
+    // nolocation: a "location" source with no device location; noconsent: a "location" source
+    // of a theme the user has not allowed to send the location
+    const char* const lastNames[] = {"ok", "refused", "failed", "nolocation", "noconsent"};
+    for (uint8_t last = 1; last <= 5; ++last) {
       StringSink s;
       { PieceWriter<5> out(s); writeStatusFetch(out, 7, last); out.flush(); }
       assert(s.text == std::string(",\"fetchRefused\":7,\"fetchLast\":\"") + lastNames[last - 1] + "\"");
@@ -514,6 +534,14 @@ int main() {
     { PieceWriter<128> out(zero); writeStatusLows(out, 0, 0); out.flush(); }
     assert(zero.text == ",\"lowHeap\":0,\"lowBlk\":0");
   }
+  {  // Second heap (ESP8266 instruction RAM): left out on an image without one
+    StringSink none;
+    { PieceWriter<128> out(none); writeStatusIram(out, 0, 0); out.flush(); }
+    assert(none.text.empty());
+    StringSink some;
+    { PieceWriter<5> out(some); writeStatusIram(out, 12480, 11904); out.flush(); }
+    assert(some.text == ",\"iramHeap\":12480,\"iramBlk\":11904");
+  }
   {  // Upload reading: the heap and block at the start of the install's validation
     StringSink none;   // heap 0 = no upload since boot
     { PieceWriter<128> out(none); writeStatusUpload(out, 0, 0); out.flush(); }
@@ -571,9 +599,10 @@ int main() {
     const size_t load = fin.find("validateStaged(entry, error)");
     assert(rel != std::string::npos && heapAt != std::string::npos && blkAt != std::string::npos && load != std::string::npos);
     assert(rel < heapAt && heapAt < blkAt && blkAt < load);
-    assert(fin.find("package.load(") == std::string::npos);   // not inlined back into finishUpload()
+    assert(fin.find("package.load(") == std::string::npos && fin.find("package.validate(") == std::string::npos);   // not inlined back into finishUpload()
     assert(theme.find("__attribute__((noinline)) bool validateStaged(") != std::string::npos);
-    assert(body(theme, "__attribute__((noinline)) bool validateStaged(").find("package.load(theme, error)") != std::string::npos);
+    // The check of the staged package is Package::validate() (one layer at a time), no longer a load.
+    assert(body(theme, "__attribute__((noinline)) bool validateStaged(").find("package.validate(theme, error)") != std::string::npos);
     assert(fin.find("ESP.getFreeHeap()", heapAt + 1) == std::string::npos);   // one reading per install
     // Each value from its own source, held in 16 bits (the clamp keeps a large value from wrapping), ESP8266 only.
     assert(fin.find("#if defined(SMALLTV_ESP8266)\n  // The reading asked for on #130") != std::string::npos);

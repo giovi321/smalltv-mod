@@ -5,6 +5,8 @@
 #include <LittleFS.h>
 #include <new>
 #include <pgmspace.h>
+#include "Utf8Font.h"
+#include "IramHeap.h"
 
 static const char* HA_PATH = "/ha_screens.json";
 
@@ -22,41 +24,13 @@ static bool     g_dirty = false;        // renderer flag
 static bool     g_persistDue = false;   // a change is waiting out the debounce
 static uint32_t g_lastChange = 0;
 
-// ---------------------------------------------------------------------------
-// UTF-8 -> font byte. The built-in 6x8 font (GFX Library glcdfont) is plain
-// ASCII below 0x80 and CP437 above it, so the useful Latin-1 characters land
-// on single bytes. Table covers U+00A0..U+00FF (index = codepoint - 0xA0);
-// 0 means "no glyph" and the character is dropped, the previous behavior for
-// all non-ASCII. 3/4-byte UTF-8 characters never have a glyph.
-// ---------------------------------------------------------------------------
-static const uint8_t latin1ToFont[96] PROGMEM = {
-  0x20, 0xAD, 0x9B, 0x9C, 0x00, 0x9D, 0x00, 0x00,  // A0-A7: NBSP ¡ ¢ £ . ¥ . .
-  0x00, 0x00, 0xA6, 0xAE, 0xAA, 0x00, 0x00, 0x00,  // A8-AF: . . ª « ¬ . . .
-  0xF8, 0xF1, 0xFD, 0x00, 0x00, 0xE6, 0x00, 0xFA,  // B0-B7: ° ± ² . . µ . ·
-  0x00, 0x00, 0xA7, 0xAF, 0xAC, 0xAB, 0x00, 0xA8,  // B8-BF: . . º » ¼ ½ . ¿
-  0x00, 0x00, 0x00, 0x00, 0x8E, 0x8F, 0x92, 0x80,  // C0-C7: . . . . Ä Å Æ Ç
-  0x00, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  // C8-CF: . É . . . . . .
-  0x00, 0xA5, 0x00, 0x00, 0x00, 0x00, 0x99, 0x00,  // D0-D7: . Ñ . . . . Ö .
-  0x00, 0x00, 0x00, 0x00, 0x9A, 0x00, 0x00, 0xE1,  // D8-DF: . . . . Ü . . ß
-  0x85, 0xA0, 0x83, 0x00, 0x84, 0x86, 0x91, 0x87,  // E0-E7: à á â . ä å æ ç
-  0x8A, 0x82, 0x88, 0x89, 0x8D, 0xA1, 0x8C, 0x8B,  // E8-EF: è é ê ë ì í î ï
-  0x00, 0xA4, 0x95, 0xA2, 0x93, 0x00, 0x94, 0xF6,  // F0-F7: . ñ ò ó ô . ö ÷
-  0x00, 0x97, 0xA3, 0x96, 0x81, 0x00, 0x00, 0x98,  // F8-FF: . ù ú û ü . . ÿ
-};
-
-// Codepoint -> font byte, 0 if the font has no glyph for it.
-static uint8_t utf8FontByte(uint16_t cp) {
-  if (cp < 0xA0 || cp > 0xFF) return 0;
-  return pgm_read_byte(&latin1ToFont[cp - 0xA0]);
-}
-
-// Inverse: font byte -> codepoint, 0 if it came from no mapped character.
-// Used to re-encode stored text as UTF-8 when persisting screens.
-static uint16_t fontByteCp(uint8_t b) {
-  if (b < 0x80) return b;
-  for (uint16_t cp = 0xA0; cp <= 0xFF; cp++)
-    if (pgm_read_byte(&latin1ToFont[cp - 0xA0]) == b) return cp;
-  return 0;
+// Hex digit value, case-insensitive; -1 for anything else. Used by colours and
+// by the bitmap primitive, which carries its 1-bit pixels as a hex string.
+static int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -65,9 +39,14 @@ static uint16_t fontByteCp(uint8_t b) {
 // ---------------------------------------------------------------------------
 static bool parseColor(const char* s, uint16_t& out) {
   if (!s || s[0] != '#' || strlen(s) != 7) return false;
-  char* end = nullptr;
-  long v = strtol(s + 1, &end, 16);
-  if (!end || *end) return false;             // stopped short: non-hex digit
+  // Six hex digits one by one: strtol would also take white space, a sign
+  // and "0x", so "#-00001" would come out white.
+  long v = 0;
+  for (int i = 1; i < 7; i++) {
+    int d = hexVal(s[i]);
+    if (d < 0) return false;
+    v = (v << 4) | d;
+  }
   uint8_t r = (uint8_t)((v >> 16) & 0xFF);
   uint8_t g = (uint8_t)((v >> 8) & 0xFF);
   uint8_t b = (uint8_t)(v & 0xFF);
@@ -80,15 +59,6 @@ static void colorToStr(uint16_t c, char out[8]) {
            (unsigned)(((c >> 11) & 0x1F) << 3),
            (unsigned)(((c >> 5) & 0x3F) << 2),
            (unsigned)((c & 0x1F) << 3));
-}
-
-// Hex digit value, case-insensitive; -1 for anything else. Used by the bitmap
-// primitive, which carries its 1-bit pixels as a hex string on the wire.
-static int hexVal(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -131,27 +101,11 @@ static bool parsePrim(JsonObjectConst p, HaScreen& sc, HaPrim& out) {
     int s = p["s"] | 1;
     if (s < 1) return false;                    // scale is an int >= 1
     // UTF-8 in, font bytes out: printable ASCII passes through, Latin-1 maps
-    // to single CP437 bytes via latin1ToFont[], and anything without a glyph
+    // to single CP437 bytes (Utf8Font.h), and anything without a glyph
     // is dropped (the old behavior for all non-ASCII). The 64-char cap counts
     // the bytes stored AFTER translation, so "18.4°C" uses 6, not 7.
     char buf[HA_MAX_TEXT];
-    size_t n = 0;
-    for (size_t i = 0; v[i] && n < HA_MAX_TEXT - 1; ) {
-      uint8_t c = (uint8_t)v[i++];
-      if (c < 0x80) {
-        if (c >= 32 && c <= 126) buf[n++] = (char)c;
-      } else if ((c & 0xE0) == 0xC0 && (v[i] & 0xC0) == 0x80) {
-        uint16_t cp = ((uint16_t)(c & 0x1F) << 6) | ((uint8_t)v[i++] & 0x3F);
-        uint8_t b = utf8FontByte(cp);
-        if (b) buf[n++] = (char)b;
-      } else if ((c & 0xF0) == 0xE0 && (v[i] & 0xC0) == 0x80 && (v[i + 1] & 0xC0) == 0x80) {
-        i += 2;                                 // 3-byte char: no font glyph
-      } else if ((c & 0xF8) == 0xF0 && (v[i] & 0xC0) == 0x80 &&
-                 (v[i + 1] & 0xC0) == 0x80 && (v[i + 2] & 0xC0) == 0x80) {
-        i += 3;                                 // 4-byte char: no font glyph
-      }
-      // Anything else (lone continuation, truncated sequence) is dropped.
-    }
+    size_t n = utf8ToFont(v, buf, sizeof buf);
     if (sc.textUsed + n + 1 > sizeof(sc.text)) return false;  // pool full: skip
     out.type  = HA_P_TEXT;
     out.aux   = (uint8_t)constrain(s, 1, 10);
@@ -472,11 +426,23 @@ void haScreensReload() {
   g_dirty = true;
 }
 
+#if defined(SMALLTV_ESP8266)
+// The second heap is sized for this block (IramHeap.h): the store must not
+// outgrow it unnoticed. Fixed-width fields, so the host tests check it too.
+static_assert(sizeof(HaScreen) * HA_MAX_SCREENS == IRAM_HA_STORE_BYTES,
+              "update IRAM_HA_STORE_BYTES in IramHeap.h");
+#endif
+
 bool haScreensAlloc() {
   if (g_screens) return true;
   // The nothrow form: this core has no exceptions, and a plain `new` that
-  // fails panics. A failure comes back as null instead.
-  g_screens = new (std::nothrow) HaScreen[HA_MAX_SCREENS];
+  // fails panics. A failure comes back as null instead. On the ESP8266 the
+  // block goes to the second heap (IramHeap.h) when that has room: the store
+  // is written when a screen arrives and read when one is drawn, a few times
+  // a second at most, and its 5.8 KB then stay free in data RAM for a TLS
+  // handshake whether or not Home Assistant is on screen.
+  g_screens = iramFirst(sizeof(HaScreen) * HA_MAX_SCREENS,
+                        [] { return new (std::nothrow) HaScreen[HA_MAX_SCREENS]; });
   return g_screens != nullptr;
 }
 
@@ -486,6 +452,15 @@ void haScreensFree() {
   g_count = 0;
   g_loaded = false;
   g_dirty = false;
+  g_persistDue = false;   // nothing left to write: a write now would empty the file
+}
+
+bool haScreensHeld() { return g_screens != nullptr; }
+
+void haScreensRelease() {
+  if (!g_screens) return;
+  if (g_persistDue) { g_persistDue = false; persistNow(); }   // don't lose a pending change
+  haScreensFree();
 }
 
 void haScreensBegin() {

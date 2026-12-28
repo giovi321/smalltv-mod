@@ -109,6 +109,7 @@ void exercise(Package& package, const Theme& theme, Rng& rng) {
   }
   Engine engine;
   engine.setTheme(theme, 0);
+  if (!theme.fonts.empty() && theme.fonts[0].sparse) engine.setLanguage(kRussian);
   std::vector<ThemeValue> values;
   static const char* const junk[] = {"", "0", "-1", "-2147483648", "2147483647", "4294967296", "99999999999999999999", "1e308", "-1e308", "nan", "abc", "\xff\xfe"};
   for (const auto& source : theme.data)
@@ -136,12 +137,57 @@ void fuzzPackage(const Bytes& input, uint64_t seed) {
   Package package(source);
   Theme theme;
   std::string error;
-  if (package.load(theme, error)) {
+  const bool loaded = package.load(theme, error);
+  if (loaded) {
     ++accepted[0];
     exercise(package, theme, rng);
   }
+  // validate() (install, select and the theme list) says what load() says, with the same text. Not when reads fail
+  // part-way: the failing read lands in another step of each, and the two are not meant to agree on which.
+  if (source.failAfter == 0xffffffffu) {
+    source.reads = 0;
+    Package checked(source);
+    ThemeSummary summary;
+    std::string checkError;
+    if (checked.validate(summary, checkError) != loaded) abort();
+    if (loaded ? summary.id != theme.id || summary.name != theme.name || summary.spec != theme.spec : checkError != error) abort();
+  }
   source.reads = 0;
-  inspectInstalledTheme(source, rng.chance(2) ? theme.id : "pixel-room");
+  const std::string id = rng.chance(2) ? theme.id : "pixel-room";
+  const InstalledTheme inspected = inspectInstalledTheme(source, id);
+  // The grant of the consent for the location (grantVerdict()) reads the package as the list does: the same
+  // package, the same reads, and its verdict follows from what the inspection found, for the hosts the page showed
+  // and for others. Whatever the package holds, it keeps what the index line needs and nothing for a refused check.
+  for (const std::string& shown : {inspected.hosts, std::string("other.example")}) {
+    source.reads = 0;
+    ListedTheme found;
+    const GrantVerdict verdict = grantVerdict(source, id.c_str(), shown.c_str(), found);
+    GrantVerdict expected = GrantVerdict::Ok;
+    if (inspected.unchecked) expected = GrantVerdict::MemoryError;
+    else if (!inspected.valid) expected = GrantVerdict::Invalid;
+    else if (inspected.hosts.empty()) expected = GrantVerdict::NoLocation;
+    else if (shown != inspected.hosts) expected = GrantVerdict::HostsChanged;
+    if (verdict != expected) abort();
+    if (verdict == GrantVerdict::Ok) {
+      if (!found.valid || found.bytes != inspected.bytes || std::string(found.name()) != inspected.name || std::string(found.hosts()) != inspected.hosts) abort();
+    } else if (found.valid || *found.hosts()) {
+      abort();
+    }
+  }
+  // The list's own check (inspectListed(): the summary on the heap, the answer put into the listed row) says what
+  // inspectInstalledTheme() says, field by field, whatever the package holds.
+  {
+    source.reads = 0;
+    ListedTheme row;
+    row.set(id.c_str(), id.c_str(), "", "", "");
+    row.bytes = 31;
+    const bool ok = inspectListed(source, row);
+    if (ok != inspected.valid || row.valid != inspected.valid || row.bytes != 31 || row.consent) abort();
+    if (std::string(row.id()) != id || std::string(row.name()) != inspected.name || std::string(row.author()) != inspected.author ||
+        std::string(row.version()) != inspected.version || std::string(row.error()) != inspected.error || std::string(row.hosts()) != inspected.hosts)
+      abort();
+    if (isMemoryError(row.error()) != inspected.unchecked) abort();
+  }
 }
 
 struct NoAssets : Assets {
@@ -660,7 +706,7 @@ Bytes mutateFontPackage(const Bytes& seed, Rng& rng) {
   for (auto& r : records) {
     if (r.path.compare(0, 6, "fonts/") || r.payload.size() < 12) continue;
     for (unsigned n = 1 + rng.below(3); n; --n) {
-      const size_t head = std::min<size_t>(r.payload.size(), 12 + 8 * uint8_t(r.payload[7]));
+      const size_t head = std::min<size_t>(r.payload.size(), 12 + 8 * uint8_t(r.payload[7]) + 10 * uint8_t(r.payload[9]));
       const size_t at = rng.chance(4) ? rng.below(r.payload.size()) : rng.below(head);
       static const int widths[] = {1, 1, 2};
       putLe(r.payload, at, extremes[rng.below(extremeCount)], widths[rng.below(3)]);
@@ -735,6 +781,14 @@ Bytes smallPackage() {
   return joinPackage(records);
 }
 
+// A spec 2 package with two data sources that send the device location, to two hosts: the seed for which the
+// grant's verdict is Ok (the others have no such source), so that the check of what it keeps runs.
+Bytes locationPackage() {
+  std::vector<Record> records;
+  records.push_back({"theme.json", R"({"spec":2,"theme":{"id":"seed","name":"Seed","author":"Me","version":"1"},"display":{"width":240,"height":240,"background":"#000000"},"data":[{"id":"w","url":"http://a.example/f?q={lat}","interval":300,"location":true,"fields":[{"id":"temp","path":"t"}]},{"id":"x","url":"http://b.example/f?q={lon}","interval":300,"location":true,"fields":[{"id":"temp","path":"t"}]}],"layers":[{"id":"t00","type":"text","x":8,"y":8,"anchor":"top-left","value":"{w.temp}","size":16,"color":"#101010"}]})"});
+  return joinPackage(records);
+}
+
 // A spec 2 package that shows one image, for the STI2 files in tests/theme/sti.
 Bytes imagePackage(const Bytes& image) {
   std::vector<Record> records;
@@ -806,6 +860,7 @@ int main(int argc, char** argv) {
 
   std::vector<Bytes> corpus[TargetCount];
   corpus[PackageTarget].push_back(smallPackage());
+  corpus[PackageTarget].push_back(locationPackage());
   Bytes data;
   for (const auto& p : listDir(root + "/examples/themes")) {
     if (p.size() > 7 && p.compare(p.size() - 7, 7, ".stheme") == 0 && readFile(p, data)) corpus[PackageTarget].push_back(data);
@@ -822,6 +877,8 @@ int main(int argc, char** argv) {
     for (const auto& p : listDir(root + "/examples/themes"))
       if (p.find("bebas") != std::string::npos && p.size() > 7 && p.compare(p.size() - 7, 7, ".stheme") == 0 && readFile(p, data))
         corpus[FontTarget].push_back(data);
+    if (readFile(root + "/tests/fuzz/corpus/font/stf2.stheme", data))
+      corpus[FontTarget].push_back(data);
     for (int i = 0; i < 6; ++i) corpus[FontTarget].push_back(fontPackage(seeds));
   }
   // Manifests that reach parser branches the bundled themes do not (`show`, `decimals`, `bind.frame`).

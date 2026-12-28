@@ -2,6 +2,7 @@
 #include "config.h"
 #if WITH_THEME
 #include "Mode.h"
+#include "ThemeConsent.h"
 #include "ThemePackage.h"
 #include "ThemeData.h"
 #include "ThemeMargin.h"
@@ -33,6 +34,7 @@ class ThemeMode : public DisplayMode {
   void service(const Settings&) override;
   void invalidate(const Settings&) override;
   void wake(const Settings&) override {
+    ticking_ = false;  // leave time spent in other modes out of the rotation
     engine_.invalidate();
     messageDrawn_ = false;
   }
@@ -45,6 +47,27 @@ class ThemeMode : public DisplayMode {
   // largest-request limit) with some slack.
   static constexpr uint32_t ParseFreeHeap = 6144;
   static constexpr uint32_t ParseLargestBlock = 1536;
+  // What the web handlers that only check a package (install, select, the
+  // theme list and the grant of the device location: Package::validate()) need,
+  // below which they answer 503 and change nothing. Not the numbers above: validate() keeps one layer at a
+  // time, and the load needs up to 3.3 times as much (the 40 x 128 package:
+  // 12,416 B against 3,712 B), so those would refuse a package that the check
+  // reads. The free heap is the largest need of the four routes among the
+  // bundled themes, the 26 x 128, 32 x 65 and 40 x 128 packages, the made-up
+  // ones and those with location sources (3,952 B, the grant on the 36 show
+  // rules in 9 layers: the 3,824 B of validate() and the 128 B of the summary
+  // the grant keeps on the heap; the others need what validate() needs; host
+  // count, the ESP8266's charge for a block) plus 1 KB for what the network
+  // code may claim meanwhile, as ParseFreeHeap allows; rounded up to 5,120 B
+  // (144 B over). The longest hosts, 4 x 96 B, peak at 3,472 B in the grant. The largest
+  // block is the largest block the check asks for (1,024 B) plus 512 B.
+  // tests/theme/test_validate_heap.cpp holds both to those peaks and
+  // tests/theme/test_validate_floor.cpp holds the handlers to the numbers.
+  // Packages the format allows but no theme needs (256 files of their own,
+  // or 4 sources of 8 fields with long paths) need up to 9.6 KB: the check
+  // answers them with its own memory error, as before.
+  static constexpr uint32_t ValidateFreeHeap = 5120;
+  static constexpr uint32_t ValidateLargestBlock = 1536;
   // Frees the loaded theme when the heap is short of what a web request needs,
   // so the request does not run out of memory next to it; on the ESP8266 a
   // theme and a second package parse do not fit together (issue #30). With
@@ -61,8 +84,11 @@ class ThemeMode : public DisplayMode {
   // (SettingsTransaction.h; 1,060 B on the ESP8266, 1,280 B allowed here).
   // On the ESP8266 with a theme running that is not free, so the theme is
   // released; on the ESP32 boards it always is, and the theme stays.
-  static constexpr uint32_t RequestFreeHeap = 8192 + 1280;
-  static constexpr uint32_t RequestLargestBlock = 3072;
+  // Reserve four rounded-up copies of the largest rotation list for
+  // the request, parsed JSON, transaction snapshot and save document.
+  static constexpr uint32_t ListBudget = 800;  // 783 characters, terminator and allocator overhead
+  static constexpr uint32_t RequestFreeHeap = 8192 + 1280 + 4 * ListBudget;
+  static constexpr uint32_t RequestLargestBlock = 3072 + ListBudget;
   void freeForRequest() override { release(RequestFreeHeap, RequestLargestBlock); }
   // The refusal for lack of memory (ThemeMargin.h), "" when there is none. It
   // lives in RAM only: not in the settings, and it survives unload() because
@@ -81,11 +107,21 @@ class ThemeMode : public DisplayMode {
   // An install or delete of the theme `id` lets it try again: its pass is
   // forgotten, and the refusal is cleared if it was that theme's. Any other
   // theme's refusal and pass stay (installing an unrelated theme must not turn
-  // the running theme's next reload into a first load).
+  // the running theme's next reload into a first load). The user's switch for the
+  // device location is that theme's too: a package that is installed or removed
+  // is a new one, and asks again.
   void forgetRefusal(const char* id) {
     passedTheme_.forget(id);
+    const int slot = faceIndex(id, strlen(id));
+    if (slot >= 0) faces_[slot] = Face();
     if (refusedId_ == id) { refusal_ = ""; refusedId_ = ""; }
+    locationConsent_.set(id, false);
   }
+  // The theme IDs the user has allowed to send the device location (ThemeConsent.h). A
+  // "location" data source is fetched only for a theme in this set; refreshData() asks it each time
+  // such a source is due, and looks again every 5 s at one it skipped, so a change counts within
+  // seconds.
+  smalltv::LocationConsent& locationConsent() { return locationConsent_; }
   // A new select of `id`: whatever refusal is shown goes (the selection moved
   // on), and the picked theme's next load is a first load.
   void clearRefusal(const char* id) {
@@ -99,7 +135,7 @@ class ThemeMode : public DisplayMode {
   // runs, so the web UI words this text apart from a refusal (webui.html,
   // themeNote); it matches on this exact text.
   void saveFailed() {
-    refusal_ = "could not save the selected theme";
+    refusal_ = F("could not save the selected theme");
     refusedId_ = "";
   }
   // The select request picked this theme but did not save the setting: it is
@@ -123,7 +159,36 @@ class ThemeMode : public DisplayMode {
 #endif
  private:
   void unload();
-  void refreshData();
+  void showLoadError();
+  bool prepareRotation(const ThemeRotation& rotation, uint16_t slot);
+  static constexpr uint16_t NoSlot = UINT16_MAX;
+  uint16_t clockSlot_ = NoSlot;
+  uint32_t lastTick_ = 0, visibleMs_ = 0;
+  // One bounded entry per selected ID. Keep deadlines, never a second
+  // engine, package or set of user data. No table when rotation is off.
+  struct Face {
+    uint32_t due[smalltv::MaxDataSources] = {};
+    uint8_t tries[smalltv::MaxDataSources] = {};
+    bool passed = false;
+  };
+  String order_;
+  std::unique_ptr<Face[]> faces_;
+  int faceIndex(const char* id, size_t length) const {
+    const char* p = order_.c_str();
+    for (int i = 0; *p; ++i) {
+      size_t n = strcspn(p, ",");
+      if (n == length && !memcmp(p, id, n)) return i;
+      p += n + (p[n] != 0);
+    }
+    return -1;
+  }
+  bool setOrder(const String& ids);
+  uint8_t face_ = 0, faceCount_ = 0;
+  uint16_t seconds_ = 0;
+  bool synced_ = false;
+  uint8_t failures_ = 0, memoryWaits_ = 0;
+  bool rotating_ = false, ticking_ = false, backingOff_ = false;
+  void refreshData(const Settings& s);
   void acceptSelection(const Settings& s);
   void dropPackage();   // what release() frees: the package, the file and the engine's theme
 #if defined(SMALLTV_FAMILY_ESP8266)
@@ -134,6 +199,7 @@ class ThemeMode : public DisplayMode {
   bool fetchWatched_ = false;   // the first fetched values of this load restarted the watch
   bool refusalPending_ = false;   // a refusal waits for applyRefusal()
 #endif
+  smalltv::LocationConsent locationConsent_;
   smalltv::PendingSelection pending_;
   // Which theme passed its memory check since the boot: a refusal of its
   // reload leaves the settings alone (ThemeRefusal.h). Survives unload().
@@ -151,7 +217,6 @@ class ThemeMode : public DisplayMode {
   std::vector<uint32_t> dataNextMs_;
   // Per source: 0 = never started, else 1 + failures in a row (fetchWaitMs).
   std::vector<uint8_t> dataTries_;
-  std::vector<smalltv::ThemeValue> dataValues_;
   smalltv::DataRequests dataRequests_;
   smalltv::DataAges dataAges_;
   size_t dataCursor_ = 0;

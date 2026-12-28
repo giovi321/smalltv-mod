@@ -1,3 +1,5 @@
+import contextlib
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -163,6 +165,30 @@ class FontTests(unittest.TestCase):
         (root/'fonts/f.ttf').write_bytes(FONT)
         if settings is not None:
             (root/'fonts/f.json').write_text(json.dumps(settings))
+
+    def test_sparse_font(self):
+        # Synthetic glyphs keep the fixture independent of installed fonts.
+        font = truetype([b'', simple(SQUARE), simple(DASH)],
+                        {ord(c): 1 for c in '-Янв一'}, [500, 600, 500])
+        stf = font_tool.compile_font(font, 10, '一нЯвЯ')
+        self.assertEqual(stf[:12], b'STF2' + bytes([8, 8, 32, 95, 45, 4, 0, 0]))
+        self.assertEqual([struct.unpack_from('<H', stf, 772+i*10)[0] for i in range(4)],
+                         sorted(map(ord, 'Янв一')))
+        for chars in ('😀', chr(0xd800), chr(127), ''.join(map(chr, range(256, 385)))):
+            with self.assertRaises(ValueError):
+                font_tool.compile_font(font, 10, chars)
+        with self.assertRaises(ValueError):
+            font_tool.compile_font(font, 10, 'Я', fallback='Я')
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.theme(root, 2, {'file': 'f.ttf', 'size': 10, 'glyphs': '一нЯвЯ'}, '{MON}')
+            (root/'fonts/f.ttf').write_bytes(font)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                package = pack.build(root)
+            self.assertIn(stf, package)
+            self.assertIn('requires firmware with STF2 support', stderr.getvalue())
+            self.assertIn('v3.20.0 and earlier', stderr.getvalue())
 
     def test_package(self):
         with tempfile.TemporaryDirectory() as d:

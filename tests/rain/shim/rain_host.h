@@ -15,6 +15,8 @@
 extern uint32_t g_fakeMillis;   // the test drives the clock
 inline uint32_t millis() { return g_fakeMillis; }
 inline void delay(uint32_t ms) { g_fakeMillis += ms; }
+// The loop watch (Platform.cpp on the device) has nothing to watch here.
+inline void platformLoopExtend(uint32_t) {}
 
 // ArduinoJson reads an Arduino Stream as on the device, through readBytes()
 // (ARDUINOJSON_ENABLE_ARDUINO_STREAM=1 in the builds that use this shim: its

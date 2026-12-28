@@ -35,4 +35,4 @@ With a `stock-backup.bin` from before your first flash, you can always return th
 
 ## License
 
-[WTFPL](https://github.com/giovi321/smalltv-mod/blob/main/LICENSE). Do What The F*ck You Want To Public License.
+[PolyForm Noncommercial 1.0.0](https://github.com/giovi321/smalltv-mod/blob/main/LICENSE), from release v3.20.0: free for personal use, hobby projects, learning, research and non-profit organisations; commercial use needs a separate license. Releases up to and including v3.19.1 stay under the WTFPL. See the [License section of the README](https://github.com/giovi321/smalltv-mod#license).

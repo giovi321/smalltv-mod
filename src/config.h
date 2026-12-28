@@ -13,7 +13,15 @@
 // Firmware identity
 // ---------------------------------------------------------------------------
 #define FW_NAME     "smalltv-mod"
-#define FW_VERSION  "3.17.0"
+#define FW_VERSION  "3.27.1"
+// The standard ESP8266 image has limited flash headroom.
+#ifndef WITH_MINER
+#if defined(SMALLTV_LEAN) || defined(SMALLTV_FAMILY_ESP32)
+#define WITH_MINER 1
+#else
+#define WITH_MINER 0
+#endif
+#endif
 
 // Project / update references (shown in the web UI; used by the GitHub self-update)
 #define REPO_URL      "https://github.com/giovi321/smalltv-mod"
@@ -149,6 +157,8 @@
 #define MODE_THEME     6             // declarative installed clock faces
 #define MODE_HA        5             // Home Assistant screens pushed over MQTT
 #define MODE_RAIN      7             // live rain radar (RainViewer)
+#define MODE_MINER     9             // local AxeOS miner statistics and block alerts
+#define MODE_CALENDAR  8             // next events of an iCalendar feed or webhook
 #define DEFAULT_MODE MODE_STOCKS
 #define DEFAULT_CAROUSEL_SEC 30      // per-mode dwell in carousel
 
@@ -282,6 +292,9 @@
 #ifndef WITH_RAIN
 #define WITH_RAIN 1
 #endif
+#ifndef WITH_CALENDAR
+#define WITH_CALENDAR 1
+#endif
 
 // Claude usage mode: once data stops arriving for this long (PC asleep, daemon
 // stopped, network down) the screen switches from the stats to the idle mascot
@@ -316,15 +329,15 @@
 #define YAHOO_CHART_PATH  "/v8/finance/chart/"
 #define YAHOO_USER_AGENT  "Mozilla/5.0 (SmallTV)"
 
-// cash.ch public GraphQL endpoint. The device sends two small hand-written
-// GraphQL queries per symbol as plain GETs (?query=...): a ~200 B quote and a
-// slim daily-close series for the sparkline. No API key, no cookies, no
+// cash.ch public GraphQL endpoint. The device sends one small hand-written
+// GraphQL query per symbol as a plain GET (?query=...): the quote and, for the
+// sparkline, a slim daily-close series. No API key, no cookies, no
 // required headers. The symbol is the cash.ch listing key
 // `valor-marketId-currencyId` (see the docs for how to find it).
 // cash.ch's CDN requires ECDHE. The ESP32 targets (mbedTLS) do this easily. The
 // ESP8266 (BearSSL) can too, but the handshake is memory-tight, so the cash
-// path is shaped to fit: only cash.ch is offered ECDHE (Yahoo and the GitHub
-// source are pinned to the cheap static-RSA suites), the connection uses 512 B
+// path is shaped to fit: only cash.ch and Yahoo are offered ECDHE (the GitHub
+// source is pinned to the cheap static-RSA suites), the connection uses 512 B
 // buffers + TLS session resumption, and StockClient skips a fetch unless a
 // large enough contiguous heap block is free. The GitHub source below is a
 // zero-crash fallback if a device ever proves too tight for the direct path.
@@ -332,7 +345,7 @@
 // GitHub source (SRC_GHUB): static quote JSON published to a git repo's `data`
 // branch and read from raw.githubusercontent.com, which — unlike cash.ch —
 // still accepts the ESP8266's static-RSA handshake (the same one GitHub
-// self-update and Yahoo use). The file is the same JSON the webhook parser
+// self-update uses; Yahoo stopped accepting it in December 2026, #239). The file is the same JSON the webhook parser
 // accepts, and the symbol is the cash.ch listing key. You publish the files
 // yourself from a fork: .github/scripts/fetch-quotes.mjs + quotes-config.json
 // are the example fetcher and symbol list, and the docs
@@ -491,6 +504,39 @@
 #define DEFAULT_RAIN_RANGE_KM  50
 #define DEFAULT_RAIN_POLL_SEC  900
 #define DEFAULT_RAIN_ANIM_SEC  8
+
+// Calendar (MODE_CALENDAR)
+//   The next events of an iCalendar feed (the "secret address in iCal format"
+//   of Google Calendar, a public iCloud calendar, Nextcloud...) or of a JSON
+//   webhook. The feed is read as it streams (IcsParser.h): it is never held,
+//   whatever its size, and the screen and web server stay live meanwhile
+//   (at most CAL_READ_PER_STEP bytes per loop tick).
+//   An HTTPS feed needs a TLS receive buffer of a full record (16 KB: Google
+//   and iCloud do not negotiate a smaller one), out of reach of the ESP8266
+//   heap: there it goes through a plain-HTTP relay (tools/calendar-relay).
+#define CAL_SOURCE_ICS        0
+#define CAL_SOURCE_WEBHOOK    1
+#define CAL_SHOWN             3            // events on screen: the next one + two
+#define CAL_READ_PER_STEP     1536         // feed bytes read per loop tick
+#define CAL_BODY_DEADLINE_MS  120000UL     // one whole feed download
+#define CAL_MAX_BYTES         (4UL * 1024UL * 1024UL)   // a feed is cut here (status: truncated)
+#define CAL_WEBHOOK_MAX_BYTES 4096         // JSON webhook answer
+#define CAL_WEBHOOK_DEADLINE_MS 5000UL     // its body, from the end of the headers
+#define CAL_CLOSE_GRACE_MS      500UL      // a close believed after this long with nothing to read
+#ifndef CAL_WEBHOOK_FILTER
+// Parse the webhook through an ArduinoJson filter: less heap, ~1.4 KB more
+// flash. On by default where heap is short (ESP8266), off elsewhere.
+#if defined(SMALLTV_FAMILY_ESP8266)
+#define CAL_WEBHOOK_FILTER 1
+#else
+#define CAL_WEBHOOK_FILTER 0
+#endif
+#endif
+#define CAL_URL_MAX           512
+#define CAL_USER_AGENT        "Mozilla/5.0 (SmallTV)"
+#define CAL_RETRY_SEC         300          // after a failed fetch
+#define DEFAULT_CAL_POLL_SEC  900
+#define DEFAULT_CAL_DAYS      14           // look this many days ahead
 
 // ---------------------------------------------------------------------------
 // Defaults (used on first boot / factory reset)
