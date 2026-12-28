@@ -143,8 +143,51 @@ static void testNight() {
   CHECK(tick(d, false, false).empty(), "default setting: nothing at night end");
 }
 
+// A panel: how its glass is wired (RGB or BGR) and whether it shows levels
+// reversed (the IPS glass of these devices does, so the driver sends INVON).
+// The chip: the gamma tables on the pixel as sent, then the colour order, then
+// the inversion, as the photos in PR #168 show.
+struct Rgb { int r, g, b; };
+static Rgb glass(const std::vector<Sent>& log, Rgb c, bool bgrSet, bool invOn, bool bgrGlass, bool revGlass) {
+  if (log.size() == 3) { c.r = log[0].data[c.r]; c.b = log[1].data[c.b]; }
+  else { c.r = kRed[c.r]; c.b = kRed[c.b]; }
+  if (bgrSet != bgrGlass) { const int t = c.r; c.r = c.b; c.b = t; }
+  if (invOn != revGlass) { c.r = 255 - c.r; c.b = 255 - c.b; }
+  return c;
+}
+
+// On every kind of panel, with the Display settings that show its colours
+// right, the tint leaves the red alone and keeps 55 % of the blue.
+static void testPanels() {
+  WarmGamma w;
+  RecBus b;
+  w.set(b, true);
+  const std::vector<Sent> none;
+  int right = 0;
+  for (int m = 0; m < 16; m++) {
+    const bool bgrSet = m & 1, invOn = m & 2, bgrGlass = m & 4, revGlass = m & 8;
+    const Rgb red = glass(none, Rgb{63, 0, 0}, bgrSet, invOn, bgrGlass, revGlass);
+    const Rgb black = glass(none, Rgb{0, 0, 0}, bgrSet, invOn, bgrGlass, revGlass);
+    if (red.r != 255 || red.b != 0 || black.r != 0) continue;   // wrong settings for this panel
+    right++;
+    for (int i = 0; i < 64; i++) {
+      const Rgb c = glass(b.log, Rgb{i, 0, i}, bgrSet, invOn, bgrGlass, revGlass);
+      CHECK(c.r == kRed[i], "panel %d: red %d -> %d", m, kRed[i], c.r);
+      CHECK(c.b == kBlue[i], "panel %d: blue %d -> %d", m, kRed[i], c.b);
+    }
+  }
+  CHECK(right == 4, "one right pair of settings per kind of panel: %d", right);
+
+  // The two pairs of photos taken with settings wrong for the panel (RGB glass,
+  // reversed levels): BGR loses red, the inversion gains blue.
+  const Rgb white = {63, 0, 63};
+  CHECK(glass(b.log, white, true, true, false, true).r == 140, "photos 4 and 5: less red");
+  CHECK(glass(b.log, white, false, false, false, true).b == 115, "photos 6 and 7: more blue");
+}
+
 int main() {
   testTables();
+  testPanels();
   testWanted();
   testNight();
   if (g_failed) { printf("%d of %d warm checks failed\n", g_failed, g_checks); return 1; }

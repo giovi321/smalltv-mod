@@ -10,6 +10,14 @@
 // images included, with no redraw and no per-pixel work on the CPU. With it
 // off (DGMEN 0x00, the chip's reset value) the tables are not used at all, so
 // switching off puts back exactly what the panel showed before.
+//
+// The stage works on the pixel as the firmware sent it, before the colour order
+// (MADCTL BGR) and the inversion. So the tables need not know those two Display
+// settings: once they are right for the panel, the blue of the pixel is the blue
+// on the glass, and that is what gets cut. With a setting that is wrong for the
+// panel the colours are already wrong, and the tint then cuts the channel that is
+// shown in place of blue. Do not swap or mirror the tables to "fix" that case: it
+// would cut the red on the panels that need the setting.
 #pragma once
 #include <stdint.h>
 
