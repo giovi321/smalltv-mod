@@ -43,23 +43,65 @@ Open-source firmware for the GeekMagic SmallTV, a desk cube with a 1.54" colour 
 </p>
 
 <p align="center">
-  <img src="docs/public/assets/screen4.svg" alt="The rain radar scope: heavy rain over Brest in RainViewer's colours, range rings, the city as a green dot with its name, and the timeline" width="311" />
+  <img src="docs/public/assets/screen5.svg" alt="The calendar with the event running now and the next two, the AxeOS miner page with hashrate, temperatures, power, ping and rejected shares, and the rain radar scope over Brest" width="900" />
 </p>
 
 ## Features
 
-- [AxeOS miner](https://giovi321.github.io/smalltv-mod/features/miner/) shows the 10-minute hashrate, temperatures, power, pool latency and rejected share percentage from a local AxeOS-compatible miner.
-- [Stock and crypto ticker](https://giovi321.github.io/smalltv-mod/features/ticker/): price, change and a sparkline for up to 8 symbols, from Yahoo Finance, cash.ch or your own webhook, with an optional portfolio P/L page
-- [Claude usage meter](https://giovi321.github.io/smalltv-mod/features/usage/): your 5-hour and 7-day usage with reset countdowns and an animated mascot, sent by [clawdmeter-daemon](https://github.com/giovi321/clawdmeter-daemon) on your PC
-- [Plane radar](https://giovi321.github.io/smalltv-mod/features/radar/): nearby aircraft on a scope centred on you, from adsb.fi, adsb.lol, a local ADS-B receiver or a webhook. On the ESP8266 the public feeds need a [relay](https://giovi321.github.io/smalltv-mod/features/radar-relay/) ([#140](https://github.com/giovi321/smalltv-mod/issues/140)), and 3.14.1 or later
-- [Rain radar](https://giovi321.github.io/smalltv-mod/features/rain/): the last 2 hours of rain around you from RainViewer, animated, with an optional wind arrow
-- [Calendar](https://giovi321.github.io/smalltv-mod/features/calendar/): the next event of your calendar with a countdown, and the two after it, from a Google, iCloud, Nextcloud or Outlook iCal link or a JSON webhook. On the ESP8266 an HTTPS feed needs a [relay](https://github.com/giovi321/smalltv-mod/tree/main/tools/calendar-relay)
-- [Home Assistant screens](https://giovi321.github.io/smalltv-mod/features/ha/): a JSON draw list published over MQTT becomes a full screen
-- [Theme clocks](https://giovi321.github.io/smalltv-mod/features/themes/): installable `.stheme` clock faces, designed in [SmallTV Studio](https://giovi321.github.io/smalltv-studio/)
-- [Clock theme rotation](https://giovi321.github.io/smalltv-mod/features/theme-rotation/) lets you switch faces on a timer or in sync with local time.
-- [Notifications](https://giovi321.github.io/smalltv-mod/features/notify/): one HTTP request puts a message on the screen for a few seconds
-- [Install a notification animation](https://giovi321.github.io/smalltv-mod/features/notification-packs/) to use a custom pixel or ASCII effect with `POST /api/notify`.
-- [Sunrise and sunset brightness](https://giovi321.github.io/smalltv-mod/features/sun/), a night schedule (with an optional warm tint), an optional web password, and a [WireGuard tunnel](https://giovi321.github.io/smalltv-mod/features/wireguard/) on the ESP32 boards
+### Screens
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/ticker/"><img src="docs/public/assets/features/ticker.svg" alt="Sparkline icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/ticker/">Stock and crypto ticker</a></b><br>
+      Price, change and a sparkline for up to 8 symbols, from Yahoo Finance, cash.ch or your own webhook. An optional portfolio P/L page and a six-symbol dashboard</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/usage/"><img src="docs/public/assets/features/usage.svg" alt="Mascot icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/usage/">Claude usage meter</a></b><br>
+      Your 5-hour and 7-day usage with reset countdowns and an animated mascot, sent by <a href="https://github.com/giovi321/clawdmeter-daemon">clawdmeter-daemon</a> on your PC</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/miner/"><img src="docs/public/assets/features/miner.svg" alt="Coin icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/miner/">AxeOS miner</a></b><br>
+      The 10-minute hashrate, temperatures, power, pool latency and rejected share percentage from a local AxeOS-compatible miner. In the lean ESP8266 image and every ESP32 image</td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/radar/"><img src="docs/public/assets/features/radar.svg" alt="Radar scope icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/radar/">Plane radar</a></b><br>
+      Nearby aircraft on a scope centred on you, from adsb.fi, adsb.lol, a local ADS-B receiver or a webhook. On the ESP8266 the public feeds need a <a href="https://giovi321.github.io/smalltv-mod/features/radar-relay/">relay</a> (<a href="https://github.com/giovi321/smalltv-mod/issues/140">#140</a>), and 3.14.1 or later</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/rain/"><img src="docs/public/assets/features/rain.svg" alt="Rain radar icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/rain/">Rain radar</a></b><br>
+      The last 2 hours of rain around you from RainViewer, animated, with an optional wind arrow. Not in the NM-TV-154's <code>-esp32-wg</code> image</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/calendar/"><img src="docs/public/assets/features/calendar.svg" alt="Calendar icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/calendar/">Calendar</a></b><br>
+      The next event with a countdown, and the two after it, from a Google, iCloud, Nextcloud or Outlook iCal link or a JSON webhook. On the ESP8266 an HTTPS feed needs a <a href="https://github.com/giovi321/smalltv-mod/tree/main/tools/calendar-relay">relay</a></td>
+  </tr>
+</table>
+
+### Pushed screens and clock faces
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/ha/"><img src="docs/public/assets/features/ha.svg" alt="House icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/ha/">Home Assistant screens</a></b><br>
+      A JSON draw list published over MQTT becomes a full screen</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/notify/"><img src="docs/public/assets/features/notify.svg" alt="Warning sign icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/notify/">Notifications</a></b><br>
+      One HTTP request puts a message on the screen for a few seconds</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/notification-packs/"><img src="docs/public/assets/features/notify-anim.svg" alt="Pixel sparks icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/notification-packs/">Notification animation</a></b><br>
+      Install a custom pixel or ASCII effect and pick it with <code>POST /api/notify</code></td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/themes/"><img src="docs/public/assets/features/themes.svg" alt="Clock face icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/themes/">Theme clocks</a></b><br>
+      Installable <code>.stheme</code> clock faces with background art, sprites and live values</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/theme-rotation/"><img src="docs/public/assets/features/theme-rotation.svg" alt="Rotating clocks icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/theme-rotation/">Clock theme rotation</a></b><br>
+      Switch between installed faces on a timer or in sync with local time</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-studio/"><img src="docs/public/assets/features/studio.svg" alt="Editor icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-studio/">SmallTV Studio</a></b><br>
+      The browser editor where theme clocks are designed, with nothing to install</td>
+  </tr>
+</table>
+
+### Device
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/sun/"><img src="docs/public/assets/features/sun.svg" alt="Sun and moon icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/sun/">Brightness and night</a></b><br>
+      Brightness that follows sunrise and sunset, and a night schedule that dims or blanks the screen, with an optional warm tint on the ESP8266</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/manual/settings/#system"><img src="docs/public/assets/features/password.svg" alt="Padlock icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/manual/settings/#system">Web password</a></b><br>
+      An optional username and password for the settings page, off by default</td>
+    <td width="33%" valign="top"><a href="https://giovi321.github.io/smalltv-mod/features/wireguard/"><img src="docs/public/assets/features/wireguard.svg" alt="Tunnel icon" width="48" align="left"></a><b><a href="https://giovi321.github.io/smalltv-mod/features/wireguard/">WireGuard tunnel</a></b><br>
+      Reach the device from outside your network without opening a port, on the ESP32 boards</td>
+  </tr>
+</table>
 
 Not every image has every feature. The lean ESP8266 image, for example, leaves out Home Assistant screens, the usage meter and theme clocks for more heap. See [Which release file to download](https://giovi321.github.io/smalltv-mod/reference/release-assets/).
 
