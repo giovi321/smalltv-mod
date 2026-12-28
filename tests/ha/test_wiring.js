@@ -39,7 +39,14 @@ const at=(t,s)=>{const i=t.indexOf(s);assert.ok(i>=0,'not found: '+s);return i};
  const loop=main.slice(at(main,'void loop()'));
  const turn=at(loop,'mqttLoop();');
  assert.ok(at(loop,'if (g_safeMode)')<turn,'after the return of safe mode');
- assert.match(loop.slice(turn,turn+120),/mqttLoop\(\);\s*haStoreSync\(appHaShown\(g_settings\)\);/,'loop follows the settings after mqttLoop');
+ assert.match(loop.slice(turn,turn+120),/mqttLoop\(\);\s*haStoreSync\(haStoreShown\(g_settings\)\);/,'loop follows the settings after mqttLoop');
+ // An HTTPS fetch short of heap gives the store back while another page is on
+ // screen, and the Home Assistant page takes it again before it draws.
+ const tls=main.slice(at(main,'void appReleaseForTls('),at(main,'void appReleaseForTls(')+900);
+ assert.match(tls,/g_onScreenMode != MODE_HA && haScreensHeld\(\)/,'not while the Home Assistant page is on screen');
+ assert.match(tls,/g_haTlsReleased = true;\s*haStoreSync\(false\);/,'given back through the sync');
+ const draw=loop.slice(at(loop,'DisplayMode* m = activeMode(g_settings);'));
+ assert.ok(at(draw,'g_haTlsReleased = false;')<at(draw,'m->service(g_settings);'),'taken again before the page draws');
  const shown=main.slice(at(main,'bool appHaShown(const Settings& s)'),at(main,'static Settings g_settings;'));
  assert.match(shown,/s\.mode == MODE_HA/,'the mode itself');
  assert.match(shown,/s\.mode == MODE_CAROUSEL\) return s\.carouselHa/,'a page of the carousel');

@@ -52,6 +52,7 @@
 #endif
 #if WITH_HA
 #include "HaBoot.h"
+#include "HaScreens.h"
 #include "HaMode.h"
 #include "MqttClient.h"
 #endif
@@ -133,6 +134,13 @@ bool appHaShown(const Settings& s) {
   if (s.mode == MODE_CAROUSEL) return s.carouselHa || (first && !appCarouselHasPage(s));
   return first && !appModeCompiled(s.mode);
 }
+
+// The mode loop() last put on screen. An HTTPS fetch that is short of heap
+// can take the screen store back while another page is shown (appReleaseForTls);
+// it is taken again when the Home Assistant page comes back (#254).
+static uint8_t g_onScreenMode = 0xFF;
+static bool g_haTlsReleased = false;
+static bool haStoreShown(const Settings& s) { return appHaShown(s) && !g_haTlsReleased; }
 #endif
 
 static Settings g_settings;
@@ -313,9 +321,18 @@ void appRelease() {
 void appReleaseForTls(uint32_t needFree, uint32_t needBlock) {
 #if WITH_THEME
   g_themeMode.release(needFree, needBlock);
-#else
-  (void)needFree; (void)needBlock;
 #endif
+#if WITH_HA && defined(SMALLTV_FAMILY_ESP8266)
+  // Still short: the Home Assistant screen store (5,792 B), unless its page is
+  // on screen. The screens are in /ha_screens.json and retained on the broker,
+  // and come back when the page is shown again, as after a boot (#254).
+  if ((ESP.getFreeHeap() < needFree || platformMaxFreeBlock() < needBlock) &&
+      g_onScreenMode != MODE_HA && haScreensHeld()) {
+    g_haTlsReleased = true;
+    haStoreSync(false);
+  }
+#endif
+  (void)needFree; (void)needBlock;
 }
 
 #if WITH_THEME && defined(SMALLTV_FAMILY_ESP8266)
@@ -508,9 +525,10 @@ void loop() {
   // device past its own recovery page. Self-gates on WiFi STA + broker config.
   platformLoopStage(LOOP_STAGE_MQTT);
   mqttLoop();
-  // The screen store follows the settings: taken when Home Assistant is put
-  // on screen, given back when it is taken off (HaBoot.h, #254).
-  haStoreSync(appHaShown(g_settings));
+  // The screen store follows the settings: given back when Home Assistant is
+  // taken off, or for an HTTPS fetch while another page is on screen (HaBoot.h,
+  // #254). It is taken again below, when the Home Assistant page is next shown.
+  haStoreSync(haStoreShown(g_settings));
 #endif
 
   // Closed connections that got no answer and that lwIP would retransmit for
@@ -592,6 +610,14 @@ void loop() {
 #endif
 
   DisplayMode* m = activeMode(g_settings);
+#if WITH_HA
+  // Before the page draws, so the Home Assistant page finds its store.
+  g_onScreenMode = m ? m->modeConst() : 0xFF;
+  if (g_onScreenMode == MODE_HA && g_haTlsReleased) {
+    g_haTlsReleased = false;
+    haStoreSync(haStoreShown(g_settings));
+  }
+#endif
   if (m) {
     platformLoopStage(LOOP_STAGE_MODE, m->modeConst());
     if (restore) m->wake(g_settings);
