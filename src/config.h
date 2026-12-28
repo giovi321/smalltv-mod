@@ -13,7 +13,7 @@
 // Firmware identity
 // ---------------------------------------------------------------------------
 #define FW_NAME     "smalltv-mod"
-#define FW_VERSION  "3.27.0"
+#define FW_VERSION  "3.27.1"
 // The standard ESP8266 image has limited flash headroom.
 #ifndef WITH_MINER
 #if defined(SMALLTV_LEAN) || defined(SMALLTV_FAMILY_ESP32)
