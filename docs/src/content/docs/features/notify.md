@@ -22,7 +22,7 @@ Every field is optional. The smallest useful request is `{"label":"..."}`, which
 | `type` | Which preset to start from: `info`, `warning`, `alert`, `done`, `waiting`. Defaults to `info`. An unknown type is rejected. |
 | `label` | The message. Scrolls if it is wider than the panel. |
 | `title` | A word above the label, up to 20 characters. There is none unless you ask for one (see below). |
-| `anim` | Animation name, overriding the preset's: `info`, `warn`, `bang`, `pulse`, `jumping`, `waving`. An unknown name is rejected. |
+| `anim` | Use the [installed animation](/smalltv-mod/features/notification-packs/) or a built-in name (`info`, `warn`, `bang`, `pulse`, `jumping`, `waving`) to override the preset. An unknown name is rejected. |
 | `color` | Accent colour for both text lines, overriding the preset's. `#rrggbb`, or one of `white` `black` `red` `green` `blue` `yellow` `cyan` `magenta` `orange` `gray`. |
 | `ttl` | How long to hold the screen, in seconds. Clamped to 2 to 120. Defaults to the preset's. |
 | `priority` | `0` to `3`, overriding the preset's. Decides queue order and what pre-empts what. |
@@ -94,6 +94,8 @@ Nothing about a notification is saved. There is no history, and a reboot clears 
 - The endpoint needs the web UI password when one is set, so a script firing alerts must send the credentials too
 
 ## Adding your own type or animation
+
+To add an effect without rebuilding the firmware, [install an animation file](/smalltv-mod/features/notification-packs/). The steps below describe how to add built-ins.
 
 Both tables are meant to be edited.
 

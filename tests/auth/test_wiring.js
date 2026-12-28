@@ -266,6 +266,23 @@ for(const f of files){
  const rain=fs.readFileSync(path.join(root,'features/rain/RainMapWeb.cpp'),'utf8');
  assert.ok(/void rainMapWebCloseLatch\(\) \{ g_latch\.abort\(\); \}/.test(rain),'rainMapWebCloseLatch closes the latch');
 }
+// A notification upload must pass the same checks before touching LittleFS.
+// A dropped request may never reach finish(), so the loop cleans up too.
+{
+ const upload=body(portal,'static void upload() {');
+ const start=upload.indexOf('latch.start(guardAllowed() && (!S->auth.pass.length() || loginOk()));');
+ const reject=upload.indexOf('if (!latch.allows()) return;');
+ assert.ok(start>=0&&reject>start&&upload.indexOf('LittleFS.')>reject);
+ const chunk=upload.indexOf('if (!latch.allows() || failure) return;');
+ assert.ok(chunk>reject&&upload.indexOf('staging.write(')>chunk);
+ const finish=body(portal,'static void finish() {');
+ assert.ok(finish.includes('if (!latch.allows()) {')&&finish.includes('if (requireAuth())'));
+ const cleanup=body(portal,'static void resetUpload() {');
+ assert.ok(cleanup.includes('latch.abort();'));
+ const loop=body(portal,'void webPortalLoop() {');
+ assert.ok(loop.indexOf('notifyPack::resetUpload();')>loop.indexOf('server.handleClient();'));
+ assert.ok(body(portal,'static void removeInstalled() {').includes('if (!requireAuth()) return;'));
+}
 // 5. Save and import (both can carry the password, and the remove key) start with the login check.
 for(const head of ['static void handlePostConfig() {','static void handleImport() {']){
  const b=body(portal,head);

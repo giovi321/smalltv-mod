@@ -778,6 +778,7 @@ void themeUploadReading(uint16_t& heap, uint16_t& blk) {
 // without the final handler, and an open latch would then let the next install
 // through without a login.
 void themeWebCloseLatch() { uploadLatch.abort(); }
+void themeWebStorageChanged() { forgetFreeBytes(); }
 // A factory reset: nothing keeps the old choices, so every consent for the device location goes
 // off, in RAM (the fetch asks it) and in the index (the next boot reads it). The reset reboots the
 // device soon after. The installed themes stay. If the index cannot be written, no index is left
@@ -808,7 +809,7 @@ void themeWebBegin(WebServerClass& web, Settings& s, bool (*requireAuth)(), bool
   // the headers and the body, so an install frees the theme first. (The
   // ESP32 WebServer has no hooks, and has the heap.)
   web.addHook([](const String& method, const String& url, WiFiClient*, WebServerClass::ContentTypeFunction) {
-    if (method == "POST" && url == "/api/themes/install") g_themeMode.release(UINT32_MAX);
+    if (method == "POST" && (url == "/api/themes/install" || url == "/api/notify/install")) g_themeMode.release(UINT32_MAX);
     return WebServerClass::CLIENT_REQUEST_CAN_CONTINUE;
   });
 #endif
