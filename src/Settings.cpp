@@ -649,6 +649,12 @@ void Settings::setDefaults() {
   themeRotation = ThemeRotation();
 #endif
   carouselSec = DEFAULT_CAROUSEL_SEC;
+#if WITH_MINER
+  carouselMiner = false;
+  minerIP[0] = 0;
+  minerPoll = 15;
+  minerAlerts = true;
+#endif
   carouselTicker = carouselUsage = carouselRadar = carouselHa = true;
   carouselRain = false;    // opt in: fetches from a third-party service, nobody gets it from an upgrade
   carouselTheme = false;   // opt in: needs an installed theme, else the slot shows an error
@@ -762,6 +768,13 @@ void settingsToJson(const Settings& s, JsonObject root, bool includeSecrets) {
                             : (s.mode == MODE_USAGE)    ? "usage"
                             : (s.mode == MODE_HA)       ? "ha"
                             : (s.mode == MODE_CAROUSEL) ? "carousel" : "stocks";
+#if WITH_MINER
+  if (s.mode == MODE_MINER) root["mode"] = "miner";
+  root["carouselMiner"] = s.carouselMiner;
+  root["minerIP"] = s.minerIP;
+  root["minerPoll"] = s.minerPoll;
+  root["minerAlerts"] = s.minerAlerts;
+#endif
   root["carouselSec"]       = s.carouselSec;
   root["carouselTicker"]    = s.carouselTicker;
   root["carouselUsage"]     = s.carouselUsage;
@@ -836,6 +849,10 @@ void settingsApplyJson(Settings& s, JsonObjectConst root) {
 
   if (root["mode"].is<const char*>()) {
     String m = root["mode"].as<String>();
+#if WITH_MINER
+    if (m.equalsIgnoreCase("miner")) s.mode = MODE_MINER;
+    else
+#endif
     s.mode = m.equalsIgnoreCase("theme")    ? MODE_THEME
            : m.equalsIgnoreCase("rain")     ? MODE_RAIN
            : m.equalsIgnoreCase("calendar") ? MODE_CALENDAR
@@ -858,6 +875,15 @@ void settingsApplyJson(Settings& s, JsonObjectConst root) {
     }
     if (valid) s.themeId = id;
   }
+#if WITH_MINER
+  if (root["carouselMiner"].is<bool>()) s.carouselMiner = root["carouselMiner"];
+  if (root["minerAlerts"].is<bool>()) s.minerAlerts = root["minerAlerts"];
+  if (root["minerPoll"].is<int>()) s.minerPoll = constrain(root["minerPoll"].as<int>(), 10, 300);
+  if (root["minerIP"].is<const char*>()) {
+    const char* ip = root["minerIP"].as<const char*>();
+    if (strlen(ip) < sizeof(s.minerIP)) strlcpy(s.minerIP, ip, sizeof(s.minerIP));
+  }
+#endif
   if (root["carouselSec"].is<int>())      s.carouselSec = constrain((int)root["carouselSec"], 5, 3600);
   if (root["carouselTicker"].is<bool>())  s.carouselTicker = root["carouselTicker"];
   if (root["carouselUsage"].is<bool>())   s.carouselUsage = root["carouselUsage"];

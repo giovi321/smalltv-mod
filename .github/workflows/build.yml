@@ -231,6 +231,12 @@ jobs:
           # A check on WebPortal.cpp: the reply is framed by the request's HTTP version.
           node tests/status/test_wiring.js
 
+      - name: Test AxeOS miner parser, streaming and web UI
+        run: |
+          c++ -std=c++11 -Wall -Wextra -Werror -Isrc -I.pio/libdeps/smalltv_esp32_8mb/ArduinoJson/src tests/miner/data.cpp -o /tmp/smalltv-miner-tests
+          /tmp/smalltv-miner-tests
+          node tests/miner/test_webui.js
+
       # The ticker's price block on the heap only while the ticker is in use
       # (taken, kept, given back, refused and retried), with the real client
       # and mode code on the host, 32-bit; and the checks on the sources.

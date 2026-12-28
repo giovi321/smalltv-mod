@@ -15,6 +15,9 @@
 #include "StatusJson.h"
 #include "TlsGate.h"
 #include "IramHeap.h"
+#if WITH_MINER
+#include "features/miner/MinerMode.h"
+#endif
 #include "Net.h"
 #include "Gfx.h"
 #include "OtaUpdate.h"
@@ -313,6 +316,7 @@ static void handleGetConfig() {
   feat["usage"]  = (bool)WITH_USAGE;
   feat["radar"]  = (bool)WITH_RADAR;
   feat["rain"]   = (bool)WITH_RAIN;
+  feat["miner"] = (bool)WITH_MINER;
   feat["calendar"] = (bool)WITH_CALENDAR;
   feat["ha"]     = (bool)WITH_HA;
   feat["theme"]  = (bool)WITH_THEME;
@@ -408,6 +412,23 @@ __attribute__((noinline)) static void statusFetch(smalltv::PieceWriter<128>& out
   smalltv::writeStatusFetch(out, stats.refused, stats.last);
 }
 #endif
+#if WITH_MINER
+__attribute__((noinline)) static void statusMiner(smalltv::PieceWriter<128>& out) {
+  const auto& m = g_minerMode.stats();
+  if (m.attempts) {
+    using smalltv::statusout::member;
+    member(out, PSTR(",\"miner\":{\"attempts\":"), m.attempts);
+    member(out, PSTR(",\"successes\":"), m.successes);
+    member(out, PSTR(",\"http\":"), m.http);
+    member(out, PSTR(",\"bytes\":"), m.bytes);
+    member(out, PSTR(",\"ms\":"), m.elapsed);
+    member(out, PSTR(",\"heapBefore\":"), m.heap);
+    if (m.successes) member(out, PSTR(",\"ageSec\":"), (millis()-m.lastGood)/1000UL);
+    member(out, PSTR(",\"error\":"), g_minerMode.error());
+    smalltv::jsonout::raw(out, PSTR("}"));
+  }
+}
+#endif
 // The TLS gate keys (TlsGate.h); a sibling for the same reason as statusFetch.
 __attribute__((noinline)) static void statusTls(smalltv::PieceWriter<128>& out) {
   const TlsGateStats& g = tlsGateStats();
@@ -498,6 +519,9 @@ static void handleStatus() {
   statusFetch(out);
 #endif
   statusTls(out);
+#if WITH_MINER
+  statusMiner(out);
+#endif
 #if defined(SMALLTV_ESP8266)
   statusReadings(out);
 #endif

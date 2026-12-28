@@ -47,6 +47,7 @@ export default defineConfig({
           label: 'Features',
           items: [
             { label: 'Stock and crypto ticker', link: '/features/ticker/' },
+            { label: 'AxeOS miner', link: '/features/miner/' },
             { label: 'Claude usage meter', link: '/features/usage/' },
             { label: 'Plane radar', link: '/features/radar/' },
             { label: 'Plane radar relay', link: '/features/radar-relay/' },

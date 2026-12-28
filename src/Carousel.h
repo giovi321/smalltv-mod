@@ -18,6 +18,9 @@ namespace smalltv {
 // Whether a mode is ticked in the carousel settings.
 inline bool carouselHas(const Settings& s, const DisplayMode* m) {
   switch (m->modeConst()) {
+#if WITH_MINER
+    case MODE_MINER: return s.carouselMiner;
+#endif
     case MODE_STOCKS: return s.carouselTicker;
     case MODE_USAGE:  return s.carouselUsage;
     case MODE_RADAR:  return s.carouselRadar;
