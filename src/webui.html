@@ -70,6 +70,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
  <button data-t="wifi">WiFi</button>
  <button data-t="display" class="active">Display</button>
  <button data-t="ticker">Ticker</button>
+ <button data-t="miner">AxeOS</button>
  <button data-t="usage">Clawdmeter</button>
  <button data-t="radar">Radar</button>
  <button data-t="rain">Rain</button>
@@ -131,6 +132,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <label>What this device shows</label>
    <select id="mode" onchange="modeChanged()">
     <option value="stocks">Ticker</option>
+    <option value="miner">AxeOS</option>
     <option value="usage">Clawdmeter</option>
     <option value="radar">Radar</option>
     <option value="rain">Rain</option>
@@ -142,6 +144,7 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
    <div id="carouselRow">
     <label>Switch mode every (s)</label><input id="carouselSec" type="number" min="5" max="3600">
     <div class="chk"><input id="carouselTicker" type="checkbox"><label>Ticker</label></div>
+    <div class="chk"><input id="carouselMiner" type="checkbox"><label for="carouselMiner">AxeOS</label></div>
     <div class="chk"><input id="carouselUsage" type="checkbox"><label>Clawdmeter</label></div>
     <div class="chk"><input id="carouselRadar" type="checkbox"><label>Radar</label></div>
     <div class="chk"><input id="carouselRain" type="checkbox"><label>Rain</label></div>
@@ -438,6 +441,17 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
   </div>
  </section>
 
+ <section id="miner" class="tab">
+  <div class="card"><h2>AxeOS miner</h2>
+   <label for="minerIP">AxeOS miner IPv4 address</label>
+   <input id="minerIP" maxlength="15" placeholder="192.168.1.100">
+   <small class="hint">Local network only. Reads /api/system/info when this page is active. Choose AxeOS in Display or tick AxeOS in Carousel.</small>
+   <label for="minerPoll">Minimum refresh interval (s)</label>
+   <input id="minerPoll" type="number" min="10" max="300">
+   <div class="chk"><input id="minerAlerts" type="checkbox"><label for="minerAlerts">Show new block alerts</label></div>
+   <small class="hint">Check the pool before treating a block as confirmed. To dismiss, use the notification acknowledgement button action or turn alerts off and save.</small>
+  </div>
+ </section>
  <!-- CALENDAR (feature) -->
  <section id="calendar" class="tab">
   <div class="card"><h2>Calendar feed</h2>
@@ -678,8 +692,8 @@ var TZMAP={
 function fillTz(){var s=$('tz');if(!s)return;var keys=Object.keys(TZMAP).filter(function(k){return k!==''});
  keys.sort();s.innerHTML='<option value="">UTC</option>'+keys.map(function(k){return '<option value="'+k+'">'+k+'</option>'}).join('');}
 
-var MODEOPT={ticker:'stocks',usage:'usage',radar:'radar',rain:'rain',calendar:'calendar',ha:'ha',theme:'theme'};
-var CAROPT={ticker:'carouselTicker',usage:'carouselUsage',radar:'carouselRadar',rain:'carouselRain',calendar:'carouselCalendar',ha:'carouselHa',theme:'carouselTheme'};
+var MODEOPT={miner:'miner',ticker:'stocks',usage:'usage',radar:'radar',rain:'rain',calendar:'calendar',ha:'ha',theme:'theme'};
+var CAROPT={miner:'carouselMiner',ticker:'carouselTicker',usage:'carouselUsage',radar:'carouselRadar',rain:'carouselRain',calendar:'carouselCalendar',ha:'carouselHa',theme:'carouselTheme'};
 function hideFeat(name){
  var b=document.querySelector('nav button[data-t="'+name+'"]'); if(b)b.remove();
  var sec=$(name); if(sec)sec.remove();
@@ -713,7 +727,7 @@ async function changeAnim(form){
 }
 function loadConfig(){return j('/api/config').then(function(c){C=c;
  if($('animCard')&&c.notifyAnimation!=null){$('animCard').hidden=false;$('animId').textContent=c.notifyAnimation||'None'}
- var f=c.features||{}; ['ticker','usage','radar','rain','calendar','ha'].forEach(function(k){if(f[k]===false)hideFeat(k)});
+ var f=c.features||{}; if(!f.miner)hideFeat('miner'); ['ticker','usage','radar','rain','calendar','ha'].forEach(function(k){if(f[k]===false)hideFeat(k)});
  // WireGuard is only built for the chips with room for it; drop the card otherwise
  if(f.theme!==true){hideFeat('theme');var tc=$('themeCard');if(tc)tc.remove()}else{
   var rot=c.themeRotation||{};
@@ -814,6 +828,8 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  sv('rainUiScale',rn.uiScale!=null?rn.uiScale:1);
  sv('rainWind',rn.wind||0);
  sv('rainWindUnit',rn.windUnit||0);
+ sc('carouselMiner',c.carouselMiner===true);
+ sv('minerIP',c.minerIP); sv('minerPoll',c.minerPoll||15); sc('minerAlerts',c.minerAlerts!==false);
  calLoad(c.calendar||{});
  var au=c.auth||{};
  sv('authUser',au.user||'admin'); authShow(!!au.passSet);
@@ -1005,11 +1021,23 @@ function collect(){
    wind:parseInt(gv('rainWind'))||0, windUnit:parseInt(gv('rainWindUnit'))||0};
   o.rain=rn;
  }
+ if($('minerIP')){
+  o.minerIP=gv('minerIP').trim(); o.minerPoll=numIn(gv('minerPoll'),15,10,300);
+  o.minerAlerts=gc('minerAlerts');
+ }
  if($('calendar'))o.calendar=calCollect();
  return o;
 }
+function minerAddress(ip){
+ var a=ip.split('.');
+ if(a.length!==4||!a.every(function(v){return /^(0|[1-9][0-9]{0,2})$/.test(v)&&+v<=255}))return false;
+ return +a[3]>0&&+a[3]<255&&(+a[0]===10||(+a[0]===172&&+a[1]>=16&&+a[1]<=31)||(+a[0]===192&&+a[1]===168));
+}
 function saveAll(){var bad=authProblem();if(bad){toast(bad);return}
  var typed=!!gv('authPass'),payload=collect(),rot=payload.themeRotation;
+ if((payload.mode==='miner'||(payload.mode==='carousel'&&payload.carouselMiner))&&!minerAddress(payload.minerIP||'')){
+  toast('Enter a private IPv4 address in AxeOS');return
+ }
  if(rot){
   if(rot.enabled&&themeOrder.length<2)return toast('Select at least two clock themes');
   if(rot.enabled&&themeOrder.some(function(id){return !themeEntries.some(function(t){return t.id===id&&t.valid!==false})}))return toast('Uncheck missing or invalid themes');

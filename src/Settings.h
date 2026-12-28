@@ -270,6 +270,12 @@ struct Settings {
 
   // --- Carousel (mode == MODE_CAROUSEL): dwell + which features rotate ---
   uint16_t carouselSec;
+#if WITH_MINER
+  bool carouselMiner;
+  char minerIP[16];
+  uint16_t minerPoll;
+  bool minerAlerts;
+#endif
   bool carouselTicker, carouselUsage, carouselRadar, carouselHa, carouselTheme, carouselRain, carouselCalendar;
 
   // --- Shared HTTP / display ---

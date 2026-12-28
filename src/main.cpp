@@ -56,12 +56,19 @@
 #include "MqttClient.h"
 #endif
 
+#if WITH_MINER
+#include "features/miner/MinerMode.h"
+#endif
+
 // ---- mode registry --------------------------------------------------------
 // The compiled-in features, in display order. main.cpp holds no per-feature
 // state of its own — each mode owns its fetch/render/dirty tracking.
 static DisplayMode* kModes[] = {
 #if WITH_TICKER
   &g_tickerMode,
+#endif
+#if WITH_MINER
+  &g_minerMode,
 #endif
 #if WITH_USAGE
   &g_usageMode,
@@ -194,6 +201,9 @@ static void buttonWake() {
 }
 
 static void buttonAckNotify() {
+#if WITH_MINER
+  g_minerMode.ack();
+#endif
 #if WITH_NOTIFY
   g_notifyMode.dismiss();   // expire the active overlay now; the next one (or the feature) takes over
 #endif

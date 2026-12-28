@@ -14,6 +14,14 @@
 // ---------------------------------------------------------------------------
 #define FW_NAME     "smalltv-mod"
 #define FW_VERSION  "3.26.1"
+// The standard ESP8266 image has limited flash headroom.
+#ifndef WITH_MINER
+#if defined(SMALLTV_LEAN) || defined(SMALLTV_FAMILY_ESP32)
+#define WITH_MINER 1
+#else
+#define WITH_MINER 0
+#endif
+#endif
 
 // Project / update references (shown in the web UI; used by the GitHub self-update)
 #define REPO_URL      "https://github.com/giovi321/smalltv-mod"
@@ -149,6 +157,7 @@
 #define MODE_THEME     6             // declarative installed clock faces
 #define MODE_HA        5             // Home Assistant screens pushed over MQTT
 #define MODE_RAIN      7             // live rain radar (RainViewer)
+#define MODE_MINER     9             // local AxeOS miner statistics and block alerts
 #define MODE_CALENDAR  8             // next events of an iCalendar feed or webhook
 #define DEFAULT_MODE MODE_STOCKS
 #define DEFAULT_CAROUSEL_SEC 30      // per-mode dwell in carousel
