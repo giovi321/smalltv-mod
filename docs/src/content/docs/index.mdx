@@ -1,9 +1,9 @@
 ---
 title: smalltv-mod
-description: Open-source firmware for the GeekMagic SmallTV (ESP8266 and ESP32-C2), the SmallTV Pro, and the NMMiner NM-TV-154. Stock ticker, Claude usage meter, plane radar and rain radar.
+description: Open-source firmware for the GeekMagic SmallTV (ESP8266 and ESP32-C2), the SmallTV Pro, and the NMMiner NM-TV-154. Stock ticker, Claude usage meter, AxeOS miner, plane radar, rain radar and calendar.
 template: splash
 hero:
-  tagline: Firmware that turns a cheap SmallTV cube into a stock ticker, a Claude usage meter, a plane radar or a rain radar, on four boards.
+  tagline: Firmware that turns a cheap SmallTV cube into a stock ticker, a Claude usage meter, a miner monitor, a plane radar, a rain radar or a calendar, on five boards.
   image:
     file: ../../assets/logo.svg
   actions:
@@ -18,11 +18,11 @@ hero:
 
 import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-The GeekMagic SmallTV is a small cube with a 1.54" colour screen, an ESP chip and a USB-C port. This firmware replaces the stock apps with four main modes you switch between in a built-in web UI, and it updates over WiFi. The web UI header shows a chip badge for the board. An optional night mode dims or turns off the backlight on a schedule, using an NTP clock and the timezone you pick, and the device stays online.
+The GeekMagic SmallTV is a small cube with a 1.54" colour screen, an ESP chip and a USB-C port. This firmware replaces the stock apps with six main screens you switch between, or rotate through, in a built-in web UI, and it updates over WiFi. The web UI header shows a chip badge for the board. An optional night mode dims or turns off the backlight on a schedule, using an NTP clock and the timezone you pick, and the device stays online.
 
 ![The SmallTV showing the stock ticker, the Claude usage meter and the plane radar](/smalltv-mod/assets/screen.svg)
 
-## The four main modes
+## The main screens
 
 <CardGrid>
   <Card title="Stock and crypto ticker" icon="seti:default">
@@ -31,27 +31,33 @@ The GeekMagic SmallTV is a small cube with a 1.54" colour screen, an ESP chip an
   <Card title="Claude usage meter" icon="seti:crystal">
     An animated mascot plus your 5-hour and 7-day usage bars with reset countdowns, sent over WiFi by the clawdmeter-daemon on your PC. The daemon can find several SmallTVs on the LAN and push usage to all of them at once.
   </Card>
+  <Card title="AxeOS miner" icon="star">
+    The 10-minute hashrate, ASIC and VRM temperatures, power, pool latency and rejected share percentage from a local AxeOS-compatible miner, with an optional animation when it finds a block. In the lean ESP8266 image and every ESP32 image. See [AxeOS miner](/smalltv-mod/features/miner/).
+  </Card>
   <Card title="Plane radar" icon="rocket">
     A scope centred on your location with nearby aircraft, headings, speed vectors, and callsigns, from the free adsb.lol or adsb.fi feeds or a LAN webhook. The ESP8266 needs a [relay](/smalltv-mod/features/radar-relay/) for them.
   </Card>
   <Card title="Rain radar" icon="information">
     The last 2 hours of rain around your location as a radar scope, from RainViewer with no API key, refreshed every 15 minutes, with an optional wind arrow. In every image except the NM-TV-154's `-esp32-wg`. See [Rain radar](/smalltv-mod/features/rain/).
   </Card>
+  <Card title="Calendar" icon="list-format">
+    The next event with a countdown and the two after it, from a Google, iCloud, Nextcloud or Outlook iCal link or a JSON webhook. On the ESP8266 an HTTPS feed needs a relay. See [Calendar](/smalltv-mod/features/calendar/).
+  </Card>
 </CardGrid>
 
-Every ESP32 board also has a [WireGuard client](/smalltv-mod/features/wireguard/), so you can reach the device from outside your network without opening a port to the internet. The ESP32-C2 and the 8 MB SmallTV Pro have it in their only image. The NM-TV-154, whose image is the tightest fit of the three, has it in a second image you pick at install time.
+Every ESP32 board also has a [WireGuard client](/smalltv-mod/features/wireguard/), so you can reach the device from outside your network without opening a port to the internet. The two ESP32-C2 boards and the 8 MB SmallTV Pro have it in their only image. The NM-TV-154, whose image is the tightest fit of the three, has it in a second image you pick at install time.
 
-## More than the four main modes
+## More than the main screens
 
 - A [Home Assistant screen](/smalltv-mod/features/ha/) arrives over MQTT as a JSON draw list, and the device shows it as a full 240×240 screen
-- A [notification](/smalltv-mod/features/notify/) takes the panel for a few seconds when a script pushes one over HTTP, then puts back what was showing
-- A [theme clock](/smalltv-mod/features/themes/) replaces the screen with your own clock face: background art, animated sprites, clock and date text, and live values from JSON sources, installed as a `.stheme` package with no firmware rebuild
+- A [notification](/smalltv-mod/features/notify/) takes the panel for a few seconds when a script pushes one over HTTP, then puts back what was showing. You can [install one custom animation](/smalltv-mod/features/notification-packs/) for it, a pixel or ASCII effect in a `.sanim` file
+- A [theme clock](/smalltv-mod/features/themes/) replaces the screen with your own clock face: background art, animated sprites, clock and date text, and live values from JSON sources, installed as a `.stheme` package with no firmware rebuild. Several installed faces can [rotate](/smalltv-mod/features/theme-rotation/) on a timer or in sync with local time
 
 ![A Home Assistant screen pushed over MQTT, a notification overlay, and the Pixel Room theme clock](/smalltv-mod/assets/screen2.svg)
 
 ![A portfolio summary, the Claude usage meter in its 7-day-only layout, and the first-boot setup screen](/smalltv-mod/assets/screen3.svg)
 
-![The rain radar scope: heavy rain over Brest in RainViewer's colours, range rings and crosshair, the city as a green dot with its name, and the timeline](/smalltv-mod/assets/screen4.svg)
+![The calendar with the event running now and the next two, the AxeOS miner page, and the rain radar scope over Brest](/smalltv-mod/assets/screen5.svg)
 
 ## Design a clock face in SmallTV Studio
 
@@ -64,13 +70,14 @@ Every ESP32 board also has a [WireGuard client](/smalltv-mod/features/wireguard/
   <LinkCard title="Theme clocks guide" href="/smalltv-mod/features/themes/" description="The .stheme format, installing packages, and the command-line tools." />
 </CardGrid>
 
-## Four hardware variants
+## Five hardware variants
 
-This firmware builds for four boards from one codebase. Confirm which one you have before you flash it.
+This firmware builds for five boards from one codebase. Confirm which one you have before you flash it.
 
 <CardGrid>
-  <LinkCard title="SmallTV (ESP8266)" href="/smalltv-mod/getting-started/hardware/" description="ESP-12F. Flashes over the air from the stock web UI." />
+  <LinkCard title="SmallTV (ESP8266)" href="/smalltv-mod/getting-started/hardware/" description="ESP-12F, also inside the SmallTV-ultra and the SDPro clock. Flashes over the air from the stock web UI, through a small loader on the last two." />
   <LinkCard title="SmallTV (ESP32-C2 / ESP8684)" href="/smalltv-mod/getting-started/hardware/" description="CH340C next to the USB-C port. Flashes over USB-C with esptool." />
+  <LinkCard title="SmallTV (ESP8684, SDC2 board)" href="/smalltv-mod/getting-started/hardware/" description="No USB-serial chip, display on other pins. Flashes over the air through the CAW Clock installer." />
   <LinkCard title="NM-TV-154 (classic ESP32)" href="/smalltv-mod/getting-started/hardware/" description="NMMiner BTC lottery miner, same cube and screen. Flashes over USB with esptool." />
   <LinkCard title="SmallTV Pro (classic ESP32, 8 MB)" href="/smalltv-mod/getting-started/hardware/" description="GeekMagic's higher-end model with a touch button. Flashes over the air from the stock web UI (USB-C is power only)." />
 </CardGrid>
