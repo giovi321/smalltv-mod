@@ -34,7 +34,10 @@ static inline void platformTimeBegin(const char* tz, const char* s1, const char*
   configTzTime(tz, s1, s2);   // ESP32 core: sets TZ + starts SNTP
 }
 static inline void platformMdnsUpdate() { /* ESP32 mDNS answers from a background task */ }
-static inline void platformAnalogWriteInit(uint8_t pin) { (void)pin; /* analogWrite defaults to 8-bit (0..255) */ }
+// The backlight PWM at 20 kHz, 8 bit. The core's analogWrite default (1 kHz) shows
+// as flicker at low duty on the SDC2 (#289). analogWrite() keeps writing the
+// duty to the channel attached here.
+static inline void platformAnalogWriteInit(uint8_t pin) { ledcAttach(pin, 20000, 8); }
 static inline bool platformScanIsOpen(int i) { return WiFi.encryptionType(i) == WIFI_AUTH_OPEN; }
 static inline String platformUpdateError() { return String(Update.errorString()); }
 static inline uint32_t platformChipId() { return (uint32_t)ESP.getEfuseMac(); }
