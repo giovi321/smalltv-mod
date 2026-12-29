@@ -345,6 +345,9 @@ MANIFESTS = {
     'spec 3': manifest(spec=3),
     '33 layers': manifest(layers=[dict(TEXT, id=f'x{i}') for i in range(33)]),
     'dup id': manifest(layers=[TEXT, TEXT]),
+    'bind age': manifest(data=[SOURCE], layers=[dict(TEXT, bind={'y': {'source': 'w.age', 'input': [34, 35], 'output': [0, 78]}})]),
+    'bind age spec1': manifest(spec=1, data=[SOURCE], layers=[dict(TEXT, bind={'y': {'source': 'w.age', 'input': [34, 35], 'output': [0, 78]}})]),
+    'bind age other source': manifest(data=[SOURCE], layers=[dict(TEXT, bind={'y': {'source': 'v.age', 'input': [34, 35], 'output': [0, 78]}})]),
     'show ok': manifest(data=[SOURCE], layers=[dict(TEXT, show=[SHOW])]),
     'show spec1': manifest(spec=1, data=[SOURCE], layers=[dict(TEXT, show=[SHOW])]),
     'show age': manifest(data=[SOURCE], layers=[dict(TEXT, show=[dict(SHOW, source='w.age')])]),
@@ -405,7 +408,7 @@ MANIFESTS = {
 @needs_native
 class ManifestParityTests(unittest.TestCase):
     def test_validators_agree(self):
-        self.assertEqual(len(MANIFESTS), 142)
+        self.assertEqual(len(MANIFESTS), 145)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'theme.json'
             for name, theme in MANIFESTS.items():

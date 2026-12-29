@@ -781,7 +781,8 @@ def validate_bindings(o, p, fields, spec, fail, obj, color):
                 fail(f'{tp}.source', 'time.* and device.* sources need "spec": 2')
             elif not ((src.startswith('time.') and src[5:] in TIME_NAMES) or (src.startswith('device.') and src[7:] in DEVICE_NAMES)):
                 fail(f'{tp}.source', 'unknown time.* or device.* name')
-        elif not isinstance(src, str) or src not in fields:
+        elif not isinstance(src, str) or not (src in fields or spec >= 2 and src.rpartition('.')[2] == 'age'
+                                              and src.rpartition('.')[0] in {f.rpartition('.')[0] for f in fields}):
             fail(f'{tp}.source', 'expected a declared data field')
         if is_frame:
             validate_frame(o, b, tp, stepped, fail, obj)
