@@ -248,13 +248,17 @@ limited to 2 KiB, and a source can declare at most eight fields. The minimum
 refresh interval is 10 seconds.
 
 One request is in flight at a time, and every request is bounded by a
-three-second deadline that header and body reads also check. On the ESP32 boards
+deadline that header and body reads also check: three seconds, or ten seconds
+for an `https://` source on the ESP32 boards. On the ESP32 boards
 the fetch runs in a background task, so a stalled or slowly trickling response
 cannot hold up the display loop; the task's 8 KiB stack exists only while
-fetching, and connect and TLS handshake timeouts are also three seconds. The
+fetching, and connect and TLS handshake timeouts are the same as the deadline.
+HTTPS gets the longer deadline there because a TLS handshake on the single
+120 MHz core of the ESP32-C2 boards can take a good part of three seconds by itself. The
 ESP8266 has no FreeRTOS, so there the fetch is one blocking call in the main
 loop, like the ticker and radar fetchers, and the display waits for it within
-the same deadline. An HTTPS fetch is skipped while free heap is below 18,000
+the same deadline, three seconds for HTTP and HTTPS alike. A theme cannot set
+its own deadline. An HTTPS fetch is skipped while free heap is below 18,000
 bytes and counts as a failed request. Switching themes cancels the old request
 and discards its result.
 Failed requests keep the last displayed values. A source that failed is tried
@@ -275,6 +279,9 @@ weather replies, but not a source with eight fields and long paths, or a field
 that names a long string or a list. The reply's root must be a JSON object or
 a list: anything else (`"x"`, `42`, an error page) is refused and the source
 keeps its old values. Firmware before v3.8.0 accepted such a reply, with every field showing `--`.
+On the ESP32 boards an HTTPS source needs about 58 KB of free heap and a
+17,000-byte block when its fetch starts, because the TLS library takes about
+50 KB during the fetch; below that the fetch is refused, not started.
 `/api/status` reports `fetchRefused` (fetches refused for memory since boot,
 on every board) and `fetchLast` (`ok`, `refused`, `failed`, `nolocation` or `noconsent`) once a fetch has
 ended.
@@ -429,7 +436,7 @@ Installing a theme installs its data sources too: the device will periodically
 poll every URL the manifest declares, including addresses on your LAN. Only
 install themes from sources you trust: a manifest's `data` block is not
 sandboxed beyond the request limits above (2 KiB response, one in-flight
-request, three-second deadline).
+request, three-second deadline, ten seconds for HTTPS on the ESP32 boards).
 
 Fetched values are scalars used as-is: to interpolate into text (above), or to
 drive a layer's position, size, color or animation frame through the bindings
@@ -482,7 +489,7 @@ v3.4.0 or later:
 | `{H}` | 0–23 hour, no leading zero |
 | `{MO}` | 01–12 month number |
 | `{AMPM}` | `AM` for 00:00–11:59, `PM` for 12:00–23:59 |
-| `{device.focusToday}`, `{device.focusGoal}`, `{device.streak}`, `{device.humidity}`, `{device.temperature}` | The firmware's value, as text, exactly as it supplied it |
+| `{device.focusToday}`, `{device.focusGoal}`, `{device.streak}`, `{device.humidity}`, `{device.temperature}`, `{device.wifi}` | The firmware's value, as text, exactly as it supplied it |
 
 Two more tokens need a `"spec": 2` theme. `{WW}` needs firmware v3.7.0 or
 later, and `{YY}` needs firmware v3.8.0 or later:
@@ -1080,15 +1087,25 @@ bar once a minute, and neither makes the rest of the canvas redraw.
 
 `device.*` sources are optional values a firmware supplies from something the
 theme engine itself does not know about. The names are fixed:
-`device.focusToday`, `device.focusGoal`, `device.streak`, `device.humidity` and
-`device.temperature`. A firmware that does not supply one leaves the layer on
+`device.focusToday`, `device.focusGoal`, `device.streak`, `device.humidity`,
+`device.temperature` and `device.wifi`. A firmware that does not supply one leaves the layer on
 its static value, exactly like a fetched field that is missing, so one theme
-can run on firmwares with and without it. SmallTV Pomodoro supplies all five.
-This firmware has no sensor and no focus timer, so it supplies none of them
-today; the engine takes them from the firmware through `Engine::setDeviceValues()`
+can run on firmwares with and without it. SmallTV Pomodoro supplies the first five.
+This firmware has no sensor and no focus timer, so it supplies only
+`device.wifi`; the engine takes them from the firmware through `Engine::setDeviceValues()`
 and they are always strings holding a number, like fetched fields. A `device.*`
 value is never read from a theme's `data` block, and a fetched field cannot
 shadow one.
+
+`device.wifi` is `1` while the device is connected to the Wi-Fi and `0` while it
+is not. It follows the link at once, where `<source>.age` below only shows that
+fetches stopped succeeding. A firmware that does not know the name refuses a
+theme that uses it. This binding shows a layer at `y` 78 only while the Wi-Fi is
+down:
+
+```json
+{"y": -40, "bind": {"y": {"source": "device.wifi", "input": [0, 1], "output": [78, -40]}}}
+```
 
 In a `"spec": 1` theme these names are refused when the package is checked, with
 `layers[0].bind.width.source: time.* and device.* sources need "spec": 2`. Spec 1

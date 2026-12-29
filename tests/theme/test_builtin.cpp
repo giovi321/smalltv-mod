@@ -162,6 +162,14 @@ static void testDevice() {
   assert(e.update(5, &t).empty() && widthOf(e) == 7);
   e.setDeviceValues({{"device.humidity", "250"}});          // beyond the input range: clamped
   e.update(6, &t); assert(widthOf(e) == 200);
+  // The Wi-Fi state, 1 or 0.
+  assert(parse(manifest(2, bar("w", 20, "device.wifi", 0, 1, 90, 0)), theme, error));
+  Engine w; w.setTheme(theme, 0);
+  w.update(0, &t); assert(widthOf(w) == 7);
+  w.setDeviceValues({{"device.wifi", "0"}});
+  w.update(1, &t); assert(widthOf(w) == 90);
+  w.setDeviceValues({{"device.wifi", "1"}});
+  w.update(2, &t); assert(widthOf(w) != 90);
 }
 
 // ---- time.moon: the moon's age in whole days, 0-29 -------------------------

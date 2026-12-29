@@ -26,7 +26,7 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 struct Response {
   std::string bytes;
   size_t position=0;
-  uint32_t start=0, elapsed=0, spacing=0;
+  uint32_t start=0, elapsed=0, spacing=0, longest=3500;   // `longest`: how long a read may wait at most
   bool closeAtEnd=false, cancel=false;
   uint32_t now() const { return start+elapsed; }
   bool cancelled() const { return cancel; }
@@ -38,7 +38,7 @@ struct Response {
     *dest=bytes[position++];return 1;
   }
   bool connected() const { return !closeAtEnd || position<bytes.size(); }
-  void idle() { ++elapsed;assert(elapsed<=3500); }
+  void idle() { ++elapsed;assert(elapsed<=longest); }
 };
 
 // ---- DataAges: how old each source's data is, "<source>.age" in minutes ----
@@ -966,6 +966,43 @@ static void testReplyStream() {
   Response negative;negative.bytes=spaced(100);negative.closeAtEnd=true;
   assert(!fetch(negative,-2));
   assert(MaxDataBody==2048 && DataTimeoutMs==3000);
+  // The deadline is the fetch's own (dataTimeoutMs): 3 s, or 10 s for HTTPS
+  // with the fetch in a task of its own (the ESP32 boards). The host models
+  // the ESP8266, so HTTPS gets 3 s here, as plain HTTP does everywhere.
+  static_assert(DataTimeoutHttpsTaskMs==10000,"the ESP32 HTTPS deadline");
+  static_assert(!DataFetchInTask,"the host tests model the ESP8266");
+  static_assert(dataTimeoutMs(false)==3000 && dataTimeoutMs(true)==3000,"the ESP8266: 3 s for both");
+  static_assert(dataTimeoutMs(false,false)==3000 && dataTimeoutMs(true,false)==3000,"no task: 3 s for both");
+  static_assert(dataTimeoutMs(false,true)==3000 && dataTimeoutMs(true,true)==10000,"a task: 10 s for HTTPS only");
+  auto fetchWithin=[&](Response& r,int length,uint32_t timeoutMs) {
+    values.assign(1,ThemeValue{"keep","1"});
+    const bool ok=readDataValues(r,length,valueSource(),values,Roomy,timeoutMs);
+    if(ok) assert(values.size()==2 && values[1]==(ThemeValue{"d.v","42"}));
+    else assert(values.size()==1 && values[0].key=="keep");
+    return ok;
+  };
+  // A reply that stalls ends at the deadline it was given, not at 3 s.
+  Response stalledLong;stalledLong.bytes="{";stalledLong.longest=10500;
+  assert(!fetchWithin(stalledLong,12,dataTimeoutMs(true,true)) && stalledLong.elapsed==10000);
+  Response idleLong;idleLong.bytes="{\"value\":42}";idleLong.longest=10500;
+  assert(!fetchWithin(idleLong,-1,10000) && idleLong.elapsed==10000);
+  // A reply that takes longer than 3 s but less than 10 s: read whole with
+  // the HTTPS deadline of a task, failed with 3 s (the ESP8266, plain HTTP).
+  Response slowLong;slowLong.bytes="{\"value\":42}";slowLong.spacing=600;slowLong.longest=10500;
+  assert(fetchWithin(slowLong,12,dataTimeoutMs(true,true)) && slowLong.position==12 && slowLong.elapsed==6600);
+  Response slowShort;slowShort.bytes="{\"value\":42}";slowShort.spacing=600;
+  assert(!fetchWithin(slowShort,12,dataTimeoutMs(false,true)) && slowShort.elapsed==3000);
+  Response slowEsp8266;slowEsp8266.bytes="{\"value\":42}";slowEsp8266.spacing=600;
+  assert(!fetchWithin(slowEsp8266,12,dataTimeoutMs(true,false)) && slowEsp8266.elapsed==3000);
+  // The default is the 3 s of before: a caller that gives no deadline is the ESP8266's.
+  Response slowDefault;slowDefault.bytes="{\"value\":42}";slowDefault.spacing=600;
+  values.assign(1,ThemeValue{"keep","1"});
+  assert(!readDataValues(slowDefault,12,valueSource(),values,Roomy) && slowDefault.elapsed==3000 && values.size()==1);
+  // A longer deadline still wraps with millis() and still stops at a cancel.
+  Response wrappedLong;wrappedLong.start=0xfffffff0;wrappedLong.bytes="{";wrappedLong.longest=10500;
+  assert(!fetchWithin(wrappedLong,12,10000) && wrappedLong.elapsed==10000);
+  Response cancelledLong;cancelledLong.cancel=true;cancelledLong.bytes="{\"value\":42}";
+  assert(!fetchWithin(cancelledLong,12,10000) && cancelledLong.elapsed==0 && cancelledLong.position==0);
 }
 
 // ---- The filter: what the parse keeps ----
@@ -1305,6 +1342,12 @@ static void testFetchWiring(const char* clientFile) {
   assert(esp32Start != std::string::npos);
   const std::string esp32 = code.substr(esp32Start);
   assert(esp32.find("if (ESP.getFreeHeap() < StackBytes + 18000) {\n    noteFetch(Outcome::Refused);\n    return false;\n  }") != std::string::npos);
+  // #264: an HTTPS source needs the measured heap and mbedTLS's receive block before the task starts,
+  // and the refusal is counted like the others.
+  const size_t httpsGate = esp32.find("if (request->source.url.rfind(\"https://\", 0) == 0 &&\n      (ESP.getFreeHeap() < HttpsFreeHeap || platformMaxFreeBlock() < HttpsLargestBlock)) {\n    noteFetch(Outcome::Refused);\n    return false;\n  }");
+  assert(httpsGate != std::string::npos && httpsGate < esp32.find("xTaskCreate("));
+  assert(code.find("constexpr uint32_t HttpsFreeHeap = 58000;") != std::string::npos);
+  assert(code.find("constexpr uint32_t HttpsLargestBlock = 17000;") != std::string::npos);
   // themeFetchRoom(extra) is the same gate with `extra` bytes taken, built from the same limits, on both chips:
   // ThemeMode asks it before the fill of a "location" URL, which the gate above would not see.
   assert(code.find("bool themeFetchRoom(uint32_t extra) {\n  return ESP.getFreeHeap() >= smalltv::FetchFreeHeap + extra && platformMaxFreeBlock() >= smalltv::FetchLargestBlock + extra;\n}") != std::string::npos);
@@ -1315,9 +1358,21 @@ static void testFetchWiring(const char* clientFile) {
   // After GET() and before the reply is read: the heap for the parse.
   const size_t get = code.find("http.GET() != HTTP_CODE_OK");
   const size_t parseGate = code.find("if (ESP.getFreeHeap() < smalltv::FetchParseHeap) return Outcome::Refused;");
-  const size_t parse = code.find("smalltv::readDataValues(stream, http.getSize(), request.source, request.values)");
+  const size_t parse = code.find("smalltv::readDataValues(stream, http.getSize(), request.source, request.values, smalltv::DataParseBudget, timeoutMs)");
   assert(get != std::string::npos && parseGate != std::string::npos && parse != std::string::npos);
   assert(get < parseGate && parseGate < parse);
+  // One deadline per fetch (dataTimeoutMs, 10 s for HTTPS on the ESP32 boards, else 3 s), chosen from the
+  // URL before the client exists, and taken by the deadline, the handshake, the connect and idle timeouts
+  // and the read of the reply. No timeout of the fetch is the 3 s constant itself any more.
+  const size_t chosen = code.find("const uint32_t timeoutMs = smalltv::dataTimeoutMs(https);\n  Deadline deadline(request, timeoutMs);");
+  assert(chosen != std::string::npos && chosen < code.find("if (https) {") && chosen < get);
+  assert(code.find("const bool https = request.source.url.rfind(\"https://\", 0) == 0;") < chosen);
+  assert(code.find("secure->setHandshakeTimeout(timeoutMs / 1000);") != std::string::npos);
+  assert(code.find("client->setConnectionTimeout(timeoutMs);") != std::string::npos);
+  assert(code.find("http.setConnectTimeout(timeoutMs);") != std::string::npos);
+  assert(code.find("http.setTimeout(timeoutMs);") != std::string::npos);
+  assert(code.find("uint32_t(millis() - started) >= limitMs") != std::string::npos);
+  assert(code.find("smalltv::DataTimeoutMs)") == std::string::npos && code.find("smalltv::DataTimeoutMs /") == std::string::npos);
   // The https check is a refusal too.
   assert(code.find("if (ESP.getFreeHeap() < 18000) return Outcome::Refused;") != std::string::npos);
   // No copy of the reply, and no document of everything in it.

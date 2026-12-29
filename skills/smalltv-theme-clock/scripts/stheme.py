@@ -59,7 +59,7 @@ ANCHORS = ['top-left', 'top-center', 'top-right', 'center-left', 'center', 'cent
            'bottom-left', 'bottom-center', 'bottom-right']
 TOKENS = ['HH', 'hh', 'MM', 'SS', 'DD', 'MON', 'MONTH', 'WD', 'WEEKDAY', 'YYYY']
 TOKENS_SPEC2 = ['H', 'MO', 'AMPM', 'WW', 'YY']
-DEVICE_NAMES = ['focusToday', 'focusGoal', 'streak', 'humidity', 'temperature']
+DEVICE_NAMES = ['focusToday', 'focusGoal', 'streak', 'humidity', 'temperature', 'wifi']
 TIME_NAMES = ['second', 'minute', 'hour', 'hour12', 'secondOfDay', 'day', 'month', 'weekday', 'moon']
 # The values each time.* source takes (ThemeEngine.cpp timeValue(); moonAge() counts whole days, 0 to 29).
 TIME_RANGES = {'second': (0, 59), 'minute': (0, 59), 'hour': (0, 23), 'hour12': (0, 11), 'secondOfDay': (0, 86399),
@@ -781,7 +781,8 @@ def validate_bindings(o, p, fields, spec, fail, obj, color):
                 fail(f'{tp}.source', 'time.* and device.* sources need "spec": 2')
             elif not ((src.startswith('time.') and src[5:] in TIME_NAMES) or (src.startswith('device.') and src[7:] in DEVICE_NAMES)):
                 fail(f'{tp}.source', 'unknown time.* or device.* name')
-        elif not isinstance(src, str) or src not in fields:
+        elif not isinstance(src, str) or not (src in fields or spec >= 2 and src.rpartition('.')[2] == 'age'
+                                              and src.rpartition('.')[0] in {f.rpartition('.')[0] for f in fields}):
             fail(f'{tp}.source', 'expected a declared data field')
         if is_frame:
             validate_frame(o, b, tp, stepped, fail, obj)
