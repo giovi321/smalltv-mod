@@ -4,6 +4,7 @@
 #if !defined(SMALLTV_ESP8266)
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <esp_heap_caps.h>
 #endif
 #include <new>
 
@@ -94,6 +95,8 @@ struct BodyStream {
 enum class Outcome { Ok, Refused, Failed };
 smalltv::FetchStats g_fetchStats;
 void noteFetch(Outcome outcome) { g_fetchStats.note(static_cast<int>(outcome)); }
+// Diagnostic for #264: how far the last fetch got and what it cost (ThemeDataClient.h).
+ThemeFetchDiag g_diag;
 
 // The request and the parse in one call: the reply goes from the socket
 // straight into the filtered parse (readDataValues), so it is never held as a
@@ -109,11 +112,14 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   // the read of the reply all take this one value.
   const uint32_t timeoutMs = smalltv::dataTimeoutMs(https);
   Deadline deadline(request, timeoutMs);
+  g_diag.phase = 1; g_diag.http = 0; g_diag.tls = 0; g_diag.https = https;
   std::unique_ptr<NetClient> client;
+  SecureClient* tlsClient = nullptr;
   if (https) {
     if (ESP.getFreeHeap() < 18000) return Outcome::Refused;
     auto secure = new(std::nothrow) BoundedClient<SecureClient>(deadline);
     if (!secure) return Outcome::Failed;
+    tlsClient = secure;
     // HTTPS reaches this path only after the manifest explicitly opted in.
     secure->setInsecure();
 #if !defined(SMALLTV_ESP8266)
@@ -135,9 +141,19 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   http.setTimeout(timeoutMs);
   http.setReuse(false);
   http.useHTTP10(true);
+  g_diag.phase = 2;
   if (!http.begin(*client, request.source.url.c_str())) return Outcome::Failed;
   http.addHeader("Accept", "application/json");
-  if (http.GET() != HTTP_CODE_OK || deadline.expired()) return Outcome::Failed;
+  g_diag.phase = 3;
+  const int code = http.GET();
+  g_diag.http = int16_t(code);
+#if !defined(SMALLTV_ESP8266)
+  if (tlsClient) { char text[2]; g_diag.tls = tlsClient->lastError(text, sizeof text); }
+#else
+  (void)tlsClient;
+#endif
+  if (code != HTTP_CODE_OK || deadline.expired()) return Outcome::Failed;
+  g_diag.phase = 4;
 #if defined(SMALLTV_ESP8266)
   // The network objects are up now, so the heap that is free is what the parse
   // has. The allocator keeps the parse inside DataParseBudget; refuse when
@@ -148,6 +164,7 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   BodyStream stream{http.getStream(), deadline};
   const bool complete = smalltv::readDataValues(stream, http.getSize(), request.source, request.values, smalltv::DataParseBudget, timeoutMs);
   http.end();
+  g_diag.phase = complete ? 5 : 4;
   return complete && !request.cancelled() ? Outcome::Ok : Outcome::Failed;
 }
 bool fetchThemeSource(smalltv::DataFetch& request) {
@@ -162,7 +179,16 @@ void runFetch(void* parameter) {
         static_cast<std::shared_ptr<smalltv::DataFetch>*>(parameter));
     auto request = std::move(*context);
     context.reset();
-    request->finish(fetchThemeSource(*request));
+    const uint32_t started = millis();
+    g_diag.heapStart = ESP.getFreeHeap();
+    const bool watching = heap_caps_monitor_local_minimum_free_size_start() == ESP_OK;
+    const bool ok = fetchThemeSource(*request);
+    g_diag.heapMin = watching ? heap_caps_get_minimum_free_size(MALLOC_CAP_DEFAULT) : 0;
+    if (watching) heap_caps_monitor_local_minimum_free_size_stop();
+    g_diag.ms = millis() - started;
+    g_diag.stackFree = uxTaskGetStackHighWaterMark(nullptr);
+    if (g_diag.count < 65535) ++g_diag.count;
+    request->finish(ok);
   } // release every C++ object before FreeRTOS deletes the task's stack
   vTaskDelete(nullptr);
 }
@@ -170,6 +196,7 @@ void runFetch(void* parameter) {
 }
 
 const smalltv::FetchStats& themeFetchStats() { return g_fetchStats; }
+const ThemeFetchDiag& themeFetchDiag() { return g_diag; }
 void themeFetchNote(int outcome) { g_fetchStats.note(outcome); }
 
 #if defined(SMALLTV_ESP8266)

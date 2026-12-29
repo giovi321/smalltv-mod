@@ -412,6 +412,23 @@ static smalltv::StatusTicker statusTicker(size_t i) {
 __attribute__((noinline)) static void statusFetch(smalltv::PieceWriter<128>& out) {
   const smalltv::FetchStats& stats = themeFetchStats();
   smalltv::writeStatusFetch(out, stats.refused, stats.last);
+#if !defined(SMALLTV_ESP8266)
+  // Diagnostic for #264 (ThemeDataClient.h).
+  const ThemeFetchDiag& d = themeFetchDiag();
+  if (d.count) {
+    using smalltv::statusout::member;
+    member(out, PSTR(",\"fetchDiag\":{\"n\":"), uint32_t(d.count));
+    member(out, PSTR(",\"phase\":"), uint32_t(d.phase));
+    member(out, PSTR(",\"https\":"), uint32_t(d.https));
+    member(out, PSTR(",\"http\":"), int32_t(d.http));
+    member(out, PSTR(",\"tls\":"), int32_t(d.tls));
+    member(out, PSTR(",\"heapStart\":"), uint32_t(d.heapStart));
+    member(out, PSTR(",\"heapMin\":"), uint32_t(d.heapMin));
+    member(out, PSTR(",\"stackFree\":"), uint32_t(d.stackFree));
+    member(out, PSTR(",\"ms\":"), uint32_t(d.ms));
+    smalltv::jsonout::raw(out, PSTR("}"));
+  }
+#endif
 }
 #endif
 #if WITH_MINER
