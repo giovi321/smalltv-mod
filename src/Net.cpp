@@ -302,7 +302,12 @@ void netLoop() {
   // status is picked up on later passes.
   platformMdnsUpdate();
   if (WiFi.status() == WL_CONNECTED) {
-    if (g_outageStart) noteRecovered();
+    if (g_outageStart) {
+#if defined(SMALLTV_FAMILY_ESP32)
+      WiFi.setAutoReconnect(true);   // off since a change of network, see below
+#endif
+      noteRecovered();
+    }
     g_downSince = 0;
     return;
   }
@@ -319,6 +324,14 @@ void netLoop() {
     g_outageTries++;
     if (g_cfg && g_cfg->wifiCount > 1 && millis() - g_downSince > 45000) {
       g_curNet = (int8_t)((g_curNet + 1) % g_cfg->wifiCount);
+#if defined(SMALLTV_FAMILY_ESP32)
+      // The core reconnects by itself as soon as an attempt fails, so with a
+      // network out of range the driver is always connecting, and it refuses a
+      // new network while it is: the device then stayed on that one. Off until
+      // the link is back; the attempts here go on every 10 s.
+      WiFi.setAutoReconnect(false);
+      WiFi.disconnect();
+#endif
       beginJoin(g_cfg->wifi[g_curNet]);
       g_downSince = millis();   // give this candidate its own window before rotating on
     } else {
