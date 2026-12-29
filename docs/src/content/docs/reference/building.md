@@ -29,12 +29,7 @@ There are nine envs: seven published images, the loader, and `smalltv_noupdate`,
 pio run -e smalltv_lean
 ```
 
-The ESP8266 shares one 80 KB DRAM arena between static allocations and the heap, so a byte of static dropped is a byte the heap gains. Measured on 3.15.3 with the feature buffers below on the heap, and the ticker's prices (#204) and the notification items too:
-
-| Build | Static RAM | Heap gained |
-|-------|-----------|-------------|
-| `smalltv` | 46,404 B | baseline |
-| `smalltv_lean` | 38,744 B | 7,660 B |
+The ESP8266 shares 80 KB of DRAM between static allocations and the heap. Compare the standard and lean images in [Release sizes](#release-sizes).
 
 CI fails when the static RAM of an ESP8266 image leaves less than 34,304 bytes of that arena (`python3 tools/ci_checks.py ram`, which also runs after a local build of the three ESP8266 images).
 
@@ -60,25 +55,35 @@ The env inherits `smalltv` through `extends` and interpolates its ESP8266 flags 
 
 ### Your own combination
 
-The nine `WITH_*` flags in `src/config.h` can be set to 0 or 1 in any env, or passed through `PLATFORMIO_BUILD_FLAGS`. Each defaults to 1 except `WITH_MINER`, which defaults to 1 in the lean ESP8266 image and the ESP32 images and to 0 in the other ESP8266 builds:
+Pass a `WITH_*` flag in an env or through `PLATFORMIO_BUILD_FLAGS`. For example, `PLATFORMIO_BUILD_FLAGS='-D WITH_RAIN=0' pio run -e smalltv` removes the rain radar. The standard ESP8266 image enables all the modules below except the AxeOS miner. Lean and ESP32 builds enable the miner.
 
-| Flag | Drops | Static RAM saved on the ESP8266 |
-|------|-------|--------------------------------|
-| `WITH_THEME=0` | Theme clocks | 5,340 B |
-| `WITH_TICKER=0` | The stock and crypto ticker | 644 B |
-| `WITH_HA=0` | Home Assistant screens over MQTT | 1,124 B |
-| `WITH_RADAR=0` | The plane radar | 372 B |
-| `WITH_USAGE=0` | The Claude usage meter and its mascot | 768 B |
-| `WITH_NOTIFY=0` | Notification overlays | 824 B |
-| `WITH_RAIN=0` | The rain radar | not measured |
-| `WITH_CALENDAR=0` | The calendar screen | not measured |
-| `WITH_MINER=0` | The AxeOS miner page | not measured |
-
-Each figure is one flag measured on its own against the standard build of its time. The `WITH_TICKER=0` and `WITH_NOTIFY=0` figures were measured again on 3.15.3 with the ticker's prices and the notification items on the heap (46,404 B standard build against 45,756 B and 45,576 B). `WITH_TICKER=0` was 3,360 B with the prices still static (49,344 B against 45,984 B), and `WITH_NOTIFY=0` was 1,044 B with the items still static (49,344 B against 48,300 B). The other figures date from 3.12.0 (48,288 B standard build) and were not measured again. `WITH_RAIN=0` is what the `smalltv_esp32_wg` env sets; its RAM saving on the ESP8266 has not been measured. Combined flags do not add up exactly, because the features share some code and string data: on 3.12.0 the three flags of the lean image saved 7,232 B one by one, and lean saved 7,240 B (on 3.15.3 lean saves 7,660 B). The Home Assistant figure leaves out its screen store and MQTT client, which come from the heap at boot only when a broker host is set (see above).
+| Flag | Module |
+|------|--------|
+| `WITH_THEME` | Theme clocks |
+| `WITH_TICKER` | Stock and crypto ticker |
+| `WITH_HA` | Home Assistant screens over MQTT |
+| `WITH_RADAR` | Plane radar |
+| `WITH_USAGE` | Claude usage meter and its mascot |
+| `WITH_NOTIFY` | Notification overlays |
+| `WITH_RAIN` | Rain radar |
+| `WITH_CALENDAR` | Calendar |
+| `WITH_MINER` | AxeOS miner |
 
 Every feature is guarded at the module level, so dropping one removes its code, its settings handling and its web UI tab. The tab disappears because `/api/config` reports the compiled-in features and the UI hides what is missing, so a slim build needs no separate web UI.
 
 If you publish your own combination, note two things. `UPDATE_ASSET` still points at whichever variant your flags select, so a build that is neither standard nor lean self-updates into one of the published images and gets back the features you removed. The mascot frame data lives in flash, so `WITH_USAGE=0` saves far more flash than heap.
+
+## Release sizes
+
+CI measures each application and the loader in bytes. Factory bundles include other files and are excluded. The ESP8266 comparison disables one module at a time. The miner uses `smalltv_lean` as its baseline because `smalltv` already omits it. Modules share code and data, so build your chosen combination to check what fits.
+
+The tables appear here when measurements are available for the latest release.
+
+<!-- release-sizes -->
+
+### Free heap after boot
+
+Static RAM is measured at build time. On the device, check `heap` and `maxblk` in `/api/status` for free bytes and the largest contiguous block.
 
 ## Build options for forks
 

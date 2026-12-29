@@ -408,6 +408,38 @@ jobs:
           path: dist/
           if-no-files-found: warn
 
+      # Reporting is optional. Reuse the exact binaries and ELFs that passed
+      # the size checks. Keep the measurements outside the firmware artifact.
+      - name: Measure published images
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        run: python3 tools/release_sizes.py images > images.json
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        with:
+          name: size-images
+          path: images.json
+
+  # Run alongside firmware, only on tags. Neither job waits for the other.
+  module-sizes:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: pip install platformio==6.2.0
+      - run: python3 tools/release_sizes.py modules > modules.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: size-modules
+          path: modules.json
+          if-no-files-found: error
+
   # A tag build's images, attached to its release. The only job with write
   # access: it checks nothing out and runs only the artifact download and the
   # release action, pinned to a commit (v2 as of 2026-11-04) so a moved tag
