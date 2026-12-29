@@ -19,10 +19,11 @@ class WiFiClient : public Client {
 };
 namespace BearSSL {
 struct Session {};
+inline unsigned& sessionUses() { static unsigned n = 0; return n; }
 struct WiFiClientSecure : WiFiClient {
   void setInsecure() {}
   void setBufferSizes(int, int) {}
-  void setSession(Session*) {}
+  void setSession(Session*) { ++sessionUses(); }
   void setCiphersLessSecure() {}
   static bool probeMaxFragmentLength(const char*, unsigned, unsigned) { return true; }
 };
