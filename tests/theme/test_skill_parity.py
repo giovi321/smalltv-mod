@@ -262,6 +262,8 @@ MANIFESTS = {
     'lang budget': manifest(layers=[dict(TEXT, id=f'l{i}', value={'en': 'a', **{k: 'x'*100 for k in ('pt', 'es', 'fr', 'de', 'it')}})
                                     for i in range(2)]),
     'device token': layer(value='{device.humidity}'),
+    'device wifi token': layer(value='{device.wifi}'),
+    'device wifi bind': manifest(layers=[dict(TEXT, bind={'y': {'source': 'device.wifi', 'input': [0, 1], 'output': [78, 0]}})]),
     'device bad': layer(value='{device.pressure}'),
     'week token': layer(value='KW {WW}'),
     'spec1 week token': manifest(spec=1, layers=[dict(TEXT, value='{WW}')]),
@@ -408,7 +410,7 @@ MANIFESTS = {
 @needs_native
 class ManifestParityTests(unittest.TestCase):
     def test_validators_agree(self):
-        self.assertEqual(len(MANIFESTS), 145)
+        self.assertEqual(len(MANIFESTS), 147)
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)/'theme.json'
             for name, theme in MANIFESTS.items():

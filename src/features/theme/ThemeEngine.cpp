@@ -197,7 +197,7 @@ static const char* const tokens[] = {"HH", "hh", "MM", "SS", "DD", "MON", "MONTH
 static const char* const tokensSpec2[] = {"H", "MO", "AMPM", "WW", "YY"};
 // The `device.*` names a firmware may provide, shared by binding sources and
 // text tokens (docs/features/themes.md).
-static const char deviceNames[5][12] PROGMEM = {"focusToday", "focusGoal", "streak", "humidity", "temperature"};
+static const char deviceNames[6][12] PROGMEM = {"focusToday", "focusGoal", "streak", "humidity", "temperature", "wifi"};
 // True if `token` is a declared "<source-id>.<field-id>" reference: both
 // halves must be valid IDs, and the source and field must actually appear in
 // this theme's `data` block. Shared between text-template validation
@@ -241,7 +241,7 @@ static bool validText(const std::string& s, const Theme& theme) {
     if (theme.spec >= 2) {
       const std::string span = s.substr(i + 1, end - i - 1);
       for (auto token : tokensSpec2) if (span == token) found = true;
-      if (span.compare(0, 7, "device.") == 0) for (size_t n = 0; n < 5; ++n) if (strcmp_P(span.c_str() + 7, deviceNames[n]) == 0) found = true;
+      if (span.compare(0, 7, "device.") == 0) for (size_t n = 0; n < 6; ++n) if (strcmp_P(span.c_str() + 7, deviceNames[n]) == 0) found = true;
     }
     if (!found) found = validFieldToken(s.substr(i + 1, end - i - 1), theme);
     if (!found) return false;
@@ -860,7 +860,7 @@ BuiltIn builtInSource(const std::string& source) {
     for (size_t i = 0; i < 9; ++i)
       if (strcmp_P(source.c_str() + 5, timeNames[i]) == 0) return static_cast<BuiltIn>(static_cast<int>(BuiltIn::TimeSecond) + i);
   } else if (source.compare(0, 7, "device.") == 0) {
-    for (size_t i = 0; i < 5; ++i) if (strcmp_P(source.c_str() + 7, deviceNames[i]) == 0) return BuiltIn::Device;
+    for (size_t i = 0; i < 6; ++i) if (strcmp_P(source.c_str() + 7, deviceNames[i]) == 0) return BuiltIn::Device;
   }
   return BuiltIn::None;
 }

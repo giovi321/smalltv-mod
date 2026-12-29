@@ -482,7 +482,7 @@ v3.4.0 or later:
 | `{H}` | 0–23 hour, no leading zero |
 | `{MO}` | 01–12 month number |
 | `{AMPM}` | `AM` for 00:00–11:59, `PM` for 12:00–23:59 |
-| `{device.focusToday}`, `{device.focusGoal}`, `{device.streak}`, `{device.humidity}`, `{device.temperature}` | The firmware's value, as text, exactly as it supplied it |
+| `{device.focusToday}`, `{device.focusGoal}`, `{device.streak}`, `{device.humidity}`, `{device.temperature}`, `{device.wifi}` | The firmware's value, as text, exactly as it supplied it |
 
 Two more tokens need a `"spec": 2` theme. `{WW}` needs firmware v3.7.0 or
 later, and `{YY}` needs firmware v3.8.0 or later:
@@ -1080,15 +1080,25 @@ bar once a minute, and neither makes the rest of the canvas redraw.
 
 `device.*` sources are optional values a firmware supplies from something the
 theme engine itself does not know about. The names are fixed:
-`device.focusToday`, `device.focusGoal`, `device.streak`, `device.humidity` and
-`device.temperature`. A firmware that does not supply one leaves the layer on
+`device.focusToday`, `device.focusGoal`, `device.streak`, `device.humidity`,
+`device.temperature` and `device.wifi`. A firmware that does not supply one leaves the layer on
 its static value, exactly like a fetched field that is missing, so one theme
-can run on firmwares with and without it. SmallTV Pomodoro supplies all five.
-This firmware has no sensor and no focus timer, so it supplies none of them
-today; the engine takes them from the firmware through `Engine::setDeviceValues()`
+can run on firmwares with and without it. SmallTV Pomodoro supplies the first five.
+This firmware has no sensor and no focus timer, so it supplies only
+`device.wifi`; the engine takes them from the firmware through `Engine::setDeviceValues()`
 and they are always strings holding a number, like fetched fields. A `device.*`
 value is never read from a theme's `data` block, and a fetched field cannot
 shadow one.
+
+`device.wifi` is `1` while the device is connected to the Wi-Fi and `0` while it
+is not. It follows the link at once, where `<source>.age` below only shows that
+fetches stopped succeeding. A firmware that does not know the name refuses a
+theme that uses it. This binding shows a layer at `y` 78 only while the Wi-Fi is
+down:
+
+```json
+{"y": -40, "bind": {"y": {"source": "device.wifi", "input": [0, 1], "output": [78, -40]}}}
+```
 
 In a `"spec": 1` theme these names are refused when the package is checked, with
 `layers[0].bind.width.source: time.* and device.* sources need "spec": 2`. Spec 1
