@@ -59,7 +59,7 @@ ANCHORS = ['top-left', 'top-center', 'top-right', 'center-left', 'center', 'cent
            'bottom-left', 'bottom-center', 'bottom-right']
 TOKENS = ['HH', 'hh', 'MM', 'SS', 'DD', 'MON', 'MONTH', 'WD', 'WEEKDAY', 'YYYY']
 TOKENS_SPEC2 = ['H', 'MO', 'AMPM', 'WW', 'YY']
-DEVICE_NAMES = ['focusToday', 'focusGoal', 'streak', 'humidity', 'temperature']
+DEVICE_NAMES = ['focusToday', 'focusGoal', 'streak', 'humidity', 'temperature', 'wifi']
 TIME_NAMES = ['second', 'minute', 'hour', 'hour12', 'secondOfDay', 'day', 'month', 'weekday', 'moon']
 # The values each time.* source takes (ThemeEngine.cpp timeValue(); moonAge() counts whole days, 0 to 29).
 TIME_RANGES = {'second': (0, 59), 'minute': (0, 59), 'hour': (0, 23), 'hour12': (0, 11), 'secondOfDay': (0, 86399),

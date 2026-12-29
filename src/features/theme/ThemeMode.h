@@ -220,6 +220,7 @@ class ThemeMode : public DisplayMode {
   smalltv::DataRequests dataRequests_;
   smalltv::DataAges dataAges_;
   size_t dataCursor_ = 0;
+  int8_t wifi_ = -1;   // the `device.wifi` the engine has: 1 connected, 0 not, -1 not told yet
   // Set by release(): the next load of the same theme keeps the data state.
   bool keepData_ = false;
   bool attempted_ = false, messageDrawn_ = false;

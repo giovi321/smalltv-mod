@@ -1589,6 +1589,35 @@ static void testAChangedPackageStartsWithNoValues() {
   LittleFS.files[path] = twoSources;
 }
 
+// `device.wifi` follows the link: a theme that shows it is painted again when the link goes down or
+// comes back, and a link that stays as it is costs nothing.
+static void testTheWifiStateReachesTheTheme() {
+  LittleFS.files["/themes/wifi.stheme"] = wrapPackage(
+      "{\"spec\":2,\"theme\":{\"id\":\"wifi\",\"name\":\"Test\",\"author\":\"test\",\"version\":\"1\"},"
+      "\"display\":{\"width\":240,\"height\":240,\"background\":\"#000000\"},\"layers\":["
+      "{\"id\":\"r\",\"type\":\"shape\",\"shape\":\"rectangle\",\"x\":0,\"y\":-20,\"width\":10,\"height\":10,\"fill\":\"#ffffff\","
+      "\"bind\":{\"y\":{\"source\":\"device.wifi\",\"input\":[0,1],\"output\":[100,-20]}}}]}");
+  reset(MODE_THEME, "wifi");
+  WiFi.connected = true;
+  frames(1000);
+  CHECK(g_themeMode.error().length() == 0);
+  for (int round = 0; round < 2; ++round) {
+    unsigned rows = g_gfx.rows;
+    frames(1000);
+    CHECK(g_gfx.rows == rows);         // connected and steady: nothing is painted
+    WiFi.connected = false;
+    frames(1000);
+    CHECK(g_gfx.rows > rows);          // gone: the layer comes on screen
+    rows = g_gfx.rows;
+    const unsigned long before = g_news;
+    serviceOnly(1000);
+    CHECK(g_gfx.rows == rows && g_news == before);
+    WiFi.connected = true;
+    frames(1000);
+    CHECK(g_gfx.rows > rows);          // back: it leaves again
+  }
+}
+
 // A fetch that brings the same texts does no work: the frame that collects it allocates what a
 // frame that collects a failed fetch does (nothing), so no copy of the list is made and no text
 // is expanded again (a frame that is told of nothing allocates what an idle frame of a plain theme
@@ -1996,6 +2025,7 @@ int main() {
   testTheBlockIsGivenBackByARefusal();
   testTheBlockIsGivenBackAtTheRefusal();
   testAnIdenticalFetchAllocatesNothingMore();
+  testTheWifiStateReachesTheTheme();
   testTheBlockIsGivenBackWhenTheThemeLeavesTheScreen();
   testAFailedFetchMakesNoBlock();
   testAChangedPackageStartsWithNoValues();

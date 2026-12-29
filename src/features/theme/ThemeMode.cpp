@@ -568,6 +568,12 @@ void ThemeMode::service(const Settings& s) {
     showLoadError();
     return;
   }
+  // `device.wifi`: the engine is told only when the link goes up or down.
+  const int8_t wifi = WiFi.status() == WL_CONNECTED;
+  if (wifi != wifi_) {
+    wifi_ = wifi;
+    engine_.setDeviceValues({{"device.wifi", wifi ? "1" : "0"}});
+  }
   refreshData(s);
   tm t{};
   const bool valid = clockNow(t);
