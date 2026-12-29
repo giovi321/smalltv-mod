@@ -11,6 +11,7 @@
 #  - test_wiring.js: the web handlers, the boot sequence, which places show the
 #    label and which keep the plain release number.
 #  - test_env.py: platformio.ini, the CI workflow, and the image check.
+#  - test_release_sizes.py: release images and per-module savings in the docs.
 # tests/status/run.sh covers the "githubUpdate" key of the status reply.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -50,5 +51,5 @@ done
 
 node tests/buildflags/test_webui.js
 node tests/buildflags/test_wiring.js
-python3 -I -m unittest discover -s tests/buildflags -p 'test_env.py'
+python3 -I -m unittest discover -s tests/buildflags -p 'test_*.py'
 echo "buildflags tests: all passed"

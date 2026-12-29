@@ -7,6 +7,7 @@ on:
       - "docs/**"
       - ".github/workflows/docs.yml"
       - "tools/check_doc_anchors.py"
+      - "tools/release_sizes.py"
       - "tests/docs/**"
   # A pull request that touches the docs builds the site without deploying it,
   # so a broken page or a docs dependency bump fails on the PR, not on main.
@@ -16,7 +17,14 @@ on:
       - "docs/**"
       - ".github/workflows/docs.yml"
       - "tools/check_doc_anchors.py"
+      - "tools/release_sizes.py"
       - "tests/docs/**"
+  # Pages deploys from main only. A successful tag build refreshes the
+  # release numbers even when no file under docs/ has changed.
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+    branches: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -30,19 +38,46 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       pages: write
     defaults:
       run:
         working-directory: docs
     steps:
+      # Always use the default branch on workflow_run, never a PR checkout.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+
+      # On later docs pushes use the same release as on the tag build.
+      # Only read measurements from a successful push of the release tag.
+      - name: Include release sizes
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        continue-on-error: true
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          run=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs" \
+            -f event=push -f branch="$tag" -f status=success -f per_page=1 --jq '.workflow_runs[0].id // empty')
+          if [ -n "$run" ]; then
+            gh run download "$run" -n size-images -n size-modules -D "$RUNNER_TEMP/sizes"
+            python3 tools/release_sizes.py docs "$tag" "$RUNNER_TEMP/sizes"
+          fi
 
       # A link such as [text](#some-heading) to a heading that does not exist
       # builds without an error and lands at the top of the page. This reads the
