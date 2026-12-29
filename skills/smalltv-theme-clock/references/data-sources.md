@@ -17,7 +17,7 @@ Use only when the clock shows live values. The TV polls each URL itself.
   (the TV cannot verify certificates). HTTPS is skipped while free heap is < 18,000 bytes,
   which happens on the ESP8266 boards; prefer `http://` for LAN endpoints.
 - Plain GET only: no headers, no auth tokens, no POST. Response ≤ 2 KiB. One request at a
-  time, 3 s deadline. `interval` 10–86400 s.
+  time, 3 s deadline (10 s for HTTPS on the ESP32 boards; a theme cannot set it). `interval` 10–86400 s.
 - On the ESP8266 a fetch needs 8,240 bytes of free heap. A theme that leaves less than about
   8.2 KB free gets no data (`fetchLast` is `refused` in `/api/status`).
 - `path` is a dotted path through objects (`main.temp`, `current.weather_code`). In a spec 2
