@@ -1,7 +1,9 @@
 #include "ThemeDataClient.h"
 #if WITH_THEME
 #include "Platform.h"
-#if !defined(SMALLTV_ESP8266)
+#if defined(SMALLTV_ESP8266)
+#include "TlsGate.h"
+#else
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #endif
@@ -95,6 +97,18 @@ enum class Outcome { Ok, Refused, Failed };
 smalltv::FetchStats g_fetchStats;
 void noteFetch(Outcome outcome) { g_fetchStats.note(static_cast<int>(outcome)); }
 
+#if defined(SMALLTV_ESP8266)
+// tlsHeapReady() can unload the theme making this request. Use its limits
+// here without releasing anything. The measured handshake cost includes
+// BearSSL's 1,496 B validator even with setInsecure() (#244).
+bool themeTlsRoom(uint16_t rx) {
+  // The stack thunk is the largest allocation at 512 B. At full size the
+  // receive buffer itself needs 16,384 B plus 325 B and allocator overhead.
+  const uint32_t block = rx == 512 ? TLS_LARGEST_BLOCK : 17000;
+  return ESP.getFreeHeap() >= rx + TLS_HANDSHAKE_COST + WifiReserveFreeHeap && platformMaxFreeBlock() >= block;
+}
+#endif
+
 // The request and the parse in one call: the reply goes from the socket
 // straight into the filtered parse (readDataValues), so it is never held as a
 // string. The network objects stay alive for the parse; they hold the heap
@@ -111,12 +125,26 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   Deadline deadline(request, timeoutMs);
   std::unique_ptr<NetClient> client;
   if (https) {
+#if defined(SMALLTV_ESP8266)
+    // The probe opens its own socket. Check before it and again afterwards,
+    // even on a yes. Unlike Yahoo, an arbitrary source can send full records.
+    if (!themeTlsRoom(512)) return Outcome::Refused;
+    uint16_t port = 443;
+    const std::string host = smalltv::urlHost(request.source.url, &port);
+    if (host.empty() || !port) return Outcome::Failed;
+    const uint16_t rx = SecureClient::probeMaxFragmentLength(host.c_str(), port, 512) ? 512 : 16384;
+    if (!themeTlsRoom(rx)) return Outcome::Refused;
+    if (deadline.expired()) return Outcome::Failed;
+#else
     if (ESP.getFreeHeap() < 18000) return Outcome::Refused;
+#endif
     auto secure = new(std::nothrow) BoundedClient<SecureClient>(deadline);
     if (!secure) return Outcome::Failed;
     // HTTPS reaches this path only after the manifest explicitly opted in.
     secure->setInsecure();
-#if !defined(SMALLTV_ESP8266)
+#if defined(SMALLTV_ESP8266)
+    secure->setBufferSizes(rx, 512);
+#else
     secure->setHandshakeTimeout(timeoutMs / 1000);
 #endif
     client.reset(secure);

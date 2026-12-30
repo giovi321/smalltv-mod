@@ -3,6 +3,7 @@
 #include "BlockList.h"
 #include "Languages.h"
 #include <cstdint>
+#include <cstdlib>
 #include <ctime>
 #include <limits>
 #include <string>
@@ -324,7 +325,8 @@ inline bool urlAuthority(const std::string& url, size_t& start, size_t& end) {
 // `evil.example`. (The ESP32 core also reads brackets, `[2001:db8::1]`; the ESP8266 core does not, and
 // a "location" source has none, see locationAuthorityChars.) "" for a URL that is not http:// or
 // https://, or has no host.
-inline std::string urlHost(const std::string& url) {
+// The HTTPS probe also needs the port. Leave the caller's default if none was given.
+inline std::string urlHost(const std::string& url, uint16_t* port = nullptr) {
   size_t start, end;
   if (!urlAuthority(url, start, end)) return std::string();
   size_t from = start;
@@ -332,7 +334,10 @@ inline std::string urlHost(const std::string& url) {
   if (at != std::string::npos && at < end) from = at + 1;
   size_t to = end;
   const size_t colon = url.find(':', from);
-  if (colon != std::string::npos && colon < end) to = colon;
+  if (colon != std::string::npos && colon < end) {
+    to = colon;
+    if (port) *port = uint16_t(std::strtol(url.c_str() + colon + 1, nullptr, 10));
+  }
   std::string host = url.substr(from, to - from);
   for (char& c : host) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
   return host;
