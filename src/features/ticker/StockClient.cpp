@@ -532,8 +532,8 @@ static TlsSession g_cashSession;
 // An ECDHE handshake needs this much in one block, on top of the TLS gate
 // (cash.ch's check from before the gate, kept).
 static const uint32_t ECDHE_LARGEST_BLOCK = 16000;
-// Yahoo keeps the session ID of the last handshake: later fetches resume
-// instead of repeating the key exchange.
+// Only query1 owns this session. A fallback to query2 must not offer
+// query1's session or overwrite it with a session from another host.
 static TlsSession g_yahooSession;
 
 // Yahoo's receive buffer. Yahoo honours TLS max_fragment_length with ECDHE,
@@ -599,7 +599,8 @@ static void yahooMflnFailed() {
 static uint8_t g_yahooConnFails = 0;
 #endif
 
-static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, StockData& d) {
+static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, StockData& d,
+                     bool yahooMirror = false) {
   bool https = url.startsWith("https://");
   bool cash = (kind == PARSE_CASH);
   d.lowHeap = false;
@@ -641,7 +642,7 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
         if (probed > rx && !tlsHeapReady(probed, block)) { d.lowHeap = true; return false; }
         rx = probed;
       }
-      client.reset(platformMakeSecureClient(rx, yahoo ? &g_yahooSession : nullptr,
+      client.reset(platformMakeSecureClient(rx, yahoo && !yahooMirror ? &g_yahooSession : nullptr,
                                             512, /*cheapCiphers=*/!yahoo));
     }
   } else {
@@ -676,7 +677,7 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
     // for the buffer: -4, -5, -11 as in #140): Yahoo may have stopped offering
     // MFLN. Costs at most one extra probe after a failure. A failed connect
     // (-1) counts only on the third in a row (#254).
-    if (kind == PARSE_YAHOO && rx == 512 && code < 0 &&
+    if (kind == PARSE_YAHOO && !yahooMirror && rx == 512 && code < 0 &&
         (code != HTTPC_ERROR_CONNECTION_FAILED || ++g_yahooConnFails >= 3)) {
       g_yahooConnFails = 0;
       yahooMflnFailed();
@@ -691,7 +692,7 @@ static bool fetchUrl(const Settings& s, const String& url, ParseKind kind, Stock
   // loop stack. Called from here, they take that stack only after the
   // connect has returned.
 #if defined(SMALLTV_FAMILY_ESP8266)
-  if (kind == PARSE_YAHOO) g_yahooConnFails = 0;
+  if (kind == PARSE_YAHOO && !yahooMirror) g_yahooConnFails = 0;
 #endif
   bool ok;
   WaitingStream body(http.getStream(), s.httpTimeout);   // see WaitingStream.h
@@ -724,7 +725,7 @@ static bool stepSymbol(const Settings& s, StockData& d) {
       g_fetchPhase = 1;                 // transient drop: retry the mirror next tick
       return false;
     }
-    if (!fetchUrl(s, buildYahooUrl(s, YAHOO_CHART_HOST2, d.symbol), PARSE_YAHOO, d)) d.error = true;
+    if (!fetchUrl(s, buildYahooUrl(s, YAHOO_CHART_HOST2, d.symbol), PARSE_YAHOO, d, true)) d.error = true;
     return true;
   }
 

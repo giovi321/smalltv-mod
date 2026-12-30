@@ -709,6 +709,32 @@ int main() {
     failBlock = false;
   }
 
+  block("Yahoo: the fallback host does not share the primary TLS session or probe state");
+  {
+    fresh();
+    Settings on = device(MODE_STOCKS, true, 1);
+    on.ticker.symbols[0].source = SRC_YAHOO;
+    stocksInit(on);
+    g_yahooMfln = true;
+    g_yahooConnFails = 0;
+    httpStatus() = HTTPC_ERROR_CONNECTION_FAILED;
+    const unsigned uses = BearSSL::sessionUses(), requests = httpRequests();
+    stocksService(on);
+    CHECK(httpRequests() == requests + 1 && BearSSL::sessionUses() == uses + 1);
+    CHECK(g_fetchPhase == 1 && g_yahooConnFails == 1);
+    stocksService(on);
+    CHECK(httpRequests() == requests + 2 && BearSSL::sessionUses() == uses + 1);
+    CHECK(g_fetchPhase == 0 && stockAt(0).error && g_yahooConnFails == 1);
+    stocksService(on);  // close the pass before the next poll
+    httpStatus() = 200;
+    g_millis += 1000000;
+    body.bytes = R"({"chart":{"result":[{"meta":{"regularMarketPrice":12.5,"chartPreviousClose":10}}]}})";
+    body.pos = 0;
+    stocksService(on);
+    CHECK(BearSSL::sessionUses() == uses + 2 && g_yahooConnFails == 0);
+    CHECK(stockAt(0).valid && !stockAt(0).error && stockAt(0).price == 12.5f);
+  }
+
   block("");
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
