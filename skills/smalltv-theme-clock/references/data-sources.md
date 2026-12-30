@@ -14,12 +14,14 @@ Use only when the clock shows live values. The TV polls each URL itself.
 - At most 4 sources, 1–8 fields each. IDs: letters, digits, `-`, `_` (source ≤ 32, field ≤ 24).
   In spec 2 a source cannot be called `time` or `device`.
 - `url` ≤ 200 bytes, `http://` or `https://`. HTTPS **requires** `"insecureTls": true`
-  (the TV cannot verify certificates). HTTPS is skipped while free heap is < 18,000 bytes,
-  which happens on the ESP8266 boards; prefer `http://` for LAN endpoints.
+  (the TV cannot verify certificates).
 - Plain GET only: no headers, no auth tokens, no POST. Response ≤ 2 KiB. One request at a
   time, 3 s deadline (10 s for HTTPS on the ESP32 boards; a theme cannot set it). `interval` 10–86400 s.
-- On the ESP8266 a fetch needs 8,240 bytes of free heap. A theme that leaves less than about
-  8.2 KB free gets no data (`fetchLast` is `refused` in `/api/status`).
+- On the ESP8266, plain HTTP needs 8,240 bytes free and a 1,536-byte block. HTTPS needs
+  22,632 bytes free and a 6,900-byte block before and after the probe for 512-byte TLS
+  records (MFLN). If the probe fails, the full buffer needs 38,504 bytes free and a
+  17,000-byte block, beyond the standard ESP8266 image. A memory refusal keeps the
+  theme loaded. Check `fetchLast` for `refused` and `fetchRefused` in `/api/status`.
 - `path` is a dotted path through objects (`main.temp`, `current.weather_code`). In a spec 2
   theme a number picks a list element (`daily.temperature_2m_max.0`; 0 to 23, no leading
   zero; needs firmware 3.10.0 or later). A spec 1 theme cannot index lists. A list a path goes

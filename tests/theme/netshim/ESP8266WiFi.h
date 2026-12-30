@@ -40,6 +40,10 @@ struct Server {
   // what the code under test did
   unsigned connects = 0;
   unsigned secureConnects = 0;
+  bool mfln = true;
+  std::string probeHost;
+  unsigned probePort = 0, probeSize = 0, probeMs = 0;
+  unsigned probeCost = 0, clients = 0, rx = 0, tx = 0;
   size_t requestBytes = 0;                              // bytes written to a connected socket
   unsigned askedNoSocket = 0;                           // connected() asked of a client that never connected
   void reset() { *this = Server(); }
@@ -129,21 +133,24 @@ namespace BearSSL {
 struct Session {};
 class WiFiClientSecure : public ::WiFiClient {
  public:
-  WiFiClientSecure() : shared_(std::make_shared<Shared>()) {}
+  WiFiClientSecure() : shared_(std::make_shared<Shared>()) { ++g_server.clients; }
   // WiFiClientSecureBearSSL.h:258: the copy shares `_ctx`, with its socket and its trust setting.
   WiFiClientSecure(const WiFiClientSecure& rhs) : ::WiFiClient(), shared_(rhs.shared_) { _timeout = rhs._timeout; }
   std::unique_ptr<::WiFiClient> clone() const override { return std::unique_ptr<::WiFiClient>(new WiFiClientSecure(*this)); }
   int connect(const char* host, uint16_t port) override {
     if (!shared_->insecure) return 0;                     // no trust anchors and not insecure: the handshake fails
+    g_server.rx = shared_->rx;
+    g_server.tx = shared_->tx;
     return ::WiFiClient::connect(host, port);
   }
   using ::WiFiClient::connect;
   void setInsecure() { shared_->insecure = true; }
-  void setBufferSizes(int, int) {}
+  static bool probeMaxFragmentLength(const char* host, uint16_t port, uint16_t size);
+  void setBufferSizes(int rx, int tx) { shared_->rx = rx; shared_->tx = tx; }
   void setSession(Session*) {}
   void setCiphersLessSecure() {}
  protected:
-  struct Shared { std::shared_ptr<SocketCtx> sock; bool insecure = false; };
+  struct Shared { std::shared_ptr<SocketCtx> sock; bool insecure = false; int rx = 16384, tx = 512; };
   void noteConnect() override { ++g_server.secureConnects; }
   std::shared_ptr<SocketCtx>& sock() override { return shared_->sock; }
   std::shared_ptr<Shared> shared_;
@@ -172,3 +179,12 @@ struct EspClass {
 extern EspClass ESP;
 inline void configTime(const char*, const char*, const char*) {}
 inline void analogWriteRange(int) {}
+
+inline bool BearSSL::WiFiClientSecure::probeMaxFragmentLength(const char* host, uint16_t port, uint16_t size) {
+  g_server.probeHost = host;
+  g_server.probePort = port;
+  g_server.probeSize = size;
+  g_now += g_server.probeMs;
+  ESP.freeHeap -= g_server.probeCost;
+  return g_server.mfln;
+}

@@ -1373,7 +1373,15 @@ static void testFetchWiring(const char* clientFile) {
   assert(code.find("http.setTimeout(timeoutMs);") != std::string::npos);
   assert(code.find("uint32_t(millis() - started) >= limitMs") != std::string::npos);
   assert(code.find("smalltv::DataTimeoutMs)") == std::string::npos && code.find("smalltv::DataTimeoutMs /") == std::string::npos);
-  // The https check is a refusal too.
+  // ESP8266: both gates precede construction. The probed size reaches
+  // BearSSL before HTTPClient clones the client. The ESP32 keeps its check.
+  const size_t first = code.find("if (!themeTlsRoom(512)) return Outcome::Refused;");
+  const size_t probe = code.find("SecureClient::probeMaxFragmentLength(");
+  const size_t second = code.find("if (!themeTlsRoom(rx)) return Outcome::Refused;");
+  const size_t secure = code.find("new(std::nothrow) BoundedClient<SecureClient>");
+  const size_t buffers = code.find("secure->setBufferSizes(rx, 512);");
+  assert(chosen < first && first < probe && probe < second && second < secure);
+  assert(secure < buffers && buffers < code.find("http.begin(") && buffers < get);
   assert(code.find("if (ESP.getFreeHeap() < 18000) return Outcome::Refused;") != std::string::npos);
   // No copy of the reply, and no document of everything in it.
   assert(code.find("readDataBody") == std::string::npos && code.find("std::string body") == std::string::npos);

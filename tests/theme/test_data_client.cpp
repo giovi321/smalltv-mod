@@ -17,7 +17,7 @@
 // source: they pass with or without the fix, so a red case is the clone and
 // not the model.
 #include "Platform.h"
-#include "WifiReserve.h"
+#include "TlsGate.h"
 #include "netshim/harness.h"
 
 static const std::string kUrl = "http://weather.example.invalid/v1/forecast";
@@ -74,16 +74,20 @@ struct GateRun {
   std::string value;
   std::shared_ptr<smalltv::DataFetch> request;
 };
-static GateRun gateRun(unsigned freeHeap, unsigned maxBlock) {
+static GateRun gateRun(unsigned freeHeap, unsigned maxBlock, const std::string& url = kUrl,
+                       bool mfln = true, unsigned probeCost = 0, unsigned probeMs = 0) {
   const std::string body = reply(550);
   g_server.reset();
   g_server.segments = {{0, headers(body.size()) + body}};
   g_server.closeAt = 5;
+  g_server.mfln = mfln;
+  g_server.probeCost = probeCost;
+  g_server.probeMs = probeMs;
   g_now += 100000;
   HTTPClient::storeCopy = true;
   ESP.freeHeap = freeHeap; ESP.maxBlock = maxBlock;
   GateRun g;
-  g.request = std::make_shared<smalltv::DataFetch>(oneSource(kUrl), 0);
+  g.request = std::make_shared<smalltv::DataFetch>(oneSource(url), 0);
   const unsigned refusedBefore = themeFetchStats().refused;
   g.started = startThemeDataFetch(g.request);
   g.finished = g.request->finished();
@@ -94,6 +98,36 @@ static GateRun gateRun(unsigned freeHeap, unsigned maxBlock) {
   g.requestBytes = g_server.requestBytes;
   for (const auto& v : g.request->values) if (v.key == "w.t") g.value = v.value;
   return g;
+}
+// #240, #244: the HTTP floor alone cannot pay for BearSSL. A refusal must
+// be counted just once and must precede even the secure client's constructor.
+static void testHttpsGate() {
+  const std::string url = "https://weather.example.invalid/v1/forecast";
+  const unsigned floor = WifiReserveFreeHeap + TLS_HANDSHAKE_COST + 512;
+  auto refused = [](const GateRun& g) {
+    CHECK(g.finished && !g.success && g.last == 2 && g.refused == 1, "last %s, refused %u", lastName(g.last), g.refused);
+    CHECK(!g_server.clients && !g.connects && !g.requestBytes, "a refused fetch built a client or sent a request");
+  };
+  refused(gateRun(18000, 8000, url));
+  refused(gateRun(40000, 1536, url));
+  refused(gateRun(floor - 1, 8000, url));
+  CHECK(g_server.probeHost.empty(), "short of heap: the probe ran");
+  refused(gateRun(40000, TLS_LARGEST_BLOCK - 1, url));
+  CHECK(g_server.probeHost.empty(), "short of a block: the probe ran");
+
+  GateRun g = gateRun(floor, TLS_LARGEST_BLOCK, url);
+  CHECK(g.success && !g.refused && g_server.rx == 512 && g_server.tx == 512, "MFLN: rx %u tx %u", g_server.rx, g_server.tx);
+  CHECK(g_server.probeHost == "weather.example.invalid" && g_server.probePort == 443 && g_server.probeSize == 512,
+        "the probe missed the data host");
+  refused(gateRun(floor, 8000, url, true, 1));   // even a yes may have used heap
+  CHECK(!g_server.probeHost.empty(), "expected a probe");
+  refused(gateRun(30000, 20000, "https://user:pass@other.example:8443/path:456", false));
+  CHECK(g_server.probeHost == "other.example" && g_server.probePort == 8443, "the probe missed the explicit port");
+  refused(gateRun(60000, 8000, url, false));
+  g = gateRun(60000, 20000, url, false);
+  CHECK(g.success && !g.refused && g_server.rx == 16384, "full records with room: rx %u", g_server.rx);
+  g = gateRun(30000, 8000, url, true, 0, smalltv::DataTimeoutMs);
+  CHECK(g.last == 3 && !g.refused && !g_server.clients, "the probe used up the deadline");
 }
 static void testTheFloorIsTheReservePlusTheMeasuredCost() {
   // The floor is built from the reserve, so a change of the reserve moves it. The numbers are pinned here:
@@ -213,6 +247,7 @@ int main() {
   testOneByteUnderTheFloorIsRefused();
   testTheFloorItselfRuns();
   testTheBlockLimitStaysWhereItWas();
+  testHttpsGate();
 
   std::printf("RESULT: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;

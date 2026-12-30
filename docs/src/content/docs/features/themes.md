@@ -256,24 +256,31 @@ fetching, and connect and TLS handshake timeouts are the same as the deadline.
 HTTPS gets the longer deadline there because a TLS handshake on the single
 120 MHz core of the ESP32-C2 boards can take a good part of three seconds by itself. The
 ESP8266 has no FreeRTOS, so there the fetch is one blocking call in the main
-loop, like the ticker and radar fetchers, and the display waits for it within
-the same deadline, three seconds for HTTP and HTTPS alike. A theme cannot set
-its own deadline. An HTTPS fetch is skipped while free heap is below 18,000
-bytes and counts as a failed request. Switching themes cancels the old request
-and discards its result.
+loop, like the ticker and radar fetchers. Both HTTP and HTTPS have a
+three-second deadline. The ESP8266 checks it after the TLS fragment probe
+returns, so a slow probe can hold up the display for longer. A theme cannot
+set its own deadline. Switching themes cancels the old request and discards
+its result.
 Failed requests keep the last displayed values. A source that failed is tried
 again after 1, 2, 4 and 8 minutes, then at its own interval, and a success goes
 back to the interval at once; a wait is never longer than the interval.
 
 The reply is parsed while it arrives and only the declared fields are kept, so
 the firmware never holds the reply (or a document of all of it) in memory. On
-the ESP8266 a fetch is refused, like a failed request, when the free heap or
-the largest free block is too small for the connection and the parse: it needs
-8,240 bytes of free heap (the 5,120-byte Wi-Fi reserve plus 3,120 bytes, the
-most a real fetch took on a device) and a 1,536-byte block. A theme that leaves less
-than about 8.2 KB free on the ESP8266 gets no data, so check the free heap with
-the theme running. The reply's parse may take at most 2 KiB there, and at most 8 KiB on the ESP32
-boards. A reply that needs more fails the whole source, like any failed
+the ESP8266, check free heap and the largest free block with the theme running.
+Plain HTTP needs 8,240 bytes free (the 5,120-byte Wi-Fi reserve plus 3,120
+bytes for the fetch) and a 1,536-byte block.
+
+For HTTPS the ESP8266 first checks for 22,632 bytes free and a 6,900-byte
+block. It then asks the source host and port whether the server can limit
+TLS records to 512 bytes (MFLN). It checks memory again after the probe.
+If the probe succeeds, the same limits apply. Otherwise the full 16 KiB
+receive buffer needs 38,504 bytes free and a 17,000-byte block. The standard
+ESP8266 image has too little RAM for that fallback. A memory refusal leaves
+the theme loaded. The source retries on the same schedule as a failed fetch.
+
+The reply's parse may take at most 2 KiB on the ESP8266 and 8 KiB on the
+ESP32 boards. A reply that needs more fails the whole source, like any failed
 fetch, and keeps its old values: on the ESP8266, 2 KiB holds the usual
 weather replies, but not a source with eight fields and long paths, or a field
 that names a long string or a list. The reply's root must be a JSON object or
