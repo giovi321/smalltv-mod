@@ -123,6 +123,8 @@ class BodyReader : public DataReply {
     at_ += n;
     return n;
   }
+  // The peer closed before the declared Content-Length was reached.
+  bool shortRead() const { return ended_ && length_ > 0 && taken_ < static_cast<size_t>(length_); }
   // The document is complete: the rest of the reply is read and dropped, so a
   // reply that goes on past the cap, stops short of its declared length, or
   // never ends still fails. True when the reply was whole.
@@ -184,12 +186,13 @@ class BodyReader : public DataReply {
 // is the fetch's deadline (dataTimeoutMs), counted from the start of the read.
 template <class Stream>
 bool readDataValues(Stream& stream, int length, const ThemeDataSource& source, std::vector<ThemeValue>& values,
-                    size_t budget = DataParseBudget, uint32_t timeoutMs = DataTimeoutMs) {
+                    size_t budget = DataParseBudget, uint32_t timeoutMs = DataTimeoutMs, bool* shortRead = nullptr) {
+  if (shortRead) *shortRead = false;
   if (length == 0 || length < -1 || length > static_cast<int>(MaxDataBody)) return false;
   BodyReader<Stream> reader(stream, length, timeoutMs);
   const size_t before = values.size();
-  if (!extractThemeValues(reader, source, values, budget)) return false;
-  if (reader.finish()) return true;
+  if (extractThemeValues(reader, source, values, budget) && reader.finish()) return true;
+  if (shortRead) *shortRead = reader.shortRead();
   values.erase(values.begin() + before, values.end());
   return false;
 }

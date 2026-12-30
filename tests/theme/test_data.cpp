@@ -1356,9 +1356,9 @@ static void testFetchWiring(const char* clientFile) {
   assert(esp32.find("if (!context) {\n    noteFetch(Outcome::Refused);\n    return false;\n  }") != std::string::npos);
   assert(esp32.find("    delete context;\n    noteFetch(Outcome::Refused);\n    return false;\n") != std::string::npos);
   // After GET() and before the reply is read: the heap for the parse.
-  const size_t get = code.find("http.GET() != HTTP_CODE_OK");
+  const size_t get = code.find("const int code = http.GET();");
   const size_t parseGate = code.find("if (ESP.getFreeHeap() < smalltv::FetchParseHeap) return Outcome::Refused;");
-  const size_t parse = code.find("smalltv::readDataValues(stream, http.getSize(), request.source, request.values, smalltv::DataParseBudget, timeoutMs)");
+  const size_t parse = code.find("smalltv::readDataValues(stream, http.getSize(), request.source, request.values, smalltv::DataParseBudget, timeoutMs, &shortRead)");
   assert(get != std::string::npos && parseGate != std::string::npos && parse != std::string::npos);
   assert(get < parseGate && parseGate < parse);
   // One deadline per fetch (dataTimeoutMs, 10 s for HTTPS on the ESP32 boards, else 3 s), chosen from the

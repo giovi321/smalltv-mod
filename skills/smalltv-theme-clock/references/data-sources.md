@@ -18,8 +18,10 @@ Use only when the clock shows live values. The TV polls each URL itself.
 - Plain GET only: no headers, no auth tokens, no POST. Response ≤ 2 KiB. One request at a
   time, 3 s deadline (10 s for HTTPS on the ESP32 boards; a theme cannot set it). `interval` 10–86400 s.
 - On the ESP8266, plain HTTP needs 8,240 bytes free and a 1,536-byte block. HTTPS needs
-  22,632 bytes free and a 6,900-byte block before and after the probe for 512-byte TLS
-  records (MFLN). If the probe fails, the full buffer needs 38,504 bytes free and a
+  22,632 bytes free and a 6,900-byte block for 512-byte TLS records (MFLN), even
+  on a cache hit. The device remembers successful probes for up to four host and port
+  pairs across theme changes. It retries failed probes at the next scheduled fetch.
+  Without MFLN the full buffer needs 38,504 bytes free and a
   17,000-byte block, beyond the standard ESP8266 image. A memory refusal keeps the
   theme loaded. Check `fetchLast` for `refused` and `fetchRefused` in `/api/status`.
 - `path` is a dotted path through objects (`main.temp`, `current.weather_code`). In a spec 2

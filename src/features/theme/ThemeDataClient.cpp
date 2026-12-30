@@ -98,6 +98,40 @@ smalltv::FetchStats g_fetchStats;
 void noteFetch(Outcome outcome) { g_fetchStats.note(static_cast<int>(outcome)); }
 
 #if defined(SMALLTV_ESP8266)
+// Keep only a yes. A dropped connection also gives a no, and the full
+// receive buffer will not fit the standard image. Try again on the source's
+// normal retry schedule. One theme's worth of entries, shared across rotations.
+struct MflnEntry {
+  char host[48];
+  uint16_t port;   // zero when unused
+  uint8_t connectFails;
+
+  void note(int code) {
+    // As for Yahoo (#254), one failed connect may just be a timeout.
+    if (code == HTTPC_ERROR_CONNECTION_FAILED && ++connectFails < 3) return;
+    connectFails = 0;
+    if (code < 0) port = 0;
+  }
+};
+MflnEntry g_mfln[smalltv::MaxDataSources] = {};
+
+MflnEntry* cachedMfln(const std::string& host, uint16_t port) {
+  for (auto& entry : g_mfln) if (entry.port == port && host == entry.host) return &entry;
+  return nullptr;
+}
+
+MflnEntry* rememberMfln(const std::string& host, uint16_t port) {
+  // Bound the RAM cost. Probe longer names every time rather than truncate.
+  if (host.size() >= sizeof g_mfln[0].host) return nullptr;
+  static uint8_t next = 0;
+  auto& entry = g_mfln[next];
+  next = (next + 1) % smalltv::MaxDataSources;
+  memcpy(entry.host, host.c_str(), host.size() + 1);
+  entry.port = port;
+  entry.connectFails = 0;
+  return &entry;
+}
+
 // tlsHeapReady() can unload the theme making this request. Use its limits
 // here without releasing anything. The measured handshake cost includes
 // BearSSL's 1,496 B validator even with setInsecure() (#244).
@@ -124,6 +158,9 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   const uint32_t timeoutMs = smalltv::dataTimeoutMs(https);
   Deadline deadline(request, timeoutMs);
   std::unique_ptr<NetClient> client;
+#if defined(SMALLTV_ESP8266)
+  MflnEntry* entry = nullptr;
+#endif
   if (https) {
 #if defined(SMALLTV_ESP8266)
     // The probe opens its own socket. Check before it and again afterwards,
@@ -132,7 +169,12 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
     uint16_t port = 443;
     const std::string host = smalltv::urlHost(request.source.url, &port);
     if (host.empty() || !port) return Outcome::Failed;
-    const uint16_t rx = SecureClient::probeMaxFragmentLength(host.c_str(), port, 512) ? 512 : 16384;
+    entry = cachedMfln(host, port);
+    uint16_t rx = 512;
+    if (!entry) {
+      if (SecureClient::probeMaxFragmentLength(host.c_str(), port, 512)) entry = rememberMfln(host, port);
+      else rx = 16384;
+    }
     if (!themeTlsRoom(rx)) return Outcome::Refused;
     if (deadline.expired()) return Outcome::Failed;
 #else
@@ -165,7 +207,11 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   http.useHTTP10(true);
   if (!http.begin(*client, request.source.url.c_str())) return Outcome::Failed;
   http.addHeader("Accept", "application/json");
-  if (http.GET() != HTTP_CODE_OK || deadline.expired()) return Outcome::Failed;
+  const int code = http.GET();
+#if defined(SMALLTV_ESP8266)
+  if (entry) entry->note(code);
+#endif
+  if (code != HTTP_CODE_OK || deadline.expired()) return Outcome::Failed;
 #if defined(SMALLTV_ESP8266)
   // The network objects are up now, so the heap that is free is what the parse
   // has. The allocator keeps the parse inside DataParseBudget; refuse when
@@ -174,8 +220,14 @@ __attribute__((noinline)) Outcome fetchValues(smalltv::DataFetch& request) {
   if (ESP.getFreeHeap() < smalltv::FetchParseHeap) return Outcome::Refused;
 #endif
   BodyStream stream{http.getStream(), deadline};
-  const bool complete = smalltv::readDataValues(stream, http.getSize(), request.source, request.values, smalltv::DataParseBudget, timeoutMs);
+  bool shortRead = false;
+  const bool complete = smalltv::readDataValues(stream, http.getSize(), request.source, request.values, smalltv::DataParseBudget, timeoutMs, &shortRead);
   http.end();
+#if defined(SMALLTV_ESP8266)
+  // A record too large for the buffer can cut a reply short (#140).
+  // Invalid JSON in a complete reply says nothing about the TLS transport.
+  if (entry && shortRead) entry->port = 0;
+#endif
   return complete && !request.cancelled() ? Outcome::Ok : Outcome::Failed;
 }
 bool fetchThemeSource(smalltv::DataFetch& request) {

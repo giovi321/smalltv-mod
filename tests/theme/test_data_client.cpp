@@ -102,7 +102,7 @@ static GateRun gateRun(unsigned freeHeap, unsigned maxBlock, const std::string& 
 // #240, #244: the HTTP floor alone cannot pay for BearSSL. A refusal must
 // be counted just once and must precede even the secure client's constructor.
 static void testHttpsGate() {
-  const std::string url = "https://weather.example.invalid/v1/forecast";
+  const std::string url = "https://gate.example.invalid/v1/forecast";
   const unsigned floor = WifiReserveFreeHeap + TLS_HANDSHAKE_COST + 512;
   auto refused = [](const GateRun& g) {
     CHECK(g.finished && !g.success && g.last == 2 && g.refused == 1, "last %s, refused %u", lastName(g.last), g.refused);
@@ -117,17 +117,85 @@ static void testHttpsGate() {
 
   GateRun g = gateRun(floor, TLS_LARGEST_BLOCK, url);
   CHECK(g.success && !g.refused && g_server.rx == 512 && g_server.tx == 512, "MFLN: rx %u tx %u", g_server.rx, g_server.tx);
-  CHECK(g_server.probeHost == "weather.example.invalid" && g_server.probePort == 443 && g_server.probeSize == 512,
+  CHECK(g_server.probeHost == "gate.example.invalid" && g_server.probePort == 443 && g_server.probeSize == 512,
         "the probe missed the data host");
-  refused(gateRun(floor, 8000, url, true, 1));   // even a yes may have used heap
+  refused(gateRun(floor, 8000, "https://cost.example/", true, 1));   // even a yes may have used heap
   CHECK(!g_server.probeHost.empty(), "expected a probe");
   refused(gateRun(30000, 20000, "https://user:pass@other.example:8443/path:456", false));
   CHECK(g_server.probeHost == "other.example" && g_server.probePort == 8443, "the probe missed the explicit port");
-  refused(gateRun(60000, 8000, url, false));
-  g = gateRun(60000, 20000, url, false);
+  refused(gateRun(60000, 8000, "https://full.example/", false));
+  g = gateRun(60000, 20000, "https://full.example/", false);
   CHECK(g.success && !g.refused && g_server.rx == 16384, "full records with room: rx %u", g_server.rx);
-  g = gateRun(30000, 8000, url, true, 0, smalltv::DataTimeoutMs);
+  g = gateRun(30000, 8000, "https://slow.example/", true, 0, smalltv::DataTimeoutMs);
   CHECK(g.last == 3 && !g.refused && !g_server.clients, "the probe used up the deadline");
+}
+static void testMflnCache() {
+  const std::string url = "https://one.example/a";
+  auto fetch = [](const std::string& u, bool probe) {
+    const GateRun g = gateRun(30000, 8000, u);
+    CHECK(g.success && g.connects == 1 && g_server.rx == 512, "fetch failed: %s", u.c_str());
+    CHECK(!g_server.probeHost.empty() == probe, "%s: expected probe %d", u.c_str(), probe);
+  };
+  fetch(url, true);
+  fetch("https://ONE.example:443/b", false);
+  fetch("https://one.example:8443/a", true);
+  fetch("https://two.example/a", true);
+  fetch("https://three.example/a", true);
+  fetch(url, false);
+  fetch("https://four.example/a", true);
+  fetch(url, true);   // oldest of four replaced
+  CHECK(gateRun(18000, 8000, url).refused == 1 && !g_server.clients, "cached yes bypassed heap check");
+  CHECK(gateRun(30000, 6000, url).refused == 1 && !g_server.clients, "cached yes bypassed block check");
+  fetch(url, false);
+  g_server.reset();
+  g_server.segments = {{0, "HTTP/1.0 404 Not Found\r\n\r\n"}};
+  CHECK(!runFetch(url).ok, "HTTP error passed");
+  fetch(url, false);
+  // A dropped connection says nothing about MFLN (#254). Count consecutive
+  // failures for this host and port only. A successful connect starts over.
+  auto drop = [&]() {
+    g_server.reset();
+    g_server.accept = false;
+    CHECK(!runFetch(url).ok && g_server.probeHost.empty() && g_server.connects == 1, "expected cached connect failure");
+  };
+  drop();
+  fetch(url, false);
+  drop();
+  drop();
+  fetch("https://one.example:8443/a", true);
+  drop();
+  fetch(url, true);
+  fetch("https://one.example:8443/a", false);
+
+  g_server.reset();
+  g_server.segments = {{0, headers(4) + "oops"}};
+  g_server.closeAt = 5;
+  CHECK(!runFetch(url).ok, "invalid JSON passed");
+  fetch(url, false);
+  g_server.reset();
+  g_server.segments = {{0, headers(550) + "{"}};
+  g_server.closeAt = 5;
+  CHECK(!runFetch(url).ok, "short body passed");
+  fetch(url, true);
+  g_server.reset();
+  g_server.closeAt = 1;
+  CHECK(!runFetch(url).ok, "lost headers passed");
+  fetch(url, true);
+
+  const std::string prefix = "https://" + std::string(47, 'a');
+  fetch(prefix + "/", true);
+  fetch(prefix + "b/", true);
+  fetch(prefix + "b/", true);
+  fetch(prefix + "/", false);
+
+  // The full buffer will not fit the standard image. A temporary outage
+  // must not lock a source out once the network is back.
+  const std::string full = "https://no.example/";
+  for (int i = 0; i < 4; ++i) {
+    CHECK(gateRun(30000, 8000, full, false).refused == 1 && !g_server.probeHost.empty() && !g_server.clients, "miss %d", i);
+  }
+  fetch(full, true);
+  fetch(full, false);
 }
 static void testTheFloorIsTheReservePlusTheMeasuredCost() {
   // The floor is built from the reserve, so a change of the reserve moves it. The numbers are pinned here:
@@ -248,6 +316,7 @@ int main() {
   testTheFloorItselfRuns();
   testTheBlockLimitStaysWhereItWas();
   testHttpsGate();
+  testMflnCache();
 
   std::printf("RESULT: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;

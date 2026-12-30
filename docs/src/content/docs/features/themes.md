@@ -272,12 +272,24 @@ Plain HTTP needs 8,240 bytes free (the 5,120-byte Wi-Fi reserve plus 3,120
 bytes for the fetch) and a 1,536-byte block.
 
 For HTTPS the ESP8266 first checks for 22,632 bytes free and a 6,900-byte
-block. It then asks the source host and port whether the server can limit
-TLS records to 512 bytes (MFLN). It checks memory again after the probe.
-If the probe succeeds, the same limits apply. Otherwise the full 16 KiB
-receive buffer needs 38,504 bytes free and a 17,000-byte block. The standard
-ESP8266 image has too little RAM for that fallback. A memory refusal leaves
-the theme loaded. The source retries on the same schedule as a failed fetch.
+block. It probes the server for support for 512-byte TLS records (MFLN)
+unless a previous probe succeeded for that host and port. It checks memory
+again before connecting, even on a cache hit. For 512-byte records the
+same limits apply.
+Otherwise the full 16 KiB receive buffer needs 38,504 bytes free and a
+17,000-byte block. The standard ESP8266 image has too little RAM for that
+fallback. A memory refusal leaves the theme loaded. The source retries on
+the same schedule as a failed fetch.
+
+The ESP8266 remembers up to four successful probes across theme changes.
+Each hit saves one connection. A failed probe is retried at the source's
+next scheduled fetch. Host names longer than 47 bytes are probed on every
+fetch. Rebooting clears the cache.
+
+Three consecutive connection failures for a host and port trigger a new
+probe on the next fetch. Other transport errors and a connection closing
+short of the declared reply length trigger it after one failure. An HTTP
+error status or invalid JSON alone leaves the cached result in place.
 
 The reply's parse may take at most 2 KiB on the ESP8266 and 8 KiB on the
 ESP32 boards. A reply that needs more fails the whole source, like any failed
