@@ -461,7 +461,7 @@ jobs:
       # afterwards to write proper notes keeps whatever you put there: the action
       # only sets the body when it creates the release.
       - name: Attach to release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5
         with:
           files: dist/*
           generate_release_notes: true
