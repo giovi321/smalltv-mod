@@ -373,6 +373,7 @@ void HaSettings::setDefaults() {
   brokerUser = "";
   brokerPass = "";
   dwellSec   = DEFAULT_HA_DWELL_SEC;
+  carouselScreens = false;
 }
 
 void HaSettings::toJson(JsonObject o, bool includeSecrets) const {
@@ -382,6 +383,7 @@ void HaSettings::toJson(JsonObject o, bool includeSecrets) const {
   o["passSet"]    = brokerPass.length() > 0;
   if (includeSecrets) o["brokerPass"] = brokerPass;
   o["dwellSec"]   = dwellSec;
+  o["carouselScreens"] = carouselScreens;
 }
 
 void HaSettings::fromJson(JsonObjectConst o) {
@@ -394,6 +396,7 @@ void HaSettings::fromJson(JsonObjectConst o) {
     if (p.length()) brokerPass = p;
   }
   if (o["dwellSec"].is<int>()) dwellSec = constrain((int)o["dwellSec"], HA_DWELL_MIN_SEC, HA_DWELL_MAX_SEC);
+  if (o["carouselScreens"].is<bool>()) carouselScreens = o["carouselScreens"].as<bool>();
   if (brokerHost.length() >= MAX_HA_HOST_LEN) brokerHost.remove(MAX_HA_HOST_LEN - 1);
   if (brokerUser.length() >= MAX_HA_USER_LEN) brokerUser.remove(MAX_HA_USER_LEN - 1);
   if (brokerPass.length() >= MAX_HA_PASS_LEN) brokerPass.remove(MAX_HA_PASS_LEN - 1);

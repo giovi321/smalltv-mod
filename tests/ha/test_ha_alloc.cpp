@@ -152,9 +152,11 @@ static void touchEveryPath(Settings& s, bool storeUp, const char* label) {
   haScreensService();                                                       // the debounced write
   uint8_t live = haScreensLive();
   const HaScreen* first = haScreenAt(0);
+  int found = haScreenFind("hall");
   bool dirty = haScreensTakeDirty();
   CHECK(live == (storeUp ? 1 : 0), "%s: live screens %u", label, live);
   CHECK((first != nullptr) == storeUp, "%s: screen 0 %s", label, first ? "there" : "missing");
+  CHECK(found == (storeUp ? 0 : -1), "%s: find hall %d", label, found);
   if (storeUp) CHECK(first && !strcmp(first->name, "hall") && dirty, "%s: store works", label);
   else CHECK(!dirty, "%s: nothing changed, nothing dirty", label);
 
@@ -494,6 +496,43 @@ static void testTakenLater() {
   CHECK(liveBlocks() == 0, "later: off gives everything back");
 }
 
+// haScreenFind(): the live index of a slot name — the identity a renderer
+// keeps when the live set changes shape (the list is sorted by slot, so
+// indexes shift when a screen arrives or expires).
+static void testFind() {
+  Settings s; s.setDefaults();
+  mqttBegin(s);
+  boot(s, "", false);
+  CHECK(haScreensAlloc(), "find: store taken");
+  haScreensBegin();
+  static const char kJson[] = "{\"bg\":\"#000000\",\"draw\":[{\"t\":\"text\",\"x\":4,\"y\":4,\"s\":2,\"c\":\"#FFFFFF\",\"v\":\"hi\"}]}";
+  haScreensApply("b", (const uint8_t*)kJson, strlen(kJson));
+  haScreensApply("a", (const uint8_t*)kJson, strlen(kJson));
+  haScreensApply("c", (const uint8_t*)kJson, strlen(kJson));
+  CHECK(haScreensLive() == 3, "find: three live screens");
+  CHECK(haScreenFind("a") == 0 && haScreenFind("b") == 1 && haScreenFind("c") == 2,
+        "find: sorted by slot, indexes 0/1/2, got %d/%d/%d",
+        haScreenFind("a"), haScreenFind("b"), haScreenFind("c"));
+  CHECK(haScreenFind("zz") == -1, "find: unknown slot is -1");
+  // A screen arriving before the current one shifts indexes; the name does not.
+  haScreensApply("aa", (const uint8_t*)kJson, strlen(kJson));
+  CHECK(haScreenFind("b") == 2, "find: b moved to index 2 after aa arrived, got %d", haScreenFind("b"));
+  CHECK(haScreenFind("c") == 3, "find: c moved to index 3, got %d", haScreenFind("c"));
+  // Deleting a slot takes it out of the live list.
+  haScreensApply("aa", nullptr, 0);
+  CHECK(haScreenFind("aa") == -1, "find: deleted slot is -1");
+  CHECK(haScreenFind("b") == 1, "find: b back to index 1, got %d", haScreenFind("b"));
+  // Expiry drops the screen out of the live list.
+  static const char kTtl[] = "{\"ttl\":1,\"bg\":\"#000000\",\"draw\":[{\"t\":\"text\",\"x\":4,\"y\":4,\"s\":2,\"c\":\"#FFFFFF\",\"v\":\"hi\"}]}";
+  haScreensApply("d", (const uint8_t*)kTtl, strlen(kTtl));
+  CHECK(haScreenFind("d") == 3, "find: d live before its ttl, got %d", haScreenFind("d"));
+  g_now += 2000;
+  CHECK(haScreenFind("d") == -1, "find: d expired out of the live list");
+  CHECK(haScreenFind("b") == 1, "find: b unaffected by d's expiry, got %d", haScreenFind("b"));
+  haScreensFree();
+  CHECK(liveBlocks() == 0, "find: store given back");
+}
+
 int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);   // a crash must not swallow the lines before it
   testOff();
@@ -510,6 +549,7 @@ int main() {
   testSyncWithoutBoot();
   testReleaseAndReentry();
   testTakenLater();
+  testFind();
   if (g_failed) {
     printf("ha alloc tests: %d of %d checks FAILED\n", g_failed, g_checks);
     return 1;

@@ -484,6 +484,8 @@ small.hint{display:block;color:var(--mut);margin-top:4px;font-size:12px}
     <div><label>Port</label><input id="haBrokerPort" type="number" min="1" max="65535"></div>
     <div><label>Show each screen (s)</label><input id="haDwellSec" type="number" min="3" max="300"></div>
    </div>
+   <div class="chk"><input id="haCarouselScreens" type="checkbox"><label>Include Home Assistant screens on carousel rotation</label></div>
+   <small class="hint">Applies in Carousel mode with Home Assistant ticked: each live screen gets its own slice of the carousel's seconds per page, in slot order, and the button steps through the screens before moving to the next mode. Leave it off to keep Home Assistant as one carousel page, rotating at the dwell time above.</small>
    <div class="row">
     <div><label>Username <span class="muted">(optional)</span></label><input id="haBrokerUser" type="text" autocomplete="off"></div>
     <div><label>Password <span class="muted">(optional)</span></label><input id="haBrokerPass" type="password" autocomplete="new-password" placeholder="(unchanged)"></div>
@@ -785,7 +787,7 @@ function loadConfig(){return j('/api/config').then(function(c){C=c;
  // HA / MQTT slice
  var h=c.ha||{};
  sv('haBrokerHost',h.brokerHost); sv('haBrokerPort',h.brokerPort||1883);
- sv('haBrokerUser',h.brokerUser); sv('haDwellSec',h.dwellSec!=null?h.dwellSec:15);
+ sv('haBrokerUser',h.brokerUser); sv('haDwellSec',h.dwellSec!=null?h.dwellSec:15); sc('haCarouselScreens',!!h.carouselScreens);
  var hp=$('haBrokerPass'); if(hp){hp.value='';hp.placeholder=h.passSet?'(unchanged)':'(optional)';}
  // ticker slice
  T_TEXT.forEach(function(k){sv(k,t[k])});
@@ -987,7 +989,7 @@ function collect(){
  if($('usage')) o.usage={usageUrl:gv('usageUrl'), pollSec:parseInt(gv('usagePollSec'))||0, hide5h:gc('usageHide5h')};
  // HA / MQTT slice (blank password keeps the stored one, so only send what was typed)
  if($('ha')){var _h={brokerHost:gv('haBrokerHost'),brokerPort:parseInt(gv('haBrokerPort'))||1883,
-  brokerUser:gv('haBrokerUser'),dwellSec:parseInt(gv('haDwellSec'))||15};
+  brokerUser:gv('haBrokerUser'),dwellSec:parseInt(gv('haDwellSec'))||15,carouselScreens:gc('haCarouselScreens')};
   var _hp=gv('haBrokerPass'); if(_hp)_h.brokerPass=_hp; o.ha=_h;}
  // clock slice
  if($('tz')){var _tzn=gv('tz'); var _tzp=(_tzn in TZMAP)?TZMAP[_tzn]:((C.clock&&C.clock.tz===_tzn&&C.clock.tzPosix)?C.clock.tzPosix:'UTC0');

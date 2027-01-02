@@ -104,27 +104,80 @@ static void renderWaiting(const Settings& s) {
   gfxDrawCentered("MQTT card in settings", 188, 1, C_DGRAY);
 }
 
+// True when the carousel rotates this mode's screens, one carousel slice
+// each: mode is MODE_CAROUSEL, Home Assistant is ticked in the carousel and
+// the HA "screens in the carousel rotation" option is on. The mode's own
+// dwell rotation steps aside then.
+static bool carouselDriven(const Settings& s) {
+  return s.mode == MODE_CAROUSEL && s.carouselHa && s.ha.carouselScreens;
+}
+
+// Select a live screen by index, keeping pageSlot_ in sync: the slot name is
+// the screen's identity across changes of the live set (sorted by slot, so
+// indexes shift when a screen arrives or expires).
+void HaMode::selectPage(uint8_t idx) {
+  page_ = idx;
+  needRender_ = true;
+  const HaScreen* sc = haScreenAt(idx);
+  pageSlot_[0] = 0;
+  if (sc) strlcpy(pageSlot_, sc->name, sizeof(pageSlot_));
+}
+
+// Re-resolve page_ against the current live list by slot name, so a screen
+// arriving or expiring does not shift what is on screen. When the slot is
+// gone, fall back to the old index clamp.
+void HaMode::resolvePage(uint8_t live) {
+  if (!live) { page_ = 0; pageSlot_[0] = 0; return; }
+  if (pageSlot_[0]) {
+    const int idx = haScreenFind(pageSlot_);
+    if (idx >= 0) { page_ = (uint8_t)idx; return; }
+  }
+  if (page_ >= live) page_ = 0;
+  const HaScreen* sc = haScreenAt(page_);
+  pageSlot_[0] = 0;
+  if (sc) strlcpy(pageSlot_, sc->name, sizeof(pageSlot_));
+}
+
+bool HaMode::carouselNextPage(const Settings& s) {
+  if (!carouselDriven(s)) return false;   // a single carousel page, as before
+  uint8_t live = haScreensLive();
+  if (live < 2) return false;             // 0 (the waiting screen) or 1: one slice
+  resolvePage(live);                      // the set may have changed shape
+  if (page_ >= live - 1) {                // on the last screen: wrap, next mode
+    selectPage(0);
+    return false;
+  }
+  selectPage(page_ + 1);
+  return true;
+}
+
+void HaMode::carouselFirstPage(const Settings& s) {
+  if (!carouselDriven(s)) return;
+  selectPage(0);
+}
+
 void HaMode::begin(const Settings& s) {
   (void)s;
   haScreensBegin();          // load the persisted screens once
-  page_ = 0;
+  selectPage(0);
   lastLive_ = 0xFF;
   lastRotate_ = millis();
-  needRender_ = true;
 }
 
 void HaMode::invalidate(const Settings& s) {
   (void)s;
   haScreensReload();         // re-read /ha_screens.json
-  page_ = 0;
+  selectPage(0);
   lastLive_ = 0xFF;
   lastRotate_ = millis();
-  needRender_ = true;
 }
 
 void HaMode::nextPage() {
   uint8_t live = haScreensLive();
-  if (live > 1) page_ = (page_ + 1) % live;
+  if (live > 1) {
+    resolvePage(live);
+    selectPage((page_ + 1) % live);
+  }
   lastRotate_ = millis();    // the auto-rotation dwell restarts on the page just chosen
   needRender_ = true;
 }
@@ -132,22 +185,25 @@ void HaMode::nextPage() {
 void HaMode::service(const Settings& s) {
   uint8_t live = haScreensLive();
 
-  // A screen arrived / changed / was deleted over MQTT.
-  if (haScreensTakeDirty()) needRender_ = true;
+  // A screen arrived / changed / was deleted over MQTT. The live list is
+  // sorted by slot, so the change can shift indexes: re-resolve the page by
+  // slot name so the same screen stays on screen.
+  const bool dirty = haScreensTakeDirty();
+  if (dirty) needRender_ = true;
 
   // A ttl expired (or one arrived while we looked elsewhere): the rotation
   // changed shape.
-  if (live != lastLive_) {
+  if (dirty || live != lastLive_) {
     lastLive_ = live;
-    if (page_ >= live) page_ = 0;
+    resolvePage(live);
     needRender_ = true;
   }
 
-  // Rotate at the configured dwell.
-  if (live > 1 && millis() - lastRotate_ >= (uint32_t)s.ha.dwellSec * 1000UL) {
-    page_ = (page_ + 1) % live;
+  // Rotate at the configured dwell, unless the carousel drives the screens
+  // (each gets a full carousel slice then).
+  if (!carouselDriven(s) && live > 1 && millis() - lastRotate_ >= (uint32_t)s.ha.dwellSec * 1000UL) {
+    selectPage((page_ + 1) % live);
     lastRotate_ = millis();
-    needRender_ = true;
   }
 
   if (needRender_) {
@@ -159,7 +215,7 @@ void HaMode::service(const Settings& s) {
 void HaMode::render(const Settings& s, uint8_t live) {
   if (!live) { renderWaiting(s); return; }
   const HaScreen* sc = haScreenAt(page_);
-  if (!sc) { page_ = 0; sc = haScreenAt(0); }
+  if (!sc) { selectPage(0); sc = haScreenAt(0); }
   if (!sc) { renderWaiting(s); return; }
   renderScreen(*sc, page_, live);
 }
