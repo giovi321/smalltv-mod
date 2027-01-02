@@ -163,6 +163,7 @@ struct HaSettings {
   String   brokerUser;    // optional
   String   brokerPass;    // optional secret
   uint16_t dwellSec;      // per-screen time in the HA rotation
+  bool     carouselScreens; // MODE_CAROUSEL: each live screen gets its own carousel slice
 
   void setDefaults();
   void toJson(JsonObject o, bool includeSecrets) const;

@@ -7,7 +7,8 @@
 // step(), and a notification overlay calls release() and credit().
 //
 // A switch calls wake() on the incoming mode: repaint from cached data, no
-// refetch.
+// refetch. A mode can also show internal pages of its own (the HA screens):
+// carouselNextPage() walks them, one carousel slice each, before moving on.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -50,11 +51,17 @@ class Carousel {
   DisplayMode* service(const Settings& s, uint32_t now) {
     if (count_ == 0) return nullptr;
     if (since_ == 0) since_ = now;
-    if (!carouselHas(s, modes_[idx_])) next(s);   // settings changed
+    if (!carouselHas(s, modes_[idx_])) {          // settings changed
+      next(s);
+      since_ = now;        // the incoming page starts a full slice, and nothing
+      return modes_[idx_];  // else moves this pass (no double advance)
+    }
     // paused_: the button froze the rotation on the current page
     if (!paused_ && now - since_ >= (uint32_t)s.carouselSec * 1000UL) {
       since_ = now;
-      next(s);
+      // A mode with internal pages (the HA screens) gives each its own slice
+      // before the carousel moves on to the next mode.
+      if (!modes_[idx_]->carouselNextPage(s)) next(s);
     }
     return modes_[idx_];
   }
@@ -66,15 +73,20 @@ class Carousel {
     idx_ = 0;
     since_ = now;
     if (!carouselHas(s, modes_[0])) next(s);         // 0 not ticked -> first ticked
-    else modes_[0]->wake(s);
+    else {                                           // entering: first internal page too
+      modes_[0]->wake(s);
+      modes_[0]->carouselFirstPage(s);
+    }
   }
 
   // The button's Next action: manual navigation stops the auto-rotation.
+  // It walks the current mode's internal pages first (the HA screens), then
+  // moves to the next mode.
   void step(const Settings& s, uint32_t now) {
     if (count_ == 0) return;
     paused_ = true;
     since_ = now;
-    next(s);
+    if (!modes_[idx_]->carouselNextPage(s)) next(s);
   }
 
   // Back to the normal rotation after step().
@@ -100,6 +112,7 @@ class Carousel {
         modes_[idx_]->freeForRequest();
         idx_ = cand;
         modes_[cand]->wake(s);
+        modes_[cand]->carouselFirstPage(s);   // internal pages start at the first
       }
       return;
     }

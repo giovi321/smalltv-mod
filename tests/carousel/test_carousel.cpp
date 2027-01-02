@@ -25,6 +25,12 @@ static int g_failed = 0, g_checks = 0;
 static std::string g_calls;
 static std::string calls() { std::string c = g_calls; g_calls.clear(); return c; }
 
+// Mirrors HaMode's carouselDriven() predicate (src/features/ha/HaMode.cpp):
+// carousel mode, Home Assistant ticked, and the ha.carouselScreens option on.
+static bool subPagesOn(const Settings& s) {
+  return s.mode == MODE_CAROUSEL && s.carouselHa && s.ha.carouselScreens;
+}
+
 struct Page : DisplayMode {
   Page(const char* name, uint8_t mode) : name_(name), mode_(mode) {}
   const char* id() const override { return name_; }
@@ -32,8 +38,23 @@ struct Page : DisplayMode {
   void invalidate(const Settings&) override { g_calls += std::string("!") + name_ + " "; }
   void wake(const Settings&) override { g_calls += std::string("+") + name_ + " "; }
   void freeForRequest() override { g_calls += std::string("-") + name_ + " "; }
+  // Internal pages (the HA screens with the carousel option on): ">name<n>"
+  // is carouselNextPage() landing on page n, "^name" is carouselFirstPage().
+  // Gated like the real HaMode, so the option off means no sub-pages at all.
+  bool carouselNextPage(const Settings& s) override {
+    if (!subPagesOn(s) || pages_ < 2) return false;
+    pageIdx_ = (pageIdx_ + 1) % pages_;
+    g_calls += std::string(">") + name_ + char('0' + pageIdx_) + " ";
+    return pageIdx_ != 0;
+  }
+  void carouselFirstPage(const Settings& s) override {
+    if (!subPagesOn(s) || pages_ < 2) return;
+    pageIdx_ = 0;
+    g_calls += std::string("^") + name_ + " ";
+  }
   const char* name_;
   uint8_t mode_;
+  uint8_t pages_ = 1, pageIdx_ = 0;
 };
 static Page ticker("ticker", MODE_STOCKS), usage("usage", MODE_USAGE), radar("radar", MODE_RADAR),
             rain("rain", MODE_RAIN), calendar("calendar", MODE_CALENDAR), ha("ha", MODE_HA),
@@ -206,6 +227,104 @@ static void testNothingCompiledIn() {
   CHECK(calls() == "");
 }
 
+// A mode with internal pages (the HA screens with the carousel option on):
+// each gets a full slice, in order, then the carousel moves to the next mode.
+static void testSubPages() {
+  smalltv::Carousel c(ALL, N);
+  ha.pages_ = 3; ha.pageIdx_ = 0;
+  Settings s = ticked({&ticker, &ha, &theme});
+  s.ha.carouselScreens = true;
+  CHECK(c.service(s, 1000) == &ticker);
+  CHECK(c.service(s, 1000 + SLICE) == &ha);         // enter HA: the first screen
+  CHECK(calls() == "-ticker +ha ^ha ");
+  CHECK(c.service(s, 1000 + 2 * SLICE) == &ha);     // second screen, a full slice
+  CHECK(calls() == ">ha1 ");
+  CHECK(c.service(s, 1000 + 3 * SLICE) == &ha);     // third screen
+  CHECK(calls() == ">ha2 ");
+  CHECK(c.service(s, 1000 + 4 * SLICE) == &theme);  // wrapped past the last: next mode
+  CHECK(calls() == ">ha0 -ha +theme ");
+  CHECK(c.service(s, 1000 + 5 * SLICE) == &ticker); // and round
+  CHECK(calls() == "-theme +ticker ");
+  ha.pages_ = 1; ha.pageIdx_ = 0;
+}
+
+// The button walks the internal pages first, then moves to the next mode.
+static void testStepSubPages() {
+  smalltv::Carousel c(ALL, N);
+  ha.pages_ = 3; ha.pageIdx_ = 0;
+  Settings s = ticked({&ticker, &ha, &theme});
+  s.ha.carouselScreens = true;
+  c.service(s, 1000);                               // on the ticker
+  c.step(s, 2000);                                  // next mode: HA's first screen
+  CHECK(c.service(s, 2000) == &ha);
+  CHECK(calls() == "-ticker +ha ^ha ");
+  c.step(s, 3000);                                  // second screen
+  CHECK(c.service(s, 3000) == &ha);
+  CHECK(calls() == ">ha1 ");
+  c.step(s, 4000);                                  // third screen
+  CHECK(calls() == ">ha2 ");
+  c.step(s, 5000);                                  // wrapped: the next mode
+  CHECK(c.service(s, 5000) == &theme);
+  CHECK(calls() == ">ha0 -ha +theme ");
+  CHECK(c.service(s, 5000 + 100 * SLICE) == &theme); // paused: stays put
+  ha.pages_ = 1; ha.pageIdx_ = 0;
+}
+
+// One live screen (or none): a single slice even with the option on.
+static void testSubPagesSingle() {
+  smalltv::Carousel c(ALL, N);
+  ha.pages_ = 1;
+  Settings s = ticked({&ticker, &ha, &theme});
+  s.ha.carouselScreens = true;
+  CHECK(c.service(s, 1000) == &ticker);
+  CHECK(c.service(s, 1000 + SLICE) == &ha);
+  CHECK(calls() == "-ticker +ha ");
+  CHECK(c.service(s, 1000 + 2 * SLICE) == &theme);  // no extra slice for HA
+  CHECK(calls() == "-ha +theme ");
+}
+
+// The option off: internal pages are ignored, HA is a single slice as before.
+static void testSubPagesOptionOff() {
+  smalltv::Carousel c(ALL, N);
+  ha.pages_ = 3; ha.pageIdx_ = 0;
+  const Settings s = ticked({&ticker, &ha, &theme});   // carouselScreens defaults off
+  CHECK(c.service(s, 1000) == &ticker);
+  CHECK(c.service(s, 1000 + SLICE) == &ha);
+  CHECK(calls() == "-ticker +ha ");                    // no ^ha: gated off
+  CHECK(c.service(s, 1000 + 2 * SLICE) == &theme);     // one slice only
+  CHECK(calls() == "-ha +theme ");
+  ha.pages_ = 1; ha.pageIdx_ = 0;
+}
+
+// A tick taken away mid-slice: the incoming page starts a FULL slice, and
+// nothing else moves in the same pass (no double advance).
+static void testUntickStartsFullSlice() {
+  smalltv::Carousel c(ALL, N);
+  const Settings s = ticked({&ticker, &usage, &radar});
+  c.service(s, 1000);                                   // ticker, slice from 1000
+  const Settings s2 = ticked({&usage, &radar});         // ticker unticked mid-slice
+  CHECK(c.service(s2, 1000 + SLICE / 2) == &usage);     // switches at once
+  CHECK(calls() == "-ticker +usage ");
+  CHECK(c.service(s2, 1000 + SLICE / 2 + SLICE - 1) == &usage);  // a full slice
+  CHECK(calls() == "");
+  CHECK(c.service(s2, 1000 + SLICE / 2 + SLICE) == &radar);
+  CHECK(calls() == "-usage +radar ");
+}
+
+// Same when the old slice had already elapsed: still exactly one switch.
+static void testUntickPastDeadlineSingleAdvance() {
+  smalltv::Carousel c(ALL, N);
+  const Settings s = ticked({&ticker, &usage, &radar});
+  c.service(s, 1000);
+  const Settings s2 = ticked({&usage, &radar});
+  CHECK(c.service(s2, 1000 + 5 * SLICE) == &usage);     // way past the deadline
+  CHECK(calls() == "-ticker +usage ");                  // one switch, not two
+  CHECK(c.service(s2, 1000 + 6 * SLICE - 1) == &usage);
+  CHECK(calls() == "");
+  CHECK(c.service(s2, 1000 + 6 * SLICE) == &radar);
+  CHECK(calls() == "-usage +radar ");
+}
+
 int main() {
   void (*const tests[])() = {
     testTicks,
@@ -221,6 +340,12 @@ int main() {
     testHomeSkipsToTheFirstTicked,
     testOverlay,
     testNothingCompiledIn,
+    testSubPages,
+    testStepSubPages,
+    testSubPagesSingle,
+    testSubPagesOptionOff,
+    testUntickStartsFullSlice,
+    testUntickPastDeadlineSingleAdvance,
   };
   for (void (*test)() : tests) {
     g_calls.clear();

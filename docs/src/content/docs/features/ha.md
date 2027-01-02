@@ -45,6 +45,8 @@ Publishing an empty retained payload to a screen topic deletes that slot from bo
 
 When several slots are set, the device rotates through them in slot order, dwelling on each for the time configured on the device (15 seconds by default). A screen whose `ttl` has expired drops out of the rotation without anything needing to republish. On a board with a touch button, a short press set to *Next page* steps to the next screen when the device is in Home Assistant mode, and the dwell timer restarts on it.
 
+The MQTT card's **Include Home Assistant screens on carousel rotation** option (off by default) changes this in Carousel mode, with Home Assistant ticked in the carousel: each live screen gets its own slice of the carousel's seconds per page, in slot order, instead of Home Assistant taking one slice for the whole page — five screens at 30 seconds per page occupy 2.5 minutes of every round, one screen at a time. The dwell time above does not apply then, and the *Next page* button steps through the screens before moving to the next carousel mode. With no live screens the page keeps one slice and shows the waiting message. Leave the option off to keep the single-slice behavior. As in Home Assistant mode, a screen that arrives, changes or expires repaints at once — the interrupted slice ends early — and the screens keep their slot order when the live set changes shape.
+
 ### Limits
 
 Keep payloads within these limits:

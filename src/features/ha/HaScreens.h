@@ -89,6 +89,10 @@ void haScreensApply(const char* slot, const uint8_t* payload, size_t len);
 // Renderer view: the live (non-expired) screens in lexicographic slot order.
 uint8_t haScreensLive();
 const HaScreen* haScreenAt(uint8_t liveIndex);
+// Live index of the screen with this slot name, or -1 when it is not live.
+// The list is kept sorted by slot, so indexes shift when a screen arrives or
+// expires; the name is the screen's identity across those changes.
+int haScreenFind(const char* slot);
 
 // Set on any store change (set/delete/parse); the renderer takes it once per
 // repaint so a screen pushed over MQTT shows up without waiting for rotation.

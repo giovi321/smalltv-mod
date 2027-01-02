@@ -273,6 +273,17 @@ const HaScreen* haScreenAt(uint8_t liveIndex) {
   return nullptr;
 }
 
+int haScreenFind(const char* slot) {
+  uint32_t now = millis();
+  uint8_t live = 0;
+  for (uint8_t i = 0; i < g_count; i++) {
+    if (expired(g_screens[i], now)) continue;
+    if (!strcmp(g_screens[i].name, slot)) return live;
+    live++;
+  }
+  return -1;
+}
+
 bool haScreensTakeDirty() {
   bool d = g_dirty;
   g_dirty = false;

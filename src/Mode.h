@@ -26,4 +26,14 @@ class DisplayMode {
   // Free what the next service() call can rebuild, so a web request that
   // needs a lot of heap gets it. Modes that hold little keep the default.
   virtual void freeForRequest() {}
+
+  // Carousel sub-pages (the HA screens): how this mode behaves as a page of
+  // MODE_CAROUSEL. The defaults keep the mode a single carousel page, as
+  // before. HaMode overrides both when its "screens in the carousel rotation"
+  // option is on.
+  // Advance to the next internal page; false when there is none left, so the
+  // carousel moves on to the next mode.
+  virtual bool carouselNextPage(const Settings& s) { return false; }
+  // Show the first internal page: the carousel just entered this mode.
+  virtual void carouselFirstPage(const Settings& s) {}
 };
